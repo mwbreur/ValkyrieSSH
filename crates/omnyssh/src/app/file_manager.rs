@@ -1378,8 +1378,7 @@ mod tests {
     async fn done(app: &mut App, result: Result<(), &str>) {
         let result = result.map_err(String::from);
         let event = CoreEvent::SftpOpDone { result };
-        let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout())).unwrap();
-        app.handle_core_event(event, &mut terminal).await.unwrap();
+        app.handle_core_event(event, None).await.unwrap();
     }
 
     fn progress_shown(app: &App) -> bool {

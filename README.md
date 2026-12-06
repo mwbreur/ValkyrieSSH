@@ -6,9 +6,9 @@
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
 
-> **Fork & Credits:** This is a personal custom fork of **[timhartmann7/omnyssh](https://github.com/timhartmann7/omnyssh)**, created and maintained by **Tim Hartmann** (Apache-2.0). All core architecture, SSH engine, dashboard, SFTP, and TUI design are his work — this fork simply layers a few extra features on top (OSC 52 clipboard support, live NVIDIA GPU/VRAM stats, per-host alert thresholds, SFTP file editing, and Windows polish). Please star and support the [original repository](https://github.com/timhartmann7/omnyssh)!
+> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client & server manager originally forked from `mwbreur/ValkyrieSSH` (Apache-2.0) and expanded with live NVIDIA GPU/VRAM telemetry, OSC 52 clipboard support, per-host alert thresholds, SFTP file editing, and Windows polish.
 
-<img src="assets/gui.webp?v=1.1.6" alt="ValkyrieSSH GUI dashboard" width="900">
+<img src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard" width="900">
 
 [![Downloads](https://img.shields.io/github/downloads/mwbreur/ValkyrieSSH/total?label=total%20installs&color=2ea44f)](https://github.com/mwbreur/ValkyrieSSH/releases)
 [![Latest release](https://img.shields.io/github/v/release/mwbreur/ValkyrieSSH?label=latest)](https://github.com/mwbreur/ValkyrieSSH/releases/latest)
@@ -79,7 +79,7 @@ Around 130 MB of RAM with several sessions open, on a 20 MB download. Termius on
 
 ## SSH key setup
 
-Password auth on a fresh VPS is the thing you always mean to fix and never do. OmnySSH does it in one click.
+Password auth on a fresh VPS is the thing you always mean to fix and never do. ValkyrieSSH does it in one click.
 
 Pick a host you added yourself that has no key configured, hit **Set up SSH key**, and the app generates an Ed25519 key, appends the public half to `authorized_keys`, and switches the host over to key auth. It then opens a fresh connection with the new key to prove the key works, and only after that does it turn password login off. There is no confirmation step in between: starting the flow means going through with it.
 
@@ -87,11 +87,11 @@ Before touching `sshd_config` it saves a backup on the server. If any step fails
 
 The code lives in [`crates/omnyssh-core/src/ssh/key_setup.rs`](crates/omnyssh-core/src/ssh/key_setup.rs). Read it before you point this at production. That is the whole point of shipping it open source.
 
-Keys with a passphrase work too. When a key is encrypted, OmnySSH asks for its passphrase once and keeps it in memory until you quit; it is never written to disk. On macOS and Linux a key already loaded in `ssh-agent` is used without asking. The host **Password** field is the server login password, not a key passphrase.
+Keys with a passphrase work too. When a key is encrypted, ValkyrieSSH asks for its passphrase once and keeps it in memory until you quit; it is never written to disk. On macOS and Linux a key already loaded in `ssh-agent` is used without asking. The host **Password** field is the server login password, not a key passphrase.
 
 ### Windows `.ssh/config` & passwordless setup
 
-OmnySSH automatically reads **`%USERPROFILE%\.ssh\config`** on Windows (for example, `C:\Users\<you>\.ssh\config`) at startup — never writing to it — and imports every `Host` entry along with `HostName`, `User`, `Port`, `IdentityFile`, `LocalForward`, and `ProxyJump`.
+ValkyrieSSH automatically reads **`%USERPROFILE%\.ssh\config`** on Windows (for example, `C:\Users\<you>\.ssh\config`) at startup — never writing to it — and imports every `Host` entry along with `HostName`, `User`, `Port`, `IdentityFile`, `LocalForward`, and `ProxyJump`.
 
 To set up a passwordless entry on Windows:
 
@@ -112,7 +112,7 @@ To set up a passwordless entry on Windows:
        LocalForward 127.0.0.1:8080 127.0.0.1:8080
        ServerAliveInterval 30
    ```
-4. **Refresh or reopen OmnySSH** — `gpu-node-01` appears automatically on your Dashboard and connects passwordlessly using your key (with any `LocalForward` tunnels ready to toggle).
+4. **Refresh or reopen ValkyrieSSH** — `gpu-node-01` appears automatically on your Dashboard and connects passwordlessly using your key (with any `LocalForward` tunnels ready to toggle).
 
 ---
 
@@ -120,7 +120,7 @@ To set up a passwordless entry on Windows:
 
 Memory and CPU measured on an M4 Mac with both apps open and idle.
 
-| | OmnySSH | Termius | tmux + ssh |
+| | ValkyrieSSH | Termius | tmux + ssh |
 |---|---|---|---|
 | RAM at idle | ~130 MB | ~649 MB | tiny |
 | Processes | 4 | 9 | 1 |
@@ -139,37 +139,31 @@ tmux stays in the table because it is what most of us actually use. It wins on w
 
 ## The TUI version
 
-OmnySSH started in the terminal, and the TUI is still here, still maintained, still gets releases.
+ValkyrieSSH started in the terminal, and the TUI is still here, still maintained, still gets releases.
 
-![Demo](assets/demo.gif)
+<img src="assets/valkyriessh-tui-preview.jpg" alt="ValkyrieSSH TUI Terminal Dashboard" width="900">
 
 Same engine underneath: the repo is a cargo workspace where `crates/omnyssh-core` holds the logic and the frontends sit on top. Dashboard, SFTP, snippets, multi session tabs, fuzzy search, plus four themes (`default`, `dracula`, `nord`, `gruvbox`) and remappable keys in `config.toml`.
 
-[![Crates.io](https://img.shields.io/crates/v/omnyssh.svg)](https://crates.io/crates/omnyssh)
-[![Crates downloads](https://img.shields.io/crates/d/omnyssh.svg)](https://crates.io/crates/omnyssh)
-
 ```bash
-# cargo
-cargo install omnyssh
+# Quick install (macOS & Linux prebuilt TUI binary)
+curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh -s -- --tui
 
-# homebrew
-brew install timhartmann7/tap/omnyssh
-
-# nix
-nix run github:timhartmann7/omnyssh
+# Or build & install directly from source via Cargo
+cargo install --git https://github.com/mwbreur/ValkyrieSSH.git omnyssh
 ```
 
 Then run `valkyriessh`. Press `a` to add a host, `/` to search, `g` to group by tag, `?` for help, `Shift+K` to set up keys on the selected host.
 
-Prebuilt TUI binaries for Linux, macOS, Windows and Termux live on the [Releases](https://github.com/timhartmann7/omnyssh/releases) page under the `omny-*` files. Config sits in `~/.config/omnyssh/` on Linux, `~/Library/Application Support/omnyssh/` on macOS, `%APPDATA%\omnyssh\` on Windows. Your `~/.ssh/config` is read at startup and never written to.
+Prebuilt TUI binaries for Linux, macOS, Windows and Termux live on the [Releases](https://github.com/mwbreur/ValkyrieSSH/releases) page under the `valkyriessh-*` files. Config sits in `~/.config/omnyssh/` on Linux, `~/Library/Application Support/omnyssh/` on macOS, `%APPDATA%\omnyssh\` on Windows. Your `~/.ssh/config` is read at startup and never written to.
 
-Full options, keybindings and config examples: `man omny`.
+Full options, keybindings and config examples: `man valkyriessh`.
 
 ---
 
 ## Troubleshooting
 
-**macOS: hosts on your network fail with "No route to host".** macOS lets an app reach devices on the local network only once you allow it. Turn OmnySSH on in System Settings → Privacy & Security → Local Network (off and on again if it already is), then reopen the app. For `valkyriessh`, the terminal app it runs in needs the same permission; Apple's Terminal has it already.
+**macOS: hosts on your network fail with "No route to host".** macOS lets an app reach devices on the local network only once you allow it. Turn ValkyrieSSH on in System Settings → Privacy & Security → Local Network (off and on again if it already is), then reopen the app. For `valkyriessh`, the terminal app it runs in needs the same permission; Apple's Terminal has it already.
 
 **Synology: the terminal ends with "Permission denied, please try again." right after the password.** DSM gives a shell only to members of the administrators group, and only while Control Panel → Terminal & SNMP → Enable SSH service is on. Other accounts can still use SFTP.
 
@@ -193,7 +187,7 @@ Workspace layout:
 
 ```
 crates/omnyssh-core   engine, frontend agnostic
-crates/omnyssh        TUI application (binary: omny)
+crates/omnyssh        TUI application (binary: valkyriessh)
 crates/omnyssh-gui    Tauri desktop application
 ```
 
@@ -203,10 +197,10 @@ Apache 2.0. See [LICENSE](LICENSE).
 
 <div align="center">
 
-### ⭐ Star the repo if OmnySSH saved you a terminal tab
+### ⭐ Star the repo if ValkyrieSSH saved you a terminal tab
 
-[Report a bug](https://github.com/timhartmann7/omnyssh/issues) •
-[Request a feature](https://github.com/timhartmann7/omnyssh/issues) •
-[Discussions](https://github.com/timhartmann7/omnyssh/discussions)
+[Report a bug](https://github.com/mwbreur/ValkyrieSSH/issues) •
+[Request a feature](https://github.com/mwbreur/ValkyrieSSH/issues) •
+[Discussions](https://github.com/mwbreur/ValkyrieSSH/discussions)
 
 </div>

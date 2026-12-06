@@ -607,7 +607,7 @@ impl App {
                     }
                 }
 
-                AppEvent::Core(event) => self.handle_core_event(event, terminal).await?,
+                AppEvent::Core(event) => self.handle_core_event(event, Some(terminal)).await?,
                 AppEvent::PassphraseUnlocked { key_path, result } => {
                     self.finish_unlock(key_path, result);
                 }
@@ -691,7 +691,7 @@ impl App {
     async fn handle_core_event(
         &mut self,
         event: CoreEvent,
-        terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+        terminal: Option<&mut Terminal<CrosstermBackend<Stdout>>>,
     ) -> anyhow::Result<()> {
         match event {
             CoreEvent::HostsLoaded(hosts) => {
@@ -1231,7 +1231,11 @@ impl App {
                     .is_some_and(|p| p.pre_bytes.is_none());
                 if external_download {
                     match &result {
-                        Ok(()) => self.spawn_external_editor_after_download(terminal)?,
+                        Ok(()) => {
+                            if let Some(term) = terminal {
+                                self.spawn_external_editor_after_download(term)?;
+                            }
+                        }
                         Err(e) => {
                             self.view.status_message =
                                 Some(format!("Download for edit failed: {e}"));
