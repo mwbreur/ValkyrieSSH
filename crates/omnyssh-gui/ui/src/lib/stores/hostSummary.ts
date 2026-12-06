@@ -6,19 +6,31 @@ import type { ConnectionStatusDto, HostDto, MetricsDto } from '$lib/bindings';
 import { hosts } from './hosts';
 import { statuses } from './statuses';
 import { metrics } from './metrics';
+import {
+  metricThresholds,
+  resolveThreshold,
+  type HostThresholds,
+  type MetricKey,
+  type MetricThresholdsMap
+} from './metricThresholds';
 
 export type HostSummary = { total: number; online: number; alert: number; offline: number };
 
-// A metric at or above this percentage is "over its threshold" — the boundary of
-// `metrics::threshold_level` (Ok < 60), the single source of truth in the core.
-const ALERT_PERCENT = 60;
-
-/** A connected host is in alert when any of cpu/ram/disk is over its threshold. */
-function isBreaching(m: MetricsDto | undefined): boolean {
+/** A connected host is in alert when any non-ignored metric is at or above its warn threshold. */
+function isBreaching(m: MetricsDto | undefined, thresholds?: HostThresholds): boolean {
   if (!m) return false;
-  return [m.cpuPercent, m.ramPercent, m.diskPercent].some(
-    (v) => v != null && v >= ALERT_PERCENT
-  );
+  const checks: Array<[MetricKey, number | null | undefined]> = [
+    ['cpu', m.cpuPercent],
+    ['ram', m.ramPercent],
+    ['disk', m.diskPercent],
+    ['gpu', m.gpuPercent],
+    ['vram', m.vramPercent]
+  ];
+  return checks.some(([key, value]) => {
+    if (value == null) return false;
+    const rule = resolveThreshold(thresholds, key);
+    return !rule.ignore && value >= rule.warn;
+  });
 }
 
 /**
@@ -32,7 +44,8 @@ function isBreaching(m: MetricsDto | undefined): boolean {
 export function deriveHostSummary(
   hostList: HostDto[],
   statusMap: Map<string, ConnectionStatusDto>,
-  metricMap: Map<string, MetricsDto>
+  metricMap: Map<string, MetricsDto>,
+  thresholdsMap?: MetricThresholdsMap
 ): HostSummary {
   let online = 0;
   let alert = 0;
@@ -42,7 +55,7 @@ export function deriveHostSummary(
       // A reachability host never refreshes metrics; a sample left over from
       // before the switch would pin it in `alert` until the app restarts.
       const sample = host.monitoring === 'ssh' ? metricMap.get(host.name) : undefined;
-      if (isBreaching(sample)) alert++;
+      if (isBreaching(sample, thresholdsMap?.[host.name])) alert++;
       else online++;
     } else {
       offline++;
@@ -53,6 +66,7 @@ export function deriveHostSummary(
 
 /** Live status-bar summary; recomputes as hosts, statuses and metrics change. */
 export const hostSummary = derived(
-  [hosts, statuses, metrics],
-  ([$hosts, $statuses, $metrics]) => deriveHostSummary($hosts, $statuses, $metrics)
+  [hosts, statuses, metrics, metricThresholds],
+  ([$hosts, $statuses, $metrics, $metricThresholds]) =>
+    deriveHostSummary($hosts, $statuses, $metrics, $metricThresholds)
 );

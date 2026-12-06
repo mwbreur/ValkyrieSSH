@@ -20,6 +20,13 @@ import { statuses } from '$lib/stores/statuses';
 import { metrics } from '$lib/stores/metrics';
 import { services, type HostServices } from '$lib/stores/services';
 import { tunnels } from '$lib/stores/tunnels';
+import {
+  metricThresholds,
+  evaluateMetricStatus,
+  resolveThreshold,
+  type HostThresholds,
+  type MetricKey
+} from '$lib/stores/metricThresholds';
 import { displayHostname, REVEALS_NOTHING } from '$lib/stores/streamer';
 import type { CardSort } from '$lib/stores/dashboardView';
 import { bracketed } from './hostForm';
@@ -32,7 +39,7 @@ export function metricStatus(percent: number): Status {
   return 'crit';
 }
 
-export type MetricRow = { label: string; percent: number | null; status: Status };
+export type MetricRow = { label: string; percent: number | null; status: Status; ignored?: boolean };
 
 export type CardService = { kind: ServiceKindDto; name: string; detail: string };
 
@@ -114,16 +121,27 @@ const SERVICE_NAMES: Record<ServiceKindDto, string> = {
   nodejs: 'Node.js'
 };
 
-function metricRow(label: string, value: number | null | undefined): MetricRow {
+function metricRow(
+  label: string,
+  value: number | null | undefined,
+  key: MetricKey,
+  thresholds?: HostThresholds
+): MetricRow {
   const percent = value ?? null;
-  return { label, percent, status: percent == null ? 'unknown' : metricStatus(percent) };
+  const rule = resolveThreshold(thresholds, key);
+  return {
+    label,
+    percent,
+    status: percent == null ? 'unknown' : evaluateMetricStatus(percent, rule),
+    ignored: rule.ignore || undefined
+  };
 }
 
-/** The worst severity among the metrics that reported a value; `ok` when none did. */
+/** The worst severity among the non-ignored metrics that reported a value; `ok` when none did. */
 function worstSeverity(rows: MetricRow[]): Status {
   let worst: Status = 'ok';
   for (const row of rows) {
-    if (row.percent == null) continue;
+    if (row.percent == null || row.ignored) continue;
     if (SEVERITY.indexOf(row.status) > SEVERITY.indexOf(worst)) worst = row.status;
   }
   return worst;
@@ -151,7 +169,8 @@ export function deriveCard(
   status: ConnectionStatusDto | undefined,
   m: MetricsDto | undefined,
   svc: HostServices | undefined,
-  tunnel?: TunnelStatusDto
+  tunnel?: TunnelStatusDto,
+  thresholds?: HostThresholds
 ): ServerCard {
   // A reachability host is probed by a TCP connect and never reports metrics, so
   // the tiles would be a fiction — the card shows the probe result instead.
@@ -171,12 +190,12 @@ export function deriveCard(
   }
 
   const metricRows: MetricRow[] = [
-    metricRow('CPU', m?.cpuPercent),
-    metricRow('RAM', m?.ramPercent),
-    metricRow('Disk', m?.diskPercent)
+    metricRow('CPU', m?.cpuPercent, 'cpu', thresholds),
+    metricRow('RAM', m?.ramPercent, 'ram', thresholds),
+    metricRow('Disk', m?.diskPercent, 'disk', thresholds)
   ];
-  if (m?.gpuPercent != null) metricRows.push(metricRow('GPU', m.gpuPercent));
-  if (m?.vramPercent != null) metricRows.push(metricRow('VRAM', m.vramPercent));
+  if (m?.gpuPercent != null) metricRows.push(metricRow('GPU', m.gpuPercent, 'gpu', thresholds));
+  if (m?.vramPercent != null) metricRows.push(metricRow('VRAM', m.vramPercent, 'vram', thresholds));
   const kind = status?.kind;
   const connected = kind === 'connected';
   const overall: Status = connected ? worstSeverity(metricRows) : kind === 'failed' ? 'off' : 'unknown';
@@ -211,15 +230,16 @@ function failureOf(status: ConnectionStatusDto | undefined): string | undefined 
 
 /** Live dashboard cards, one per host, recomputed as any live store changes. */
 export const serverCards = derived(
-  [hosts, statuses, metrics, services, tunnels],
-  ([$hosts, $statuses, $metrics, $services, $tunnels]) =>
+  [hosts, statuses, metrics, services, tunnels, metricThresholds],
+  ([$hosts, $statuses, $metrics, $services, $tunnels, $metricThresholds]) =>
     $hosts.map((host) =>
       deriveCard(
         host,
         $statuses.get(host.name),
         $metrics.get(host.name),
         $services.get(host.name),
-        $tunnels.get(host.name)
+        $tunnels.get(host.name),
+        $metricThresholds[host.name]
       )
     )
 );

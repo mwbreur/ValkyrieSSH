@@ -43,14 +43,59 @@
   import HostEditor from './HostEditor.svelte';
   import KeySetupConfirm from './KeySetupConfirm.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import {
+    metricThresholds,
+    METRIC_KEYS,
+    METRIC_LABELS,
+    DEFAULT_THRESHOLD,
+    resolveThreshold,
+    type MetricKey,
+    type MetricThresholdRule
+  } from '$lib/stores/metricThresholds';
 
   type Dialog =
     | { kind: 'add' }
     | { kind: 'edit'; host: HostDto }
     | { kind: 'delete'; host: HostDto }
-    | { kind: 'keySetup'; host: HostDto; rerun: boolean };
+    | { kind: 'keySetup'; host: HostDto; rerun: boolean }
+    | { kind: 'thresholds'; host: HostDto };
 
   let dialog = $state<Dialog | null>(null);
+  let thresholdDraft = $state<Record<MetricKey, MetricThresholdRule>>({
+    cpu: { ...DEFAULT_THRESHOLD },
+    ram: { ...DEFAULT_THRESHOLD },
+    disk: { ...DEFAULT_THRESHOLD },
+    gpu: { ...DEFAULT_THRESHOLD },
+    vram: { ...DEFAULT_THRESHOLD }
+  });
+
+  function openThresholds(host: HostDto): void {
+    const existing = $metricThresholds[host.name];
+    thresholdDraft = {
+      cpu: { ...resolveThreshold(existing, 'cpu') },
+      ram: { ...resolveThreshold(existing, 'ram') },
+      disk: { ...resolveThreshold(existing, 'disk') },
+      gpu: { ...resolveThreshold(existing, 'gpu') },
+      vram: { ...resolveThreshold(existing, 'vram') }
+    };
+    dialog = { kind: 'thresholds', host };
+  }
+
+  function saveThresholds(hostName: string): void {
+    metricThresholds.setHostThresholds(hostName, thresholdDraft);
+    dialog = null;
+  }
+
+  function resetThresholds(hostName: string): void {
+    metricThresholds.resetHostThresholds(hostName);
+    thresholdDraft = {
+      cpu: { ...DEFAULT_THRESHOLD },
+      ram: { ...DEFAULT_THRESHOLD },
+      disk: { ...DEFAULT_THRESHOLD },
+      gpu: { ...DEFAULT_THRESHOLD },
+      vram: { ...DEFAULT_THRESHOLD }
+    };
+  }
 
   // Host search (task 6): a round toggle slides a filter field out to its left and the
   // grid filters live. Frontend-only, like the snippet search — the core stays untouched.
@@ -712,6 +757,17 @@
               <Icon name="key" size={14} />
             </button>
           {/if}
+          {#if card.host.monitoring === 'ssh'}
+            <button
+              type="button"
+              class="{iconBtn} {$metricThresholds[card.host.name] ? 'text-accent' : ''}"
+              title="Alert thresholds for {card.host.name}"
+              aria-label="Alert thresholds for {card.host.name}"
+              onclick={() => openThresholds(card.host)}
+            >
+              <Icon name="settings" size={14} />
+            </button>
+          {/if}
           <!-- Editing an import adopts it into hosts.toml (§4.2); ~/.ssh/config is
                never written, so the action is offered whatever the source. Delete
                stays manual-only: there is nothing of an import to remove here. -->
@@ -879,6 +935,71 @@
     onConfirm={() => confirmKeySetup(host)}
     onCancel={() => (dialog = null)}
   />
+{:else if dialog?.kind === 'thresholds'}
+  {@const host = dialog.host}
+  <Modal label="Alert thresholds" onClose={() => (dialog = null)}>
+    <div class="space-y-4 px-5 py-4">
+      <div>
+        <h2 class="text-sm font-semibold">Alert thresholds — {host.name}</h2>
+        <p class="mt-0.5 text-xs text-muted">
+          Set custom warning/critical percentages per metric, or ignore a metric so high usage
+          (e.g. loaded LLM VRAM) does not trigger alerts.
+        </p>
+      </div>
+
+      <div class="space-y-2">
+        <div
+          class="grid grid-cols-[3.5rem_1fr_1fr_auto] items-center gap-3 text-[11px] font-semibold
+            uppercase tracking-wider text-faint"
+        >
+          <span>Metric</span>
+          <span>Warn %</span>
+          <span>Crit %</span>
+          <span>Ignore</span>
+        </div>
+        {#each METRIC_KEYS as key (key)}
+          {@const rule = thresholdDraft[key]}
+          <div class="grid grid-cols-[3.5rem_1fr_1fr_auto] items-center gap-3">
+            <span class="text-xs font-medium text-fg">{METRIC_LABELS[key]}</span>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              disabled={rule.ignore}
+              bind:value={rule.warn}
+              class="w-full rounded border border-default bg-surface-inset px-2 py-1 text-xs
+                tabular-nums text-fg disabled:opacity-40"
+            />
+            <input
+              type="number"
+              min="0"
+              max="100"
+              disabled={rule.ignore}
+              bind:value={rule.crit}
+              class="w-full rounded border border-default bg-surface-inset px-2 py-1 text-xs
+                tabular-nums text-fg disabled:opacity-40"
+            />
+            <label class="flex cursor-pointer items-center justify-center px-1">
+              <input
+                type="checkbox"
+                bind:checked={rule.ignore}
+                class="h-4 w-4 accent-[var(--accent)]"
+                aria-label="Ignore {METRIC_LABELS[key]}"
+              />
+            </label>
+          </div>
+        {/each}
+      </div>
+
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <Button variant="ghost" onclick={() => resetThresholds(host.name)}>Reset defaults</Button>
+        <div class="flex gap-2">
+          <Button variant="ghost" onclick={() => (dialog = null)}>Cancel</Button>
+          <Button variant="primary" onclick={() => saveThresholds(host.name)}>Save</Button>
+        </div>
+      </div>
+    </div>
+  </Modal>
 {:else if dialog?.kind === 'delete'}
   {@const host = dialog.host}
   <Modal label="Delete host" onClose={() => (dialog = null)}>
