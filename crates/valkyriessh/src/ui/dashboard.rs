@@ -490,8 +490,8 @@ pub fn handle_tag_popup_input(key: KeyEvent, view: &mut ViewState) -> Option<App
 #[cfg(test)]
 mod tests {
     use super::*;
-    use valkyriessh_core::ssh::client::Host;
     use std::collections::HashMap;
+    use valkyriessh_core::ssh::client::Host;
 
     /// Draws the grouped grid into a `width`x`height` area and returns its text.
     fn grouped_screen(selected: usize, width: u16, height: u16) -> String {

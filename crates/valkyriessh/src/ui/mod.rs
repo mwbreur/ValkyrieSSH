@@ -133,10 +133,10 @@ fn draw(frame: &mut Frame, state: &AppState, view: &ViewState) {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use ratatui::{backend::TestBackend, buffer::Cell, style::Color, Terminal};
     use valkyriessh_core::event::{Metrics, ProcessInfo};
     use valkyriessh_core::ssh::client::Host;
     use valkyriessh_core::ssh::sftp::FileEntry;
-    use ratatui::{backend::TestBackend, buffer::Cell, style::Color, Terminal};
 
     use super::*;
     use crate::app::{FmPanel, SnippetResultEntry, TermTab};
