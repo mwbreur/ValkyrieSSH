@@ -476,7 +476,7 @@ install_gui_linux() {
     APPS_DIR="$HOME/.local/share/applications"
     ICON_DIR="$HOME/.local/share/icons"
     mkdir -p "$APPS_DIR" "$ICON_DIR"
-    curl -fsSL "https://raw.githubusercontent.com/$REPO/$VERSION/crates/omnyssh-gui/icons/128x128.png" \
+    curl -fsSL "https://raw.githubusercontent.com/$REPO/$VERSION/crates/valkyriessh-gui/icons/128x128.png" \
         -o "$ICON_DIR/omnyssh.png" 2>/dev/null || true
     cat > "$APPS_DIR/omnyssh.desktop" <<EOF
 [Desktop Entry]
@@ -602,9 +602,9 @@ main() {
     print_success "Installation complete!"
     echo ""
     case "$PLATFORM" in
-        apple-darwin)    CONFIG_DIR="~/Library/Application Support/omnyssh/" ;;
-        pc-windows-msvc) CONFIG_DIR="%APPDATA%\\omnyssh\\" ;;
-        *)               CONFIG_DIR="~/.config/omnyssh/" ;;
+        apple-darwin)    CONFIG_DIR="~/Library/Application Support/valkyriessh/" ;;
+        pc-windows-msvc) CONFIG_DIR="%APPDATA%\\valkyriessh\\" ;;
+        *)               CONFIG_DIR="~/.config/valkyriessh/" ;;
     esac
 
     print_info "Next steps:"

@@ -85,7 +85,7 @@ Pick a host you added yourself that has no key configured, hit **Set up SSH key*
 
 Before touching `sshd_config` it saves a backup on the server. If any step fails, it restores the backup and leaves your access exactly as it was. Your private key never leaves your machine, and nothing gets sent anywhere except the server you chose.
 
-The code lives in [`crates/omnyssh-core/src/ssh/key_setup.rs`](crates/omnyssh-core/src/ssh/key_setup.rs). Read it before you point this at production. That is the whole point of shipping it open source.
+The code lives in [`crates/valkyriessh-core/src/ssh/key_setup.rs`](crates/valkyriessh-core/src/ssh/key_setup.rs). Read it before you point this at production. That is the whole point of shipping it open source.
 
 Keys with a passphrase work too. When a key is encrypted, ValkyrieSSH asks for its passphrase once and keeps it in memory until you quit; it is never written to disk. On macOS and Linux a key already loaded in `ssh-agent` is used without asking. The host **Password** field is the server login password, not a key passphrase.
 
@@ -143,19 +143,19 @@ ValkyrieSSH started in the terminal, and the TUI is still here, still maintained
 
 <img src="assets/valkyriessh-tui-preview.jpg" alt="ValkyrieSSH TUI Terminal Dashboard" width="900">
 
-Same engine underneath: the repo is a cargo workspace where `crates/omnyssh-core` holds the logic and the frontends sit on top. Dashboard, SFTP, snippets, multi session tabs, fuzzy search, plus four themes (`default`, `dracula`, `nord`, `gruvbox`) and remappable keys in `config.toml`.
+Same engine underneath: the repo is a cargo workspace where `crates/valkyriessh-core` holds the logic and the frontends sit on top. Dashboard, SFTP, snippets, multi session tabs, fuzzy search, plus four themes (`default`, `dracula`, `nord`, `gruvbox`) and remappable keys in `config.toml`.
 
 ```bash
 # Quick install (macOS & Linux prebuilt TUI binary)
 curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh -s -- --tui
 
 # Or build & install directly from source via Cargo
-cargo install --git https://github.com/mwbreur/ValkyrieSSH.git omnyssh
+cargo install --git https://github.com/mwbreur/ValkyrieSSH.git valkyriessh
 ```
 
 Then run `valkyriessh`. Press `a` to add a host, `/` to search, `g` to group by tag, `?` for help, `Shift+K` to set up keys on the selected host.
 
-Prebuilt TUI binaries for Linux, macOS, Windows and Termux live on the [Releases](https://github.com/mwbreur/ValkyrieSSH/releases) page under the `valkyriessh-*` files. Config sits in `~/.config/omnyssh/` on Linux, `~/Library/Application Support/omnyssh/` on macOS, `%APPDATA%\omnyssh\` on Windows. Your `~/.ssh/config` is read at startup and never written to.
+Prebuilt TUI binaries for Linux, macOS, Windows and Termux live on the [Releases](https://github.com/mwbreur/ValkyrieSSH/releases) page under the `valkyriessh-*` files. Config sits in `~/.config/valkyriessh/` on Linux, `~/Library/Application Support/valkyriessh/` on macOS, `%APPDATA%\valkyriessh\` on Windows. Your `~/.ssh/config` is read at startup and never written to.
 
 Full options, keybindings and config examples: `man valkyriessh`.
 
@@ -186,9 +186,9 @@ Pull requests welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the con
 Workspace layout:
 
 ```
-crates/omnyssh-core   engine, frontend agnostic
-crates/omnyssh        TUI application (binary: valkyriessh)
-crates/omnyssh-gui    Tauri desktop application
+crates/valkyriessh-core   engine, frontend agnostic
+crates/valkyriessh        TUI application (binary: valkyriessh)
+crates/valkyriessh-gui    Tauri desktop application
 ```
 
 ## License

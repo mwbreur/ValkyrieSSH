@@ -21,7 +21,7 @@
         craneLib = crane.mkLib pkgs;
 
         workspaceToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
-        crateToml = builtins.fromTOML (builtins.readFile ./crates/omnyssh/Cargo.toml);
+        crateToml = builtins.fromTOML (builtins.readFile ./crates/valkyriessh/Cargo.toml);
 
         workspacePackage = workspaceToml.workspace.package;
         cratePackage = crateToml.package;
@@ -38,7 +38,7 @@
 
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-        omnyssh = craneLib.buildPackage (
+        valkyriessh = craneLib.buildPackage (
           commonArgs
           // {
             inherit cargoArtifacts;
@@ -63,16 +63,16 @@
       in
       {
         checks = {
-          inherit omnyssh;
-          omnyssh-fmt = craneLib.cargoFmt { inherit pname version src; };
-          omnyssh-clippy = craneLib.cargoClippy (
+          inherit valkyriessh;
+          valkyriessh-fmt = craneLib.cargoFmt { inherit pname version src; };
+          valkyriessh-clippy = craneLib.cargoClippy (
             commonArgs
             // {
               inherit cargoArtifacts;
               cargoClippyExtraArgs = "--workspace --all-targets -- --deny warnings";
             }
           );
-          omnyssh-test = craneLib.cargoTest (
+          valkyriessh-test = craneLib.cargoTest (
             commonArgs
             // {
               inherit cargoArtifacts;
@@ -82,14 +82,14 @@
         };
 
         packages = {
-          default = omnyssh;
-          inherit omnyssh;
+          default = valkyriessh;
+          inherit valkyriessh;
         };
 
         apps.default = {
           type = "app";
           program = "${omnyssh}/bin/omny";
-          inherit (omnyssh) meta;
+          inherit (valkyriessh) meta;
         };
 
         devShells.default = craneLib.devShell {

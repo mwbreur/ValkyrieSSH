@@ -7,6 +7,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.2.0 (2026-12-06)
+
+### Full ValkyrieSSH Workspace & Config Identity
+
+- **Native Crate & Workspace Names:** Renamed internal crates to `valkyriessh-core`, `valkyriessh`, and `valkyriessh-gui` across Cargo manifests, CI/CD workflows, Nix flake, and documentation.
+- **Dedicated Config Directory & Logs:** Moved runtime configuration and rolling logs to `~/.config/valkyriessh/` (`%APPDATA%\valkyriessh\` on Windows, `~/Library/Application Support/valkyriessh/` on macOS) and `valkyriessh.log`, with automatic first-run migration of existing `config.toml`, `hosts.toml`, and `snippets.toml` from legacy `omnyssh/` folders.
+
+---
+
 ## 2.1.0 (2026-12-06)
 
 ### Visual Refresh — ValkyrieSSH Icon & Obsidian/Cyan/Violet Theme
@@ -175,13 +184,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - **`install.sh` can install the GUI, the TUI, or both** via `--gui` / `--tui` / `--both` (or `OMNYSSH_INSTALL=…`); it prompts when run interactively and defaults to the GUI (the flagship app) for piped `curl | sh`.
 
 ### Documentation
-- **CONTRIBUTING** now documents the `omnyssh-gui` crate and how to build/test the GUI with the Node/Tauri toolchain.
+- **CONTRIBUTING** now documents the `valkyriessh-gui` crate and how to build/test the GUI with the Node/Tauri toolchain.
 - Documented the Auto SSH Key Setup feature (`Shift+K`): added a README Features entry, a Quick Start key reference, and a Help popup shortcut. The feature already existed but was undiscoverable.
 - README "Development Roadmap" now lists the current `1.1.0` release (and `1.0.5`); it previously stopped at `1.0.4`.
 - Removed the dead `connect` keybinding from the `config.toml` example and the `[keybindings]` config struct. Enter-to-connect was always hard-coded, so the field never had any effect.
 
 ### Internal
-- **Repository converted to a cargo workspace; the engine now lives in its own crate**: The SSH engine, host/snippet/app configuration, metrics parsers, domain events, and the self-updater moved into the new `omnyssh-core` library crate (`crates/omnyssh-core`), which has no dependency on terminal-UI or CLI crates. The TUI application keeps the `omnyssh` package name and the `omny` binary (`crates/omnyssh`) and consumes the core as a regular dependency. This prepares the architecture for additional frontends (e.g. a GUI) without duplicating the engine.
+- **Repository converted to a cargo workspace; the engine now lives in its own crate**: The SSH engine, host/snippet/app configuration, metrics parsers, domain events, and the self-updater moved into the new `valkyriessh-core` library crate (`crates/valkyriessh-core`), which has no dependency on terminal-UI or CLI crates. The TUI application keeps the `omnyssh` package name and the `omny` binary (`crates/valkyriessh`) and consumes the core as a regular dependency. This prepares the architecture for additional frontends (e.g. a GUI) without duplicating the engine.
   - The event bus is split: background tasks emit `CoreEvent` values; the TUI wraps them into its own `AppEvent` stream alongside input events.
   - `threshold_color` was replaced by a UI-agnostic `ThresholdLevel` in the core; the colour mapping moved to the TUI theme module.
   - Keybinding parsing (config strings → key codes) and PTY key-to-bytes translation moved from the engine into the TUI crate; the core PTY API accepts raw bytes only.
@@ -217,7 +226,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - Pin all GitHub Actions to commit SHAs and verify release archives against `SHA256SUMS` in `install.sh` (with a `shasum` fallback on macOS).
 
 ### Bug Fixes
-- **Log files no longer fill the disk**: On startup OmnySSH now prunes rolling log files older than 7 days from its config directory. The cleanup is best-effort and never blocks startup, works on every platform via the native config path, and only touches `omnyssh.log*` files — `config.toml`, `hosts.toml`, and `snippets.toml` are left untouched.
+- **Log files no longer fill the disk**: On startup OmnySSH now prunes rolling log files older than 7 days from its config directory. The cleanup is best-effort and never blocks startup, works on every platform via the native config path, and only touches `valkyriessh.log*` files — `config.toml`, `hosts.toml`, and `snippets.toml` are left untouched.
 - **Man page now installs reliably**: `install.sh` failed to install the man page into the system directory (e.g. `/usr/local/share/man` on macOS) because it never elevated with `sudo`, so `man omny` reported "No manual entry". The man page is now downloaded to a temp file first and installed with a `sudo` fallback, mirroring the binary install.
 - **Remote command exit status is no longer lost** when it arrives after EOF.
 - **Multi-file deletes fixed**: all in-flight remote deletes are tracked before the panel refreshes, and every error from a multi-file local delete is reported.
@@ -273,7 +282,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## 1.0.1 — 2026-04-22
 
 ### Bug Fixes
-- **TUI display corruption fixed**: Log output no longer bleeds through the TUI interface. All logging is now redirected to a log file (`~/.config/omnyssh/omnyssh.log` on Linux, `~/Library/Application Support/omnyssh/omnyssh.log.*` on macOS) instead of stderr, preventing raw error messages (such as SSH timeout warnings) from corrupting the terminal display during background operations.
+- **TUI display corruption fixed**: Log output no longer bleeds through the TUI interface. All logging is now redirected to a log file (`~/.config/valkyriessh/valkyriessh.log` on Linux, `~/Library/Application Support/valkyriessh/valkyriessh.log.*` on macOS) instead of stderr, preventing raw error messages (such as SSH timeout warnings) from corrupting the terminal display during background operations.
 - **Error notifications**: Connection failures, discovery timeouts, and snippet execution errors are now displayed as concise notifications in the status bar instead of being silently logged.
 - **SFTP connection freeze fixed**: SFTP connections now run in the background with a 30-second timeout, preventing the UI from freezing indefinitely when connecting to slow or unresponsive servers. A "Connecting… (30s timeout)" indicator is displayed during the connection attempt.
 - **Terminal scroll fixed**: Two-finger trackpad and mouse-wheel scroll on the Terminal screen now scrolls local scrollback instead of cycling the remote shell's command history. Previously, mouse capture was disabled on the Terminal screen to allow native mouse text selection, which caused host terminal emulators to translate scroll gestures into ArrowUp/ArrowDown keys that bash readline interpreted as history navigation. Mouse capture is now kept on across all screens.
@@ -304,7 +313,7 @@ First production-ready release of OmnySSH.
 - Automatic import from `~/.ssh/config` (Host, HostName, User, Port, IdentityFile, ProxyJump, Include)
 - Add / Edit / Delete hosts via TUI forms
 - Tags and notes for each host
-- Persistence in `~/.config/omnyssh/hosts.toml` — original `~/.ssh/config` is never modified
+- Persistence in `~/.config/valkyriessh/hosts.toml` — original `~/.ssh/config` is never modified
 - Delete confirmation popup
 
 #### File Manager (SFTP)
@@ -323,7 +332,7 @@ First production-ready release of OmnySSH.
 - Quick-execute (`x`): run ad-hoc commands from the Dashboard
 - Broadcast mode (`b`): execute on multiple hosts in parallel
 - Fuzzy search on the Snippets screen
-- Persistence in `~/.config/omnyssh/snippets.toml`
+- Persistence in `~/.config/valkyriessh/snippets.toml`
 
 #### Multi-session terminal
 - PTY-backed terminal with tabs (`Ctrl+T` / `Ctrl+W`)

@@ -130,7 +130,7 @@ jobs:
             echo 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt > /dev/null
           fi
           printf 'Acquire::Retries "2";\nAcquire::http::Timeout "15";\nAcquire::https::Timeout "15";\n' \
-            | sudo tee /etc/apt/apt.conf.d/99-omnyssh-ci-timeouts > /dev/null
+            | sudo tee /etc/apt/apt.conf.d/99-valkyriessh-ci-timeouts > /dev/null
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
 
@@ -171,7 +171,7 @@ jobs:
 
   # ── 2b. Build the GUI desktop installers ───────────────────────────────────
   #
-  # Native Tauri bundles, renamed to stable `omnyssh-gui-<target>.<ext>` names so
+  # Native Tauri bundles, renamed to stable `valkyriessh-gui-<target>.<ext>` names so
   # install.sh can build download URLs the same way it does for the TUI. macOS
   # ships ad-hoc signed, not notarized (a documented one-time Gatekeeper bypass).
   # Linux is x86_64 only — the webkit cross-compile for ARM is out of scope, and
@@ -217,7 +217,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: crates/omnyssh-gui/ui/package-lock.json
+          cache-dependency-path: crates/valkyriessh-gui/ui/package-lock.json
 
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4
         with:
@@ -245,7 +245,7 @@ jobs:
             echo 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt > /dev/null
           fi
           printf 'Acquire::Retries "2";\nAcquire::http::Timeout "15";\nAcquire::https::Timeout "15";\n' \
-            | sudo tee /etc/apt/apt.conf.d/99-omnyssh-ci-timeouts > /dev/null
+            | sudo tee /etc/apt/apt.conf.d/99-valkyriessh-ci-timeouts > /dev/null
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
@@ -255,7 +255,7 @@ jobs:
         run: npm install -g @tauri-apps/cli@^2
 
       - name: Install frontend dependencies
-        working-directory: crates/omnyssh-gui/ui
+        working-directory: crates/valkyriessh-gui/ui
         run: npm ci
 
       # The cache above restores the whole `target` tree, bundles an earlier run left
@@ -268,7 +268,7 @@ jobs:
       # `tauri build` runs the frontend build (beforeBuildCommand), compiles the
       # OmnySSH binary, and packages the requested bundles.
       - name: Build bundles
-        working-directory: crates/omnyssh-gui
+        working-directory: crates/valkyriessh-gui
         env:
           # Run the AppImage tooling without FUSE, which CI runners lack.
           APPIMAGE_EXTRACT_AND_RUN: 1
@@ -297,7 +297,7 @@ jobs:
             mnt="$(mktemp -d)"
             hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$1" >/dev/null
             codesign --verify --deep --strict --verbose=2 "$mnt"/*.app || status=$?
-            # macOS's Local Network prompt needs it; it comes from crates/omnyssh-gui/Info.plist.
+            # macOS's Local Network prompt needs it; it comes from crates/valkyriessh-gui/Info.plist.
             plutil -extract NSLocalNetworkUsageDescription raw \
               "$mnt"/*.app/Contents/Info.plist >/dev/null || status=1
             hdiutil detach "$mnt" >/dev/null
