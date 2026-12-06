@@ -8,7 +8,7 @@ import { applyUpdateAvailable } from '$lib/ipc/router';
 
 const info: UpdateInfoDto = {
   version: '1.2.0',
-  url: 'https://github.com/timhartmann7/omnyssh/releases/tag/v1.2.0',
+  url: 'https://github.com/mwbreur/ValkyrieSSH/releases/tag/v1.2.0',
   tag: 'v1.2.0',
   canSelfUpdate: true
 };

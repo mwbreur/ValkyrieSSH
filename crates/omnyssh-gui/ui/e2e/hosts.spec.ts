@@ -289,8 +289,8 @@ test('g is ignored under a modal and while typing', async ({ page }) => {
   const grouped = page.getByRole('region', { name: 'Untagged hosts' });
 
   // The Support dialog is not the dashboard's own: g must not regroup the grid behind it.
-  await page.getByRole('button', { name: 'Support OmnySSH' }).click();
-  await expect(page.getByRole('dialog', { name: 'Support OmnySSH' })).toBeVisible();
+  await page.getByRole('button', { name: 'Support ValkyrieSSH' }).click();
+  await expect(page.getByRole('dialog', { name: 'Support ValkyrieSSH' })).toBeVisible();
   await page.keyboard.press('g');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);

@@ -7,6 +7,17 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.0.0 (2026-12-06)
+
+### Rebrand — ValkyrieSSH
+
+- **ValkyrieSSH Identity:** Rebranded from OmnySSH Custom to **ValkyrieSSH** across both the native Tauri desktop app (`ValkyrieSSH`) and the Rust TUI binary (`valkyriessh`).
+- **Custom Artwork & Icons:** Added custom ValkyrieSSH hero banner (`assets/valkyriessh-banner.jpg`), winged-V vector logo (`logo.svg`), and full native desktop icon set (`.ico`, `.icns`, PNGs).
+- **Updated Release & Updater Pipeline:** In-app update checks, `install.sh`, man page (`valkyriessh.1`), and cross-platform CI/CD release bundles now target `mwbreur/ValkyrieSSH`.
+- **Includes All Custom Features:** Live NVIDIA GPU/VRAM stats, OSC 52 clipboard support, per-host alert thresholds, SFTP file editing, and Windows polish (built on top of upstream `timhartmann7/omnyssh`, Apache-2.0).
+
+---
+
 ## 1.1.6 — 2026-12-06
 
 ### Features

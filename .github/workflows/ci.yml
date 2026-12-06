@@ -59,7 +59,7 @@ jobs:
 
       - name: Verify committed man page is up to date
         if: runner.os == 'Linux'
-        run: git diff --exit-code doc/omny.1
+        run: git diff --exit-code doc/valkyriessh.1
 
       - name: Run tests
         run: cargo test --verbose

@@ -805,7 +805,7 @@ export type KeyPassphraseRequired = { hostName: string; keyPath: string }
  */
 export type KeySetupComplete = { hostName: string; keyPath: string; passwordOff: boolean }
 /**
- * Key setup failed (tech-gui.md §4.3). `passwordMayBeOff` is true when OmnySSH could
+ * Key setup failed (tech-gui.md §4.3). `passwordMayBeOff` is true when ValkyrieSSH could
  * not confirm the server's password login is on: the rollback failed, or the disable
  * step never answered. Otherwise password login was not changed, or was restored.
  */

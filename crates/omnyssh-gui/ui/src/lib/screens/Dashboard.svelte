@@ -676,7 +676,7 @@
                 </span>
               {/if}
               <!-- Auth-state reflection (tech-gui.md §4.2): a shield once password login
-                   is off; "Password on" when OmnySSH set up the key but the server still
+                   is off; "Password on" when ValkyrieSSH set up the key but the server still
                    takes passwords (offers the re-run); else a plain key badge. -->
               {#if card.host.passwordAuthDisabled === true}
                 <span
@@ -878,7 +878,7 @@
             {#if tunnel.autostart}
               <span
                 class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
-                title="Starts when OmnySSH opens"
+                title="Starts when ValkyrieSSH opens"
               >
                 auto
               </span>

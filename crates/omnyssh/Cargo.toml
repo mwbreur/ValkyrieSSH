@@ -3,7 +3,7 @@ name = "omnyssh"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "TUI SSH dashboard & server manager"
+description = "ValkyrieSSH — TUI SSH dashboard & server manager"
 license.workspace = true
 repository.workspace = true
 keywords = ["ssh", "tui", "terminal", "devops"]
@@ -14,11 +14,11 @@ name = "omnyssh"
 path = "src/lib.rs"
 
 [[bin]]
-name = "omny"
+name = "valkyriessh"
 path = "src/main.rs"
 
 [dependencies]
-omnyssh-core = { path = "../omnyssh-core", version = "1.1.6" }
+omnyssh-core = { path = "../omnyssh-core", version = "2.0.0" }
 
 # TUI
 ratatui = "0.29"

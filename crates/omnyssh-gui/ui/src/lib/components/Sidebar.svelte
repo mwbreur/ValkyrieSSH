@@ -55,7 +55,7 @@
   >
     {#if !$sidebarCollapsed}
       <Logo size={22} />
-      <span class="flex-1 truncate text-sm font-bold tracking-wide">OmnySSH</span>
+      <span class="flex-1 truncate text-sm font-bold tracking-wide">ValkyrieSSH</span>
     {/if}
     <Button
       variant="icon"
@@ -162,7 +162,7 @@
     <!-- Support/about overlay: free + open-source note and the two ways to help.
          Opens a modal, not a screen, so it holds no highlight and never becomes the
          active entity (§2). Sits left of the gear, icon-only so it survives collapse. -->
-    <Button variant="icon" title="Support OmnySSH" onclick={() => support.open()}>
+    <Button variant="icon" title="Support ValkyrieSSH" onclick={() => support.open()}>
       <Icon name="telegram" />
     </Button>
     <!-- Settings is a selector-like screen; the gear holds the active highlight like

@@ -224,7 +224,7 @@ async function saveGeneral() {
 
         {@render traySwitch(
           isMac ? 'Close to the menu bar' : 'Close to tray',
-          'Closing the window keeps OmnySSH running — terminals, transfers and tunnels stay connected. Quit from the icon.',
+          'Closing the window keeps ValkyrieSSH running — terminals, transfers and tunnels stay connected. Quit from the icon.',
           $trayBehavior.closeToTray && $traySupport.available,
           $traySupport.available,
           () => trayBehavior.update({ closeToTray: !$trayBehavior.closeToTray })
@@ -238,7 +238,7 @@ async function saveGeneral() {
           <!-- Some desktops keep tray icons out of sight (GNOME without the AppIndicator
                extension, an overflow menu); a second launch always finds the window. -->
           <p class="text-xs text-muted">
-            No icon in sight? Opening OmnySSH again brings the window back.
+            No icon in sight? Opening ValkyrieSSH again brings the window back.
           </p>
         {/if}
         {@render traySwitch(

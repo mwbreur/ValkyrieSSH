@@ -1,6 +1,6 @@
 //! In-app update checker.
 //!
-//! On startup OmnySSH queries the GitHub Releases API for the latest version.
+//! On startup ValkyrieSSH queries the GitHub Releases API for the latest version.
 //! Depending on how the binary was installed it can either self-replace the
 //! executable (manual / `install.sh` installs on Linux and macOS) or show the
 //! package-manager command the user should run instead.
@@ -15,8 +15,8 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 use tar::Archive;
 
-/// GitHub repository that hosts OmnySSH releases.
-const REPO: &str = "timhartmann7/omnyssh";
+/// GitHub repository that hosts ValkyrieSSH releases.
+const REPO: &str = "mwbreur/ValkyrieSSH";
 /// Timeout applied to every network request the updater makes.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 /// Target triple this binary was built for (provided by `build.rs`).
@@ -166,7 +166,7 @@ async fn fetch_latest_tag() -> Result<String> {
 ///
 /// Only valid when [`UpdateInfo::can_self_update`] is `true`.
 pub async fn perform_update(info: &UpdateInfo) -> Result<()> {
-    let archive_name = format!("omny-{BUILD_TARGET}.tar.gz");
+    let archive_name = format!("valkyriessh-{BUILD_TARGET}.tar.gz");
     let base = format!("https://github.com/{REPO}/releases/download/{}", info.tag);
     let client = http_client()?;
 
@@ -187,7 +187,7 @@ pub async fn perform_update(info: &UpdateInfo) -> Result<()> {
 /// Builds the shared HTTP client. GitHub requires a `User-Agent` header.
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent(concat!("omnyssh/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("valkyriessh/", env!("CARGO_PKG_VERSION")))
         .timeout(HTTP_TIMEOUT)
         .build()
         .context("failed to build HTTP client")
@@ -244,7 +244,7 @@ fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
             .path()
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_os_string()))
-            .is_some_and(|n| n == "omny");
+            .is_some_and(|n| n == "valkyriessh");
         if is_binary {
             let mut buf = Vec::new();
             entry
@@ -253,7 +253,7 @@ fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
             return Ok(buf);
         }
     }
-    anyhow::bail!("archive does not contain the omny binary")
+    anyhow::bail!("archive does not contain the valkyriessh binary")
 }
 
 /// Writes `binary` to a temp file next to the current executable and
@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn extracts_omny_binary_from_archive() {
-        let archive = make_targz(&[("omny", b"fake-binary-bytes")]);
+        let archive = make_targz(&[("valkyriessh", b"fake-binary-bytes")]);
         let binary = extract_binary(&archive).expect("extract");
         assert_eq!(binary, b"fake-binary-bytes");
     }
@@ -384,12 +384,16 @@ mod tests {
         hasher.update(archive);
         let digest = format!("{:x}", hasher.finalize());
 
-        let sums = format!("{digest}  omny-x86_64-apple-darwin.tar.gz\nffff  omny-other.tar.gz\n");
-        assert!(verify_checksum(archive, &sums, "omny-x86_64-apple-darwin.tar.gz").is_ok());
+        let sums = format!(
+            "{digest}  valkyriessh-x86_64-apple-darwin.tar.gz\nffff  valkyriessh-other.tar.gz\n"
+        );
+        assert!(verify_checksum(archive, &sums, "valkyriessh-x86_64-apple-darwin.tar.gz").is_ok());
 
         // Wrong contents fail.
-        assert!(verify_checksum(b"tampered", &sums, "omny-x86_64-apple-darwin.tar.gz").is_err());
+        assert!(
+            verify_checksum(b"tampered", &sums, "valkyriessh-x86_64-apple-darwin.tar.gz").is_err()
+        );
         // Missing entry fails.
-        assert!(verify_checksum(archive, &sums, "omny-missing.tar.gz").is_err());
+        assert!(verify_checksum(archive, &sums, "valkyriessh-missing.tar.gz").is_err());
     }
 }

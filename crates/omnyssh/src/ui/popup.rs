@@ -1071,7 +1071,7 @@ pub fn render_passphrase_prompt(frame: &mut Frame, prompt: &PassphrasePrompt, th
         SecretPrompt {
             title: format!(" Unlock SSH key — {} ", prompt.host_name),
             detail: &prompt.key_path,
-            label: "  Passphrase (kept in memory until OmnySSH exits):",
+            label: "  Passphrase (kept in memory until ValkyrieSSH exits):",
             input,
             error: prompt.error.clone(),
             action: ":unlock  ",
@@ -1087,7 +1087,7 @@ pub fn render_password_prompt(frame: &mut Frame, prompt: &PasswordPrompt, theme:
         SecretPrompt {
             title: format!(" SSH login — {} ", prompt.host_name),
             detail: &prompt.login,
-            label: "  Password (kept in memory until OmnySSH exits):",
+            label: "  Password (kept in memory until ValkyrieSSH exits):",
             input: masked(&prompt.field),
             error: prompt
                 .retry

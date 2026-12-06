@@ -2,7 +2,7 @@
 // console window alongside it. Debug builds keep the console for cargo output.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! OmnySSH Desktop entry point. Wires the tauri-specta IPC boundary (commands +
+//! ValkyrieSSH Desktop entry point. Wires the tauri-specta IPC boundary (commands +
 //! events), regenerates the TypeScript bindings in dev, spawns the core-event
 //! bridge, and boots the window (tech-gui.md §3.3–§3.4).
 
@@ -352,7 +352,7 @@ fn main() {
                         .is_some_and(|value| value != "0"),
                 ) {
                     eprintln!(
-                        "OmnySSH: the interface never loaded — restarting once with software rendering"
+                        "ValkyrieSSH: the interface never loaded — restarting once with software rendering"
                     );
                     // The restarted image claims the single-instance name again, and
                     // finding it still held it would take itself for a second launch
@@ -360,7 +360,7 @@ fn main() {
                     tauri_plugin_single_instance::destroy(&heal);
                     // `exec` returns only on failure; carry on with this process.
                     let err = exec_software_render_retry();
-                    eprintln!("OmnySSH: the restart failed ({err}) — continuing as is");
+                    eprintln!("ValkyrieSSH: the restart failed ({err}) — continuing as is");
                 }
             });
 
@@ -399,7 +399,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("failed to launch OmnySSH Desktop")
+        .expect("failed to launch ValkyrieSSH Desktop")
         .run(tray::on_run_event);
 }
 

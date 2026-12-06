@@ -131,7 +131,7 @@
       {#if imported}
         <p class="rounded-lg bg-surface-inset px-3 py-2 text-xs text-muted">
           Imported from <span class="font-mono">~/.ssh/config</span>. Saving keeps your own copy in
-          <span class="font-mono">hosts.toml</span> and OmnySSH uses it from then on — your SSH config
+          <span class="font-mono">hosts.toml</span> and ValkyrieSSH uses it from then on — your SSH config
           file is never written, and later edits to it stop showing up for this host.
         </p>
       {/if}
@@ -365,12 +365,12 @@
             <span class="font-mono">localhost</span> is the server itself.
           </p>
           <div class="flex items-center justify-between gap-4 pt-1">
-            <span class="text-sm text-fg">Start tunnel when OmnySSH opens</span>
+            <span class="text-sm text-fg">Start tunnel when ValkyrieSSH opens</span>
             <button
               type="button"
               role="switch"
               aria-checked={fields.tunnelAutostart}
-              aria-label="Start tunnel when OmnySSH opens"
+              aria-label="Start tunnel when ValkyrieSSH opens"
               onclick={() => (fields.tunnelAutostart = !fields.tunnelAutostart)}
               class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {fields.tunnelAutostart
                 ? 'bg-accent'

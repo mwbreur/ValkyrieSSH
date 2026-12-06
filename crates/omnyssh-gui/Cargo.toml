@@ -5,14 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "OmnySSH Desktop — native GUI for the OmnySSH engine"
+description = "ValkyrieSSH Desktop — native GUI for the ValkyrieSSH engine"
 publish = false
 
 # Named "OmnySSH" (not lowercased) so `cargo tauri dev` — which runs this cargo binary
 # directly, not a bundle — shows "OmnySSH" as the app name (e.g. the macOS menu bar),
 # matching productName. Still distinct from the `omny` TUI binary.
 [[bin]]
-name = "OmnySSH"
+name = "ValkyrieSSH"
 path = "src/main.rs"
 
 [build-dependencies]
