@@ -4,6 +4,10 @@
 //! arrive as events. Local filesystem listing/preview return directly — the GUI never
 //! emits `LocalDirListed` (§4.3).
 
+use std::path::PathBuf;
+use tauri::Manager;
+use tauri::{AppHandle, State};
+use tokio::sync::mpsc;
 use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::ssh::identity;
 use valkyriessh_core::ssh::password::Prompter;
@@ -11,10 +15,6 @@ use valkyriessh_core::ssh::sftp::{
     list_local_dir as core_list_local_dir, local_roots,
     preview_local_file as core_preview_local_file, SftpCommand, SftpManager,
 };
-use std::path::PathBuf;
-use tauri::Manager;
-use tauri::{AppHandle, State};
-use tokio::sync::mpsc;
 
 use crate::bridge;
 use crate::dto::FileEntryDto;

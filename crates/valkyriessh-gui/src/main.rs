@@ -38,13 +38,13 @@ use commands::update::{
     save_update_config,
 };
 
-use valkyriessh_core::event::{CoreEvent, SessionId};
-use valkyriessh_core::ssh::pty::PtyManager;
 use state::GuiState;
 use tauri::webview::PageLoadEvent;
 use tauri::Manager;
 use tauri_plugin_window_state::StateFlags;
 use tauri_specta::{collect_commands, collect_events, Builder};
+use valkyriessh_core::event::{CoreEvent, SessionId};
+use valkyriessh_core::ssh::pty::PtyManager;
 
 // Absolute at build time, so the export target is independent of the run CWD.
 const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/src/lib/bindings.ts");

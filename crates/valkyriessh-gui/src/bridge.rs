@@ -9,10 +9,10 @@ use std::collections::HashSet;
 use crate::dto::{FileEntryDto, TransferProgressDto, TunnelStatusDto};
 use crate::events;
 use crate::state::GuiState;
-use valkyriessh_core::event::{CoreEvent, SessionId, TransferStage};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 use tokio::sync::mpsc;
+use valkyriessh_core::event::{CoreEvent, SessionId, TransferStage};
 
 pub async fn forward_core_events(
     app: AppHandle,
@@ -446,8 +446,8 @@ pub async fn forward_sftp_events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use valkyriessh_core::ssh::sftp::FileEntry;
     use std::collections::HashMap;
+    use valkyriessh_core::ssh::sftp::FileEntry;
 
     #[derive(Debug, PartialEq)]
     enum Delivered {
