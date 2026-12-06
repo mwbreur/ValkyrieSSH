@@ -1,8 +1,10 @@
 <div align="center">
 
-# OmnySSH
+# OmnySSH (Custom Fork)
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
+
+> **Fork & Credits:** This is a personal custom fork of **[timhartmann7/omnyssh](https://github.com/timhartmann7/omnyssh)**, created and maintained by **Tim Hartmann** (Apache-2.0). All core architecture, SSH engine, dashboard, SFTP, and TUI design are his work — this fork simply layers a few extra features on top (OSC 52 clipboard support, live NVIDIA GPU/VRAM stats, per-host alert thresholds, SFTP file editing, and Windows polish). Please star and support the [original repository](https://github.com/timhartmann7/omnyssh)!
 
 <img src="assets/gui.webp" alt="OmnySSH GUI dashboard" width="900">
 
@@ -16,7 +18,7 @@
 **[SSH keys](#ssh-key-setup)** •
 **[Comparison](#comparison)** •
 **[TUI version](#the-tui-version)** •
-**[Telegram](#dev-notes)**
+**[Credits](#credits--upstream)**
 
 </div>
 
@@ -171,9 +173,11 @@ Full options, keybindings and config examples: `man omny`.
 
 ---
 
-## Dev notes
+## Credits & Upstream
 
-I write about what I am building on Telegram. Release notes, work in progress screenshots, benchmarks, and the things that broke on the way there. Usually before they show up anywhere else.
+OmnySSH was created by **Tim Hartmann** at **[github.com/timhartmann7/omnyssh](https://github.com/timhartmann7/omnyssh)** under the Apache 2.0 license.
+
+Follow Tim's dev notes, release notes, and benchmarks for the upstream project on Telegram:
 
 ### 👉 [**t.me/timhartmanndev**](https://t.me/timhartmanndev)
 
