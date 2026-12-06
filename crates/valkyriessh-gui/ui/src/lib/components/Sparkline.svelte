@@ -9,12 +9,12 @@
   }: {
     samples?: number[];
     value?: number | null;
-    tone?: 'cyan' | 'violet' | 'emerald' | 'warn' | 'crit';
+    tone?: 'cyan' | 'violet' | 'emerald' | 'warn' | 'crit' | 'muted';
     uid?: string;
   } = $props();
 
   const W = 120;
-  const H = 32;
+  const H = 36;
   const PAD_Y = 3;
 
   const colorVar = $derived(
@@ -22,11 +22,13 @@
       ? 'var(--status-crit)'
       : tone === 'warn'
         ? 'var(--status-warn)'
-        : tone === 'violet'
-          ? 'var(--chart-violet)'
-          : tone === 'emerald'
-            ? 'var(--chart-emerald)'
-            : 'var(--chart-cyan)'
+        : tone === 'muted'
+          ? 'var(--text-faint)'
+          : tone === 'violet'
+            ? 'var(--chart-violet)'
+            : tone === 'emerald'
+              ? 'var(--chart-emerald)'
+              : 'var(--chart-cyan)'
   );
 
   const points = $derived.by(() => {
@@ -56,13 +58,14 @@
 <svg
   viewBox="0 0 {W} {H}"
   preserveAspectRatio="none"
-  class="block h-8 w-full overflow-visible"
+  class="block h-9 w-full overflow-visible"
   aria-hidden="true"
 >
   <defs>
     <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color={colorVar} stop-opacity="0.42" />
-      <stop offset="100%" stop-color={colorVar} stop-opacity="0.02" />
+      <stop offset="0%" stop-color={colorVar} stop-opacity="0.48" />
+      <stop offset="85%" stop-color={colorVar} stop-opacity="0.06" />
+      <stop offset="100%" stop-color={colorVar} stop-opacity="0" />
     </linearGradient>
   </defs>
   {#if value != null || samples.length > 0}

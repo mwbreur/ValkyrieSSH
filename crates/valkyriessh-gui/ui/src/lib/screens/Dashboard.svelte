@@ -43,6 +43,9 @@
   import HostEditor from './HostEditor.svelte';
   import KeySetupConfirm from './KeySetupConfirm.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import Sparkline from '$lib/components/Sparkline.svelte';
+  import { metricHistory } from '$lib/stores/metrics';
+  import type { Status } from '$lib/theme';
   import {
     metricThresholds,
     METRIC_KEYS,
@@ -52,6 +55,18 @@
     type MetricKey,
     type MetricThresholdRule
   } from '$lib/stores/metricThresholds';
+
+  function sparkTone(
+    label: string,
+    status: Status,
+    ignored?: boolean
+  ): 'cyan' | 'violet' | 'emerald' | 'warn' | 'crit' | 'muted' {
+    if (ignored) return 'muted';
+    if (status === 'crit') return 'crit';
+    if (status === 'warn') return 'warn';
+    if (label === 'RAM' || label === 'GPU' || label === 'VRAM') return 'violet';
+    return 'cyan';
+  }
 
   type Dialog =
     | { kind: 'add' }
@@ -421,6 +436,10 @@
     dialog = null;
   }
 
+  const actionBtn =
+    'inline-flex items-center gap-1.5 rounded-lg border border-default bg-surface-inset/80 px-3 py-1.5 ' +
+    'text-xs font-medium text-fg transition hover:border-accent/60 hover:bg-accent/15 hover:text-accent ' +
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
   // Shared pill used by the header/empty-state "Add host" and the per-card quick actions.
   const pill =
     'inline-flex items-center gap-1.5 rounded-full border border-default px-2.5 py-1 text-xs ' +
@@ -616,7 +635,7 @@
           <div
             id="dashboard-section-{g}"
             data-cards
-            class="{open ? 'grid' : 'hidden'} gap-4 [grid-template-columns:repeat(auto-fill,minmax(19rem,1fr))]"
+            class="{open ? 'grid' : 'hidden'} gap-4 [grid-template-columns:repeat(auto-fill,minmax(24rem,1fr))]"
           >
             {#each group.cards as card, i (card.host)}
               {@render serverCard(card, group.cards, i, key)}
@@ -626,7 +645,7 @@
       {/each}
     </div>
   {:else}
-    <div data-cards class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(19rem,1fr))]">
+    <div data-cards class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(24rem,1fr))]">
       {#each visibleCards as card, i (card.host)}
         {@render serverCard(card, visibleCards, i, null)}
       {/each}
@@ -656,65 +675,97 @@
     class="group/card relative {lift ? 'z-20 opacity-90' : ''}"
     style:transform={lift ? `translate(${lift.dx}px, ${lift.dy}px)` : undefined}
   >
-    <Surface class="flex h-full flex-col gap-4 p-5 {lift ? 'shadow-soft' : ''}">
-      <!-- Identity, then the actions on their own row so the name and address
-           stay readable at any card width (a full row instead of sharing it). -->
-      <div class="flex flex-col gap-3">
-        <div class="flex min-w-0 items-start gap-2.5">
-          <span class="mt-1 shrink-0">
+    <Surface class="flex h-full flex-col gap-4 px-5 py-4 transition-colors hover:border-strong {lift ? 'shadow-soft' : ''}">
+      <!-- Single-row header: status dot + host name · address on the left,
+           uptime + hover-revealed management controls on the right. -->
+      <div class="flex min-w-0 items-center justify-between gap-2">
+        <div
+          class="flex min-w-0 items-center gap-2"
+          title="{card.host.user}@{displayHostname(card.host.hostname, $streamerMode)}:{card.host.port}"
+        >
+          <span class="shrink-0">
             <StatusDot status={card.overall} size={9} label="{card.host.name} status" />
           </span>
-          <div class="min-w-0">
-            <div class="flex min-w-0 items-center gap-2">
-              <span class="truncate font-medium" title={card.host.name}>{card.host.name}</span>
-              {#if card.host.source === 'sshConfig'}
-                <span
-                  class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
-                  title="Imported from ~/.ssh/config — editing saves your own copy, which takes priority"
-                >
-                  ssh config
-                </span>
-              {/if}
-              <!-- Auth-state reflection (tech-gui.md §4.2): a shield once password login
-                   is off; "Password on" when ValkyrieSSH set up the key but the server still
-                   takes passwords (offers the re-run); else a plain key badge. -->
-              {#if card.host.passwordAuthDisabled === true}
-                <span
-                  class="inline-flex shrink-0 items-center rounded-full border border-default p-1 text-faint"
-                  role="img"
-                  title="Key login only"
-                  aria-label="Key login only"
-                >
-                  <Icon name="shield" size={10} />
-                </span>
-              {:else if card.host.passwordAuthDisabled === false}
-                <button
-                  type="button"
-                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-warn px-1.5 py-0.5 text-[10px] text-status-warn hover:bg-surface-inset"
-                  title="Key login works, but the server still accepts passwords. Turn off password login…"
-                  onclick={() => (dialog = { kind: 'keySetup', host: card.host, rerun: true })}
-                >
-                  Password on
-                </button>
-              {:else if card.host.hasKey}
-                <span
-                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
-                  title="Key authentication configured"
-                >
-                  <Icon name="key" size={10} />
-                  key
-                </span>
-              {/if}
-            </div>
-            <div class="truncate font-mono text-xs text-faint">
-              {card.host.user}@{displayHostname(card.host.hostname, $streamerMode)}:{card.host
-                .port}
-            </div>
-          </div>
+          <span class="truncate text-[15px] font-semibold tracking-tight text-fg" title={card.host.name}>
+            {card.host.name}
+          </span>
+          <span class="shrink-0 text-faint">·</span>
+          <span class="truncate font-mono text-xs text-faint">
+            {displayHostname(card.host.hostname, $streamerMode)}
+          </span>
+          {#if card.host.passwordAuthDisabled === true}
+            <span
+              class="inline-flex shrink-0 items-center rounded-full border border-default p-1 text-faint"
+              role="img"
+              title="Key login only"
+              aria-label="Key login only"
+            >
+              <Icon name="shield" size={10} />
+            </span>
+          {:else if card.host.passwordAuthDisabled === false}
+            <button
+              type="button"
+              class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-warn px-1.5 py-0.5 text-[10px] text-status-warn hover:bg-surface-inset"
+              title="Key login works, but the server still accepts passwords. Turn off password login…"
+              onclick={() => (dialog = { kind: 'keySetup', host: card.host, rerun: true })}
+            >
+              Password on
+            </button>
+          {/if}
+        </div>
+
+        <div class="flex shrink-0 items-center gap-0.5">
+          {#if card.uptime}
+            <span class="mr-1.5 text-xs tabular-nums text-muted">up {card.uptime}</span>
+          {/if}
+          {#if card.host.source === 'manual' && !card.host.hasKey}
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+              title="Set up an SSH key for {card.host.name}"
+              aria-label="Set up an SSH key for {card.host.name}"
+              onclick={() => (dialog = { kind: 'keySetup', host: card.host, rerun: false })}
+            >
+              <Icon name="key" size={13} />
+            </button>
+          {/if}
+          {#if card.host.monitoring === 'ssh'}
+            <button
+              type="button"
+              class="{iconBtn} {$metricThresholds[card.host.name]
+                ? 'text-accent opacity-100'
+                : 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100'}"
+              title="Alert thresholds for {card.host.name}"
+              aria-label="Alert thresholds for {card.host.name}"
+              onclick={() => openThresholds(card.host)}
+            >
+              <Icon name="settings" size={13} />
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+            title="Edit {card.host.name}"
+            aria-label="Edit {card.host.name}"
+            onclick={() => (dialog = { kind: 'edit', host: card.host })}
+          >
+            <Icon name="edit" size={13} />
+          </button>
+          {#if card.host.source === 'manual'}
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+              title="Delete {card.host.name}"
+              aria-label="Delete {card.host.name}"
+              onclick={() => (dialog = { kind: 'delete', host: card.host })}
+            >
+              <Icon name="trash" size={13} />
+            </button>
+          {/if}
           <button
             type="button"
             data-grip
-            class="{iconBtn} -mr-2 -mt-1 ml-auto shrink-0 touch-none focus-visible:opacity-100 group-hover/card:opacity-100 {lift
+            class="{iconBtn} -mr-1.5 touch-none focus-visible:opacity-100 group-hover/card:opacity-100 {lift
               ? 'cursor-grabbing opacity-100'
               : 'cursor-grab opacity-0'}"
             title="Drag to reorder"
@@ -727,74 +778,12 @@
             onlostpointercapture={endDrag}
             onkeydown={(e) => gripKey(e, run, i)}
           >
-            <Icon name="grip" size={14} />
+            <Icon name="grip" size={13} />
           </button>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          {#each QUICK_ACTIONS as action (action.id)}
-            <button
-              type="button"
-              class={pill}
-              title="{action.label} on {card.host.name}"
-              onclick={() => spawnSession(action.kind, card.host.name)}
-            >
-              <Icon name={action.kind} size={13} />
-              {action.label}
-            </button>
-          {/each}
-          <!-- Key setup stays manual-only even though edit no longer is: it records
-               `key_setup_date`/`password_auth_disabled` through `save_hosts`, which
-               keeps manual entries only — on an import that outcome would be dropped.
-               Adopt the host first, then set up its key. -->
-          {#if card.host.source === 'manual' && !card.host.hasKey}
-            <button
-              type="button"
-              class={iconBtn}
-              title="Set up an SSH key for {card.host.name}"
-              aria-label="Set up an SSH key for {card.host.name}"
-              onclick={() => (dialog = { kind: 'keySetup', host: card.host, rerun: false })}
-            >
-              <Icon name="key" size={14} />
-            </button>
-          {/if}
-          {#if card.host.monitoring === 'ssh'}
-            <button
-              type="button"
-              class="{iconBtn} {$metricThresholds[card.host.name] ? 'text-accent' : ''}"
-              title="Alert thresholds for {card.host.name}"
-              aria-label="Alert thresholds for {card.host.name}"
-              onclick={() => openThresholds(card.host)}
-            >
-              <Icon name="settings" size={14} />
-            </button>
-          {/if}
-          <!-- Editing an import adopts it into hosts.toml (§4.2); ~/.ssh/config is
-               never written, so the action is offered whatever the source. Delete
-               stays manual-only: there is nothing of an import to remove here. -->
-          <button
-            type="button"
-            class={iconBtn}
-            title="Edit {card.host.name}"
-            aria-label="Edit {card.host.name}"
-            onclick={() => (dialog = { kind: 'edit', host: card.host })}
-          >
-            <Icon name="edit" size={14} />
-          </button>
-          {#if card.host.source === 'manual'}
-            <button
-              type="button"
-              class={iconBtn}
-              title="Delete {card.host.name}"
-              aria-label="Delete {card.host.name}"
-              onclick={() => (dialog = { kind: 'delete', host: card.host })}
-            >
-              <Icon name="trash" size={14} />
-            </button>
-          {/if}
         </div>
       </div>
 
-      <!-- Reachability, live metrics, or an offline state -->
+      <!-- Reachability, live sparkline telemetry, or an offline state -->
       {#if card.reachability}
         <div
           class="rounded-lg bg-surface-inset px-3 py-3 text-center text-xs"
@@ -805,12 +794,12 @@
       {:else if card.offline}
         <div class="rounded-lg bg-surface-inset px-3 py-3 text-center text-xs text-faint">offline</div>
       {:else}
-        <div class="grid grid-cols-3 gap-2.5">
+        <div class="grid grid-cols-3 gap-x-5 gap-y-3">
           {#each card.metricRows as row (row.label)}
             {@const hist = $metricHistory.get(card.host.name)?.[row.label] ?? []}
-            <div class="flex flex-col gap-1 rounded-lg bg-surface-inset/70 px-2.5 py-2 border border-default/60">
+            <div class="flex flex-col gap-1.5">
               <div class="flex items-baseline justify-between gap-1">
-                <span class="text-[10px] font-semibold uppercase tracking-wider text-muted">{row.label}</span>
+                <span class="text-[11px] font-medium uppercase tracking-wider text-muted">{row.label}</span>
                 <span
                   class="text-xs font-semibold tabular-nums {row.percent == null
                     ? 'text-faint'
@@ -822,27 +811,19 @@
               <Sparkline
                 samples={hist}
                 value={row.percent}
-                tone={sparkTone(row.label, row.status)}
+                tone={sparkTone(row.label, row.status, row.ignored)}
                 uid={`${card.host.name}-${row.label}`}
               />
             </div>
           {/each}
         </div>
 
-        {#if card.uptime || card.osInfo}
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-            {#if card.uptime}<span>up {card.uptime}</span>{/if}
-            {#if card.uptime && card.osInfo}<span class="text-faint">·</span>{/if}
-            {#if card.osInfo}<span class="min-w-0 truncate">{card.osInfo}</span>{/if}
-          </div>
-        {/if}
-
         {#if card.topProcesses.length}
-          <ul class="space-y-1">
+          <ul class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-faint">
             {#each card.topProcesses as proc, p (p)}
-              <li class="flex items-center justify-between gap-3 text-xs">
-                <span class="min-w-0 truncate font-mono text-muted">{proc.name}</span>
-                <span class="shrink-0 tabular-nums text-faint">{Math.round(proc.cpuPercent)}%</span>
+              <li class="inline-flex items-center gap-1.5 font-mono">
+                <span class="text-muted">{proc.name}</span>
+                <span class="tabular-nums">{Math.round(proc.cpuPercent)}%</span>
               </li>
             {/each}
           </ul>
@@ -857,21 +838,10 @@
         </p>
       {/if}
 
-      <!-- Detected services -->
-      {#if card.detectedServices.length}
-        <div class="flex flex-wrap gap-1.5">
-          {#each card.detectedServices as service (service.kind)}
-            <Chip>{service.detail ? `${service.name} · ${service.detail}` : service.name}</Chip>
-          {/each}
-        </div>
-      {:else if card.servicesError}
-        <div class="text-xs text-faint">Service scan unavailable</div>
-      {/if}
-
       <!-- Port forwarding: one tunnel per host carries every forward. -->
       {#if card.tunnel}
         {@const tunnel = card.tunnel}
-        <div class="space-y-2 border-t border-default pt-3">
+        <div class="space-y-1.5 border-t border-default/60 pt-2.5">
           <div class="flex items-center gap-2">
             <span class="text-faint"><Icon name="tunnel" size={13} /></span>
             <StatusDot status={tunnel.dot} size={7} label="{card.host.name} tunnel {tunnel.label}" />
@@ -895,16 +865,15 @@
               {tunnel.running ? 'Stop' : 'Start'}
             </button>
           </div>
-          <ul class="space-y-1">
+          <ul class="space-y-0.5">
             {#each tunnel.forwards as forward, f (f)}
-              <li class="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted">
+              <li class="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted">
                 <span class="truncate">{forwardListen(forward, $streamerMode)}</span>
                 <span class="shrink-0 text-faint">→</span>
                 <span class="truncate">{forwardTarget(forward, $streamerMode)}</span>
               </li>
             {/each}
           </ul>
-          <!-- The reason names hosts and addresses, so streamer mode keeps it off screen. -->
           {#if tunnel.message}
             <p class="break-words text-xs {tunnel.running ? 'text-faint' : 'text-status-crit'}">
               {$streamerMode ? 'Details hidden in streamer mode' : tunnel.message}
@@ -912,6 +881,31 @@
           {/if}
         </div>
       {/if}
+
+      <!-- Bottom footer: OS info / service badges on the left, Terminal & SFTP buttons on the right -->
+      <div class="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+          {#if card.osInfo}
+            <span class="truncate text-[11px] text-faint">{card.osInfo}</span>
+          {/if}
+          {#each card.detectedServices as service (service.kind)}
+            <Chip>{service.detail ? `${service.name} · ${service.detail}` : service.name}</Chip>
+          {/each}
+        </div>
+        <div class="ml-auto flex shrink-0 items-center gap-2">
+          {#each QUICK_ACTIONS as action (action.id)}
+            <button
+              type="button"
+              class={actionBtn}
+              title="{action.kind === 'terminal' ? 'Terminal' : 'SFTP'} on {card.host.name}"
+              onclick={() => spawnSession(action.kind, card.host.name)}
+            >
+              <Icon name={action.kind} size={13} />
+              {action.kind === 'terminal' ? 'Terminal' : 'SFTP'}
+            </button>
+          {/each}
+        </div>
+      </div>
     </Surface>
   </div>
 {/snippet}
