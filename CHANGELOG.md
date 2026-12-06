@@ -7,6 +7,20 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 1.1.6 — 2026-12-06
+
+### Features
+- **OSC 52 clipboard write support in desktop terminals.** Remote TUI applications over SSH (Ariadne, tmux, vim/neovim, Claude Code, Codex, etc.) can now copy text directly to your local host clipboard via OSC 52 escape sequences (`\x1b]52;c;<base64>\x07`), routed through the native OS clipboard so writes succeed reliably outside webview user gestures.
+- **SFTP file management & inline/external file editor.** Open and edit remote files directly inside OmnySSH SFTP or launch your configured external editor for larger files, plus progress reporting and cancellation for recursive deletions.
+- **Live NVIDIA GPU & VRAM stats on the dashboard.** Linux hosts with `nvidia-smi` now report live GPU utilization and VRAM usage bars right below Disk on each Dashboard card (hidden automatically on hosts without NVIDIA GPUs).
+- **Per-host metric alert thresholds & Ignore toggles.** Click the gear icon on any SSH host card to customize warning/critical percentages per metric (`CPU`, `RAM`, `Disk`, `GPU`, `VRAM`) or ignore a metric (such as intentionally full LLM VRAM) so it stays neutral and does not trigger alerts.
+
+### Bug Fixes
+- **Windows startup window-state guard.** Automatically resets and centers the window if `.window-state.json` ever collapses to `width: 0` (or `< 400×300`) on Windows, preventing invisible single-instance launches.
+- **TUI `Ctrl+W` passes through to the remote shell.** Closing a terminal tab in the TUI now uses `Ctrl+Shift+W` so plain `Ctrl+W` works as delete-word in bash/zsh/vim/TUIs.
+
+---
+
 ## 1.1.5 — 2026-10-09
 
 ### Features

@@ -6,11 +6,10 @@
 
 <img src="assets/gui.webp" alt="OmnySSH GUI dashboard" width="900">
 
-[![Downloads](https://img.shields.io/github/downloads/timhartmann7/omnyssh/total?label=total%20installs&color=2ea44f)](https://github.com/timhartmann7/omnyssh/releases)
-[![Latest release](https://img.shields.io/github/v/release/timhartmann7/omnyssh?label=latest)](https://github.com/timhartmann7/omnyssh/releases/latest)
-[![Stars](https://img.shields.io/github/stars/timhartmann7/omnyssh?style=flat)](https://github.com/timhartmann7/omnyssh/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/mwbreur/omnyssh-custom/total?label=total%20installs&color=2ea44f)](https://github.com/mwbreur/omnyssh-custom/releases)
+[![Latest release](https://img.shields.io/github/v/release/mwbreur/omnyssh-custom?label=latest)](https://github.com/mwbreur/omnyssh-custom/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Build](https://img.shields.io/github/actions/workflow/status/timhartmann7/omnyssh/ci.yml?branch=main)](https://github.com/timhartmann7/omnyssh/actions)
+[![Build](https://img.shields.io/github/actions/workflow/status/mwbreur/omnyssh-custom/release.yml)](https://github.com/mwbreur/omnyssh-custom/actions)
 
 **[Install](#install)** •
 **[Features](#features)** •
@@ -28,10 +27,10 @@
 One command on macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/timhartmann7/omnyssh/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/mwbreur/omnyssh-custom/main/install.sh | sh
 ```
 
-The script detects your OS and architecture and installs the latest desktop build — into `/Applications` on macOS, your app menu on Linux. Want the terminal app instead, or both? `curl … | sh -s -- --tui` (or `--both`). Prefer clicking? Grab the file for your platform from [**Releases**](https://github.com/timhartmann7/omnyssh/releases/latest).
+The script detects your OS and architecture and installs the latest desktop build — into `/Applications` on macOS, your app menu on Linux. Want the terminal app instead, or both? `curl … | sh -s -- --tui` (or `--both`). Prefer clicking? Grab the file for your platform from [**Releases**](https://github.com/mwbreur/omnyssh-custom/releases/latest).
 
 | Platform | File |
 |----------|------|
@@ -40,7 +39,7 @@ The script detects your OS and architecture and installs the latest desktop buil
 | Linux x86_64 | `OmnySSH-x86_64.AppImage` / `.deb` / `.rpm` |
 | Windows x86_64 | `OmnySSH-x86_64-setup.exe` |
 
-No account, no login screen, no telemetry. The app opens with an empty dashboard and reads your existing `~/.ssh/config` if you have one — hosts behind a bastion (`ProxyJump`) included.
+No account, no login screen, no telemetry. The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\.ssh\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` tunnels included.
 
 ---
 
@@ -49,10 +48,10 @@ No account, no login screen, no telemetry. The app opens with an empty dashboard
 You add a server once. After that it sits on the dashboard as a card with live CPU, RAM and disk, uptime, distro, the top processes eating your CPU, and a badge for what runs on it. One click on `sh` drops you into a real PTY terminal. One click on `files` opens a two panel SFTP browser. Ten servers fit on one screen and refresh on their own.
 
 ### Live dashboard
-Cards for every host with CPU, RAM and disk bars, uptime, OS version, top processes, and a Docker badge showing how many containers are up. Bars turn yellow, then red, so a sick server is obvious from across the room. Group the grid by tag, sort it, and in the desktop app drag cards into your own order.
+Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidia-smi`) bars, uptime, OS version, top processes, and a Docker badge showing how many containers are up. Bars turn yellow, then red, so a sick server is obvious from across the room — and each host card has a gear button for **per-host alert thresholds & Ignore toggles** (so an AI server intentionally holding 94% VRAM doesn't stay red). Group the grid by tag, sort it, and in the desktop app drag cards into your own order.
 
 ### Real terminals
-Full PTY sessions in tabs. Open as many servers as you need, switch between them from the sidebar, and keep them running while you work in the dashboard.
+Full PTY sessions in tabs with **OSC 52 clipboard support**, so remote TUI apps over SSH (tmux, vim/neovim, Ariadne, Claude Code, Codex) can copy directly to your local clipboard. Open as many servers as you need, switch between them from the sidebar, and keep them running while you work in the dashboard.
 
 ### Two panel SFTP
 Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
@@ -85,6 +84,31 @@ Before touching `sshd_config` it saves a backup on the server. If any step fails
 The code lives in [`crates/omnyssh-core/src/ssh/key_setup.rs`](crates/omnyssh-core/src/ssh/key_setup.rs). Read it before you point this at production. That is the whole point of shipping it open source.
 
 Keys with a passphrase work too. When a key is encrypted, OmnySSH asks for its passphrase once and keeps it in memory until you quit; it is never written to disk. On macOS and Linux a key already loaded in `ssh-agent` is used without asking. The host **Password** field is the server login password, not a key passphrase.
+
+### Windows `.ssh/config` & passwordless setup
+
+OmnySSH automatically reads **`%USERPROFILE%\.ssh\config`** on Windows (for example, `C:\Users\<you>\.ssh\config`) at startup — never writing to it — and imports every `Host` entry along with `HostName`, `User`, `Port`, `IdentityFile`, `LocalForward`, and `ProxyJump`.
+
+To set up a passwordless entry on Windows:
+
+1. **Generate an Ed25519 key pair** in PowerShell (press Enter to leave the passphrase empty for fully passwordless login, or set one if preferred):
+   ```powershell
+   ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\id_ed25519"
+   ```
+2. **Copy the public key to your Linux host** (replace `user@192.168.10.25` with your server):
+   ```powershell
+   Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh user@192.168.10.25 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+   ```
+3. **Add the host to `%USERPROFILE%\.ssh\config`**:
+   ```sshconfig
+   Host gpu-node-01
+       HostName 192.168.10.25
+       User alex
+       IdentityFile ~/.ssh/id_ed25519
+       LocalForward 127.0.0.1:8080 127.0.0.1:8080
+       ServerAliveInterval 30
+   ```
+4. **Refresh or reopen OmnySSH** — `gpu-node-01` appears automatically on your Dashboard and connects passwordlessly using your key (with any `LocalForward` tunnels ready to toggle).
 
 ---
 
