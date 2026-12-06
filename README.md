@@ -6,7 +6,7 @@
 
 > **Fork & Credits:** This is a personal custom fork of **[timhartmann7/omnyssh](https://github.com/timhartmann7/omnyssh)**, created and maintained by **Tim Hartmann** (Apache-2.0). All core architecture, SSH engine, dashboard, SFTP, and TUI design are his work — this fork simply layers a few extra features on top (OSC 52 clipboard support, live NVIDIA GPU/VRAM stats, per-host alert thresholds, SFTP file editing, and Windows polish). Please star and support the [original repository](https://github.com/timhartmann7/omnyssh)!
 
-<img src="assets/gui.webp" alt="OmnySSH GUI dashboard" width="900">
+<img src="assets/gui.webp?v=1.1.6" alt="OmnySSH GUI dashboard" width="900">
 
 [![Downloads](https://img.shields.io/github/downloads/mwbreur/omnyssh-custom/total?label=total%20installs&color=2ea44f)](https://github.com/mwbreur/omnyssh-custom/releases)
 [![Latest release](https://img.shields.io/github/v/release/mwbreur/omnyssh-custom?label=latest)](https://github.com/mwbreur/omnyssh-custom/releases/latest)
