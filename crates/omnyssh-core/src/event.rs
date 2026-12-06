@@ -36,6 +36,8 @@ pub struct Metrics {
     pub cpu_percent: Option<f64>,
     pub ram_percent: Option<f64>,
     pub disk_percent: Option<f64>,
+    pub gpu_percent: Option<f64>,
+    pub vram_percent: Option<f64>,
     pub uptime: Option<String>,
     pub load_avg: Option<String>,
     /// OS information (e.g., "Ubuntu 22.04 LTS", "Debian GNU/Linux 11").
@@ -52,6 +54,8 @@ impl Default for Metrics {
             cpu_percent: None,
             ram_percent: None,
             disk_percent: None,
+            gpu_percent: None,
+            vram_percent: None,
             uptime: None,
             load_avg: None,
             os_info: None,

@@ -174,6 +174,10 @@ pub struct MetricsDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vram_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub uptime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_avg: Option<String>,
@@ -486,6 +490,8 @@ impl From<&Metrics> for MetricsDto {
             cpu_percent: metrics.cpu_percent,
             ram_percent: metrics.ram_percent,
             disk_percent: metrics.disk_percent,
+            gpu_percent: metrics.gpu_percent,
+            vram_percent: metrics.vram_percent,
             uptime: metrics.uptime.clone(),
             load_avg: metrics.load_avg.clone(),
             os_info: metrics.os_info.clone(),

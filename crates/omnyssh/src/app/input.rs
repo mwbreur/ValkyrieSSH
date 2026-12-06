@@ -297,18 +297,19 @@ impl App {
         }
 
         // ── Terminal control combos ──────────────────────────────────────────
-        // Ctrl+T      → new tab host picker
-        // Ctrl+W      → close active tab
-        // Ctrl+\      → toggle vertical split   (byte 0x1C → Char('4')+CONTROL)
-        // Ctrl+]      → toggle horizontal split (byte 0x1D → Char('5')+CONTROL)
+        // Ctrl+T       → new tab host picker
+        // Ctrl+Shift+W → close active tab (plain Ctrl+W passes through to the shell as delete-word)
+        // Ctrl+\       → toggle vertical split   (byte 0x1C → Char('4')+CONTROL)
+        // Ctrl+]       → toggle horizontal split (byte 0x1D → Char('5')+CONTROL)
         //   Note: Ctrl+\ and Ctrl+] are physically adjacent keys on US layout.
         //   Ctrl+- maps to 0x0D (Enter) with no CONTROL modifier — unusable.
-        // Ctrl+Right  → next tab in the focused pane (wraps around)
-        // Ctrl+Left   → prev tab in the focused pane (wraps around)
+        // Ctrl+Right   → next tab in the focused pane (wraps around)
+        // Ctrl+Left    → prev tab in the focused pane (wraps around)
         if ctrl {
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT);
             match key.code {
                 KeyCode::Char('t') => return Some(AppAction::TermOpenHostPicker),
-                KeyCode::Char('w') => return Some(AppAction::TermCloseTab),
+                KeyCode::Char('w' | 'W') if shift => return Some(AppAction::TermCloseTab),
                 KeyCode::Char('h') => {
                     // Ctrl+H: Switch host in the focused pane (only in split mode)
                     if self.view.terminal_view.split.is_some() {

@@ -836,7 +836,7 @@ export type LocalForwardDto = { bindAddress?: string | null; bindPort: number; r
  * A metrics snapshot for a host (tech-gui.md §4.1). The core's `Instant` is
  * flattened to `ageSeconds` (seconds since the sample) so it can serialise.
  */
-export type MetricsDto = { cpuPercent?: number | null; ramPercent?: number | null; diskPercent?: number | null; uptime?: string | null; loadAvg?: string | null; osInfo?: string | null; topProcesses: ProcessDto[]; ageSeconds: number }
+export type MetricsDto = { cpuPercent?: number | null; ramPercent?: number | null; diskPercent?: number | null; gpuPercent?: number | null; vramPercent?: number | null; uptime?: string | null; loadAvg?: string | null; osInfo?: string | null; topProcesses: ProcessDto[]; ageSeconds: number }
 /**
  * A fresh metrics sample for a host (tech-gui.md §4.3).
  */

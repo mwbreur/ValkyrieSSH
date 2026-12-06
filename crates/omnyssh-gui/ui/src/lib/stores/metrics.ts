@@ -18,6 +18,8 @@ export function mergeMetrics(prev: MetricsDto | undefined, next: MetricsDto): Me
     cpuPercent: next.cpuPercent ?? prev.cpuPercent,
     ramPercent: next.ramPercent ?? prev.ramPercent,
     diskPercent: next.diskPercent ?? prev.diskPercent,
+    gpuPercent: next.gpuPercent ?? prev.gpuPercent,
+    vramPercent: next.vramPercent ?? prev.vramPercent,
     uptime: next.uptime ?? prev.uptime,
     loadAvg: next.loadAvg ?? prev.loadAvg,
     osInfo: next.osInfo ?? prev.osInfo,

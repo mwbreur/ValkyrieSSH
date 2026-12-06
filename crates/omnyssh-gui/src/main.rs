@@ -310,6 +310,7 @@ fn main() {
                 // whatever the user is doing, nor out of the tray.
                 if !tray::REVEALED.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     let window = webview.window();
+                    tray::ensure_usable_geometry(&window);
                     let _ = window.show();
                     // A window shown after build does not become key on its own everywhere.
                     let _ = window.set_focus();
@@ -327,6 +328,7 @@ fn main() {
                 // meanwhile.
                 if !tray::REVEALED.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     if let Some(window) = reveal.get_webview_window("main") {
+                        tray::ensure_usable_geometry(&window.as_ref().window());
                         let _ = window.show();
                     }
                 }

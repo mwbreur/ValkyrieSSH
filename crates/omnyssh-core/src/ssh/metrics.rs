@@ -484,12 +484,75 @@ pub fn parse_top_processes(output: &str) -> Option<Vec<ProcessInfo>> {
 }
 
 // ---------------------------------------------------------------------------
+// GPU / VRAM parser (nvidia-smi)
+// ---------------------------------------------------------------------------
+
+/// Parse GPU utilization and VRAM usage percentages from `nvidia-smi` CSV output:
+/// `nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits`
+///
+/// Each line has `<gpu_util>, <mem_used_mib>, <mem_total_mib>`.
+/// Across multiple GPUs, returns average GPU utilization and aggregate VRAM percentage.
+pub fn parse_gpu_nvidia_smi(output: &str) -> Option<(f64, f64)> {
+    let mut gpu_sum = 0.0_f64;
+    let mut gpu_count = 0_usize;
+    let mut vram_used_sum = 0.0_f64;
+    let mut vram_total_sum = 0.0_f64;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        if let (Ok(util), Ok(used), Ok(total)) = (
+            parts[0].parse::<f64>(),
+            parts[1].parse::<f64>(),
+            parts[2].parse::<f64>(),
+        ) {
+            if total > 0.0 {
+                gpu_sum += util.clamp(0.0, 100.0);
+                gpu_count += 1;
+                vram_used_sum += used.max(0.0);
+                vram_total_sum += total;
+            }
+        }
+    }
+
+    if gpu_count == 0 || vram_total_sum <= 0.0 {
+        return None;
+    }
+
+    let gpu_pct = (gpu_sum / gpu_count as f64).clamp(0.0, 100.0);
+    let vram_pct = ((vram_used_sum / vram_total_sum) * 100.0).clamp(0.0, 100.0);
+    Some((gpu_pct, vram_pct))
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_gpu_nvidia_smi_single_and_multi() {
+        let single = "42, 12288, 24576\n";
+        let (gpu, vram) = parse_gpu_nvidia_smi(single).expect("single gpu");
+        assert!((gpu - 42.0).abs() < 0.01);
+        assert!((vram - 50.0).abs() < 0.01);
+
+        let multi = "20, 4096, 16384\n80, 12288, 16384\n";
+        let (gpu, vram) = parse_gpu_nvidia_smi(multi).expect("multi gpu");
+        assert!((gpu - 50.0).abs() < 0.01);
+        assert!((vram - 50.0).abs() < 0.01);
+
+        assert!(parse_gpu_nvidia_smi("").is_none());
+        assert!(parse_gpu_nvidia_smi("[N/A], [N/A], [N/A]").is_none());
+    }
 
     // ---- CPU ----
 

@@ -23,8 +23,8 @@ use crate::ssh::client::{ConnectionStatus, Host, MonitorMode};
 use crate::ssh::identity;
 use crate::ssh::metrics::{
     parse_cpu_cp_time, parse_cpu_proc_stat, parse_cpu_top, parse_cpu_top_macos, parse_disk_df,
-    parse_loadavg, parse_loadavg_uptime, parse_ram_free, parse_ram_sysctl, parse_ram_vmstat,
-    parse_top_processes, parse_uptime,
+    parse_gpu_nvidia_smi, parse_loadavg, parse_loadavg_uptime, parse_ram_free, parse_ram_sysctl,
+    parse_ram_vmstat, parse_top_processes, parse_uptime,
 };
 use crate::ssh::password;
 use crate::ssh::session::{dial_error, passphrase_required, waiting_login, SshSession};
@@ -52,6 +52,7 @@ const MEM_CMD: &str = "env LC_ALL=C free -b 2>/dev/null || env LC_ALL=C vm_stat 
      kstat.zfs.misc.arcstats.c_min 2>/dev/null";
 const DISK_CMD: &str = "env LC_ALL=C df -k / 2>/dev/null";
 const UPTIME_CMD: &str = "env LC_ALL=C uptime 2>/dev/null";
+const GPU_CMD: &str = "env LC_ALL=C nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null";
 const CPU_MACOS_CMD: &str = "env LC_ALL=C top -l 1 -n 0 2>/dev/null | grep 'CPU usage'";
 // FreeBSD's top takes neither `-bn1` nor `-l`, and its first screen averages
 // since boot: sample the tick counters a second apart instead. Only there:
@@ -416,12 +417,13 @@ async fn send_status(tx: &mpsc::Sender<CoreEvent>, name: &str, status: Connectio
 /// session and should prompt the caller to reconnect.
 async fn collect_metrics(session: &SshSession, host_name: &str) -> anyhow::Result<Metrics> {
     // Run all commands concurrently for speed.
-    let (cpu_out, mem_out, disk_out, uptime_out, loadavg_out) = tokio::join!(
+    let (cpu_out, mem_out, disk_out, uptime_out, loadavg_out, gpu_out) = tokio::join!(
         session.run_command(CPU_CMD),
         session.run_command(MEM_CMD),
         session.run_command(DISK_CMD),
         session.run_command(UPTIME_CMD),
         session.run_command("cat /proc/loadavg 2>/dev/null"),
+        session.run_command(GPU_CMD),
     );
 
     // If every command failed the session is almost certainly dead — return an
@@ -458,6 +460,7 @@ async fn collect_metrics(session: &SshSession, host_name: &str) -> anyhow::Resul
     let loadavg_str = loadavg_out
         .inspect_err(|e| tracing::debug!(host = %host_name, error = %e, "loadavg command failed"))
         .unwrap_or_default();
+    let gpu_str = gpu_out.unwrap_or_default();
 
     let cpu_percent = parse_cpu_combined(&cpu_str, session).await;
 
@@ -470,6 +473,11 @@ async fn collect_metrics(session: &SshSession, host_name: &str) -> anyhow::Resul
         None
     });
 
+    let (gpu_percent, vram_percent) = match parse_gpu_nvidia_smi(&gpu_str) {
+        Some((gpu, vram)) => (Some(gpu), Some(vram)),
+        None => (None, None),
+    };
+
     let uptime = parse_uptime(&uptime_str);
 
     let load_avg = parse_loadavg(&loadavg_str).or_else(|| parse_loadavg_uptime(&uptime_str));
@@ -480,6 +488,8 @@ async fn collect_metrics(session: &SshSession, host_name: &str) -> anyhow::Resul
         cpu_percent,
         ram_percent,
         disk_percent,
+        gpu_percent,
+        vram_percent,
         uptime,
         load_avg,
         os_info: None, // OS info is collected during discovery, not metrics polling

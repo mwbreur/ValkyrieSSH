@@ -259,6 +259,35 @@ fn tray_library_present() -> bool {
     })
 }
 
+/// Minimum physical dimensions considered a usable, visible window.
+const MIN_USABLE_WIDTH: u32 = 400;
+const MIN_USABLE_HEIGHT: u32 = 300;
+/// Default logical window size matching `tauri.conf.json`.
+const DEFAULT_WINDOW_WIDTH: f64 = 1100.0;
+const DEFAULT_WINDOW_HEIGHT: f64 = 720.0;
+
+/// Returns `false` when saved window-state dimensions have collapsed (for example,
+/// `width: 0` in `.window-state.json` on Windows), which would reveal an invisible window.
+pub fn is_usable_size(width: u32, height: u32) -> bool {
+    width >= MIN_USABLE_WIDTH && height >= MIN_USABLE_HEIGHT
+}
+
+/// Resets the window to a usable centered size if `.window-state.json` restored
+/// collapsed dimensions.
+pub fn ensure_usable_geometry(window: &tauri::Window) {
+    let collapsed = window
+        .inner_size()
+        .map(|size| !is_usable_size(size.width, size.height))
+        .unwrap_or(false);
+    if collapsed {
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            DEFAULT_WINDOW_WIDTH,
+            DEFAULT_WINDOW_HEIGHT,
+        )));
+        let _ = window.center();
+    }
+}
+
 /// Brings the window back from the tray, the Dock or a second launch.
 pub fn reveal(app: &AppHandle) {
     if !REVEALED.load(Ordering::Acquire) {
@@ -268,6 +297,7 @@ pub fn reveal(app: &AppHandle) {
         // In this order: `show` alone leaves a minimized window minimized on
         // Windows, and a minimized window ignores focus.
         let _ = window.unminimize();
+        ensure_usable_geometry(&window.as_ref().window());
         let _ = window.show();
         let _ = window.set_focus();
     }

@@ -737,6 +737,8 @@ impl App {
                         cpu_percent: new_metrics.cpu_percent.or(existing.cpu_percent),
                         ram_percent: new_metrics.ram_percent.or(existing.ram_percent),
                         disk_percent: new_metrics.disk_percent.or(existing.disk_percent),
+                        gpu_percent: new_metrics.gpu_percent.or(existing.gpu_percent),
+                        vram_percent: new_metrics.vram_percent.or(existing.vram_percent),
                         uptime: new_metrics
                             .uptime
                             .clone()

@@ -175,6 +175,8 @@ export function deriveCard(
     metricRow('RAM', m?.ramPercent),
     metricRow('Disk', m?.diskPercent)
   ];
+  if (m?.gpuPercent != null) metricRows.push(metricRow('GPU', m.gpuPercent));
+  if (m?.vramPercent != null) metricRows.push(metricRow('VRAM', m.vramPercent));
   const kind = status?.kind;
   const connected = kind === 'connected';
   const overall: Status = connected ? worstSeverity(metricRows) : kind === 'failed' ? 'off' : 'unknown';
