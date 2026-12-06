@@ -805,25 +805,26 @@
       {:else if card.offline}
         <div class="rounded-lg bg-surface-inset px-3 py-3 text-center text-xs text-faint">offline</div>
       {:else}
-        <div class="space-y-2">
+        <div class="grid grid-cols-3 gap-2.5">
           {#each card.metricRows as row (row.label)}
-            <div class="flex items-center gap-3">
-              <span class="w-9 shrink-0 text-[11px] uppercase tracking-wider text-faint">{row.label}</span>
-              <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-inset">
-                {#if row.percent != null}
-                  <div
-                    class="h-full rounded-full"
-                    style="width: {Math.min(row.percent, 100)}%; background-color: {statusToken(row.status)};"
-                  ></div>
-                {/if}
+            {@const hist = $metricHistory.get(card.host.name)?.[row.label] ?? []}
+            <div class="flex flex-col gap-1 rounded-lg bg-surface-inset/70 px-2.5 py-2 border border-default/60">
+              <div class="flex items-baseline justify-between gap-1">
+                <span class="text-[10px] font-semibold uppercase tracking-wider text-muted">{row.label}</span>
+                <span
+                  class="text-xs font-semibold tabular-nums {row.percent == null
+                    ? 'text-faint'
+                    : 'text-fg'}"
+                >
+                  {row.percent != null ? `${Math.round(row.percent)}%` : '—'}
+                </span>
               </div>
-              <span
-                class="w-10 shrink-0 text-right text-xs tabular-nums {row.percent == null
-                  ? 'text-faint'
-                  : 'text-muted'}"
-              >
-                {row.percent != null ? `${Math.round(row.percent)}%` : '—'}
-              </span>
+              <Sparkline
+                samples={hist}
+                value={row.percent}
+                tone={sparkTone(row.label, row.status)}
+                uid={`${card.host.name}-${row.label}`}
+              />
             </div>
           {/each}
         </div>

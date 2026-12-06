@@ -44,7 +44,9 @@
   // never the session-row wrapper div, where :focus-visible can never match.
   const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
   const rowState = (active: boolean): string =>
-    active ? 'bg-accent text-accent-fg' : 'text-muted hover:bg-surface-inset hover:text-fg';
+    active
+      ? 'bg-[var(--nav-active-bg)] text-fg border border-[var(--nav-active-border)] font-medium'
+      : 'border border-transparent text-muted hover:bg-surface-inset hover:text-fg';
 </script>
 
 <aside
@@ -54,8 +56,8 @@
     class="flex items-center gap-2.5 px-3 py-4 {$sidebarCollapsed ? 'justify-center' : ''}"
   >
     {#if !$sidebarCollapsed}
-      <Logo size={22} />
-      <span class="flex-1 truncate text-sm font-bold tracking-wide">ValkyrieSSH</span>
+      <Logo size={28} />
+      <span class="flex-1 truncate text-base font-bold tracking-wide">ValkyrieSSH</span>
     {/if}
     <Button
       variant="icon"

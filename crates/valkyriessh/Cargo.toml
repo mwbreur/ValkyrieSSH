@@ -18,7 +18,7 @@ name = "valkyriessh"
 path = "src/main.rs"
 
 [dependencies]
-valkyriessh-core = { path = "../valkyriessh-core", version = "2.2.0" }
+valkyriessh-core = { path = "../valkyriessh-core", version = "2.3.0" }
 
 # TUI
 ratatui = "0.29"

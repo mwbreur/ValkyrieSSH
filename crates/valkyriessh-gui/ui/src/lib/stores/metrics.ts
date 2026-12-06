@@ -28,3 +28,29 @@ export function mergeMetrics(prev: MetricsDto | undefined, next: MetricsDto): Me
     ageSeconds: next.ageSeconds
   };
 }
+
+const MAX_HISTORY = 24;
+
+/** Rolling per-host sparkline history keyed by host name -> metric label. */
+export const metricHistory = writable<Map<string, Record<string, number[]>>>(new Map());
+
+export function recordMetricHistory(hostName: string, sample: MetricsDto): void {
+  const pairs: [string, number | null | undefined][] = [
+    ['CPU', sample.cpuPercent],
+    ['RAM', sample.ramPercent],
+    ['Disk', sample.diskPercent],
+    ['GPU', sample.gpuPercent],
+    ['VRAM', sample.vramPercent]
+  ];
+  metricHistory.update((map) => {
+    const nextMap = new Map(map);
+    const prev = { ...(nextMap.get(hostName) ?? {}) };
+    for (const [label, val] of pairs) {
+      if (val == null) continue;
+      const arr = [...(prev[label] ?? []), val];
+      prev[label] = arr.length > MAX_HISTORY ? arr.slice(arr.length - MAX_HISTORY) : arr;
+    }
+    nextMap.set(hostName, prev);
+    return nextMap;
+  });
+}

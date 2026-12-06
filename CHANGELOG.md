@@ -7,6 +7,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.3.0 (2026-12-06)
+
+### Dashboard Sparklines & Sleek Sidebar Redesign
+
+- **Live Telemetry Area Sparklines:** Replaced flat progress bars on Desktop Dashboard host cards with a 3-column live SVG area sparkline grid (cyan for CPU, electric violet for RAM/GPU/VRAM, emerald for Disk) backed by a rolling 24-sample telemetry history store.
+- **Sleek Sidebar Polish:** Enlarged the full-color ValkyrieSSH emblem in the sidebar header and upgraded active navigation rows to a refined glowing obsidian-slate pill (`--nav-active-bg` / `--nav-active-border`) with 100% semantic CSS tokens.
+
+---
+
 ## 2.2.0 (2026-12-06)
 
 ### Full ValkyrieSSH Workspace & Config Identity

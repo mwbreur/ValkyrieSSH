@@ -23,7 +23,7 @@
     height: var(--logo-size);
     border-radius: 6px;
     object-fit: contain;
-    filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.35));
+    filter: var(--logo-glow);
     flex-shrink: 0;
   }
 </style>

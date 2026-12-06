@@ -29,6 +29,12 @@
   --status-crit: #c0392b;
   --status-off: #6e7681;
   --shadow-soft: 0 10px 30px -12px rgba(33, 33, 33, 0.18);
+  --logo-glow: none;
+  --chart-cyan: #0891b2;
+  --chart-violet: #7c3aed;
+  --chart-emerald: #059669;
+  --nav-active-bg: #dde3ec;
+  --nav-active-border: #aeb7c2;
 }
 
 :root[data-theme='dark'] {
@@ -51,6 +57,12 @@
   --status-crit: #f87171;
   --status-off: #64748b;
   --shadow-soft: 0 12px 32px -12px rgba(0, 0, 0, 0.65), 0 0 24px -12px rgba(34, 211, 238, 0.18);
+  --logo-glow: drop-shadow(0 0 8px rgba(34, 211, 238, 0.45));
+  --chart-cyan: #22d3ee;
+  --chart-violet: #a78bfa;
+  --chart-emerald: #34d399;
+  --nav-active-bg: rgba(25, 34, 54, 0.92);
+  --nav-active-border: rgba(34, 211, 238, 0.35);
 }
 
 /* Overlay title-bar inset: on macOS the window draws the traffic lights over the

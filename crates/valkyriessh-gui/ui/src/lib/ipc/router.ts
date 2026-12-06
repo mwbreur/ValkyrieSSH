@@ -24,7 +24,7 @@ import type {
 } from '$lib/bindings';
 import { hosts } from '$lib/stores/hosts';
 import { statuses } from '$lib/stores/statuses';
-import { metrics, mergeMetrics } from '$lib/stores/metrics';
+import { metrics, mergeMetrics, recordMetricHistory } from '$lib/stores/metrics';
 import { services } from '$lib/stores/services';
 import { tunnels } from '$lib/stores/tunnels';
 import { snippetRun, reduceRunResult } from '$lib/stores/snippets';
@@ -64,7 +64,12 @@ export function applyHostStatusChanged(payload: {
 }
 
 export function applyMetricsUpdated(payload: { hostName: string; metrics: MetricsDto }): void {
-  metrics.update((m) => new Map(m).set(payload.hostName, mergeMetrics(m.get(payload.hostName), payload.metrics)));
+  let merged: MetricsDto = payload.metrics;
+  metrics.update((m) => {
+    merged = mergeMetrics(m.get(payload.hostName), payload.metrics);
+    return new Map(m).set(payload.hostName, merged);
+  });
+  recordMetricHistory(payload.hostName, merged);
 }
 
 export function applyServicesDetected(payload: { hostName: string; services: ServiceDto[] }): void {
