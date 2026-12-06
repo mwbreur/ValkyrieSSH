@@ -32,25 +32,25 @@
 }
 
 :root[data-theme='dark'] {
-  --bg: #171717;
-  --surface: #212121;
-  --surface-raised: #2a2a2d;
-  --surface-inset: #1a1a1a;
-  --text: #ffffff;
-  --text-muted: #aeb7c2;
-  --text-faint: rgba(255, 255, 255, 0.45);
-  --border: rgba(255, 255, 255, 0.15);
-  --border-strong: rgba(255, 255, 255, 0.25);
-  --accent: #ffffff;
-  --accent-fg: #212121;
-  --focus-ring: rgba(255, 255, 255, 0.4);
-  --glass: rgba(33, 33, 33, 0.7);
-  --overlay: rgba(0, 0, 0, 0.55);
-  --status-ok: #5fd08a;
-  --status-warn: #e8c15a;
-  --status-crit: #f07777;
-  --status-off: #7c8595;
-  --shadow-soft: 0 10px 30px -12px rgba(0, 0, 0, 0.5);
+  --bg: #0b0f1a;
+  --surface: #121826;
+  --surface-raised: #192236;
+  --surface-inset: #0e1320;
+  --text: #e8f0ff;
+  --text-muted: #8b9bb8;
+  --text-faint: rgba(167, 139, 250, 0.5);
+  --border: rgba(34, 211, 238, 0.16);
+  --border-strong: rgba(167, 139, 250, 0.38);
+  --accent: #22d3ee;
+  --accent-fg: #070b14;
+  --focus-ring: rgba(34, 211, 238, 0.48);
+  --glass: rgba(18, 24, 38, 0.8);
+  --overlay: rgba(5, 8, 16, 0.68);
+  --status-ok: #34d399;
+  --status-warn: #fbbf24;
+  --status-crit: #f87171;
+  --status-off: #64748b;
+  --shadow-soft: 0 12px 32px -12px rgba(0, 0, 0, 0.65), 0 0 24px -12px rgba(34, 211, 238, 0.18);
 }
 
 /* Overlay title-bar inset: on macOS the window draws the traffic lights over the

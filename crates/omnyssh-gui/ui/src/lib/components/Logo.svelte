@@ -1,26 +1,29 @@
 <script lang="ts">
-  // ValkyrieSSH mark. The logo is a single-colour vector, so it is rendered via a CSS
-  // mask and tinted from a theme token — it stays legible on both light and dark
-  // (ink on light, paper on dark) and never disappears into a same-colour surface.
+  // ValkyrieSSH emblem rendered directly from the full-color app icon.
   export let size = 24;
-  export let color = 'var(--accent)'; // any theme token: --accent | --text | ...
+  export let color = 'var(--accent)';
   export let title = 'ValkyrieSSH';
+  void color;
 </script>
 
-<span
+<img
+  src="/valkyrie-icon.png"
+  alt={title}
+  width={size}
+  height={size}
   class="logo"
-  role="img"
-  aria-label={title}
-  style="--logo-size:{size}px; --logo-color:{color};"
-></span>
+  draggable="false"
+  style="--logo-size:{size}px;"
+/>
 
 <style>
   .logo {
     display: inline-block;
     width: var(--logo-size);
     height: var(--logo-size);
-    background-color: var(--logo-color);
-    -webkit-mask: url(/logo.svg) center / contain no-repeat;
-    mask: url(/logo.svg) center / contain no-repeat;
+    border-radius: 6px;
+    object-fit: contain;
+    filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.35));
+    flex-shrink: 0;
   }
 </style>

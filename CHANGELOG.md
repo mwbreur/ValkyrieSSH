@@ -7,6 +7,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.1.0 (2026-12-06)
+
+### Visual Refresh — ValkyrieSSH Icon & Obsidian/Cyan/Violet Theme
+
+- **Winged-Shield `>_` Emblem Everywhere:** Embedded the full-color ValkyrieSSH winged-shield terminal icon directly into the Desktop GUI sidebar, modals, favicon, and all 17 native OS icon assets (`.ico`, `.icns`, PNGs).
+- **Obsidian + Cyan/Violet Dark Theme:** Updated the Desktop GUI design tokens (`#0b0f1a` obsidian backdrop, `#121826` surfaces, `#22d3ee` cyan primary accent, `#a78bfa` violet highlights, `#34d399` emerald status), embedded xterm terminal palette, native window backdrop, and the TUI `default` theme to match the ValkyrieSSH visual identity.
+
+---
+
 ## 2.0.0 (2026-12-06)
 
 ### Rebrand — ValkyrieSSH

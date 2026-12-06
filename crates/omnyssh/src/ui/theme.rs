@@ -92,36 +92,36 @@ impl Theme {
     // Built-in palettes
     // ------------------------------------------------------------------
 
-    /// Neutral blue/cyan palette — blends with most terminal colour schemes.
+    /// ValkyrieSSH palette — obsidian slate with electric cyan and violet accents.
     pub fn default_theme() -> Self {
         Self {
             // Core colors
-            accent: Color::Cyan,
-            highlight: Color::LightCyan,
-            border: Color::DarkGray,
-            selected_bg: Color::DarkGray,
-            title: Color::White,
+            accent: Color::Rgb(34, 211, 238), // electric cyan (#22d3ee)
+            highlight: Color::Rgb(167, 139, 250), // electric violet (#a78bfa)
+            border: Color::Rgb(49, 64, 96),   // slate border
+            selected_bg: Color::Rgb(25, 34, 54), // elevated obsidian (#192236)
+            title: Color::Rgb(232, 240, 255), // ice white (#e8f0ff)
 
             // Status bar colors
-            key_badge_bg: Color::Cyan,
-            key_badge_fg: Color::Black,
-            hint_fg: Color::Gray,
-            separator_fg: Color::DarkGray,
+            key_badge_bg: Color::Rgb(34, 211, 238),
+            key_badge_fg: Color::Rgb(7, 11, 20),
+            hint_fg: Color::Rgb(139, 155, 184),
+            separator_fg: Color::Rgb(49, 64, 96),
 
             // Popup and form colors
-            popup_border: Color::Cyan,
-            success_border: Color::Green,
-            warning_border: Color::Yellow,
-            danger_border: Color::Red,
-            form_focused_fg: Color::Black,
+            popup_border: Color::Rgb(167, 139, 250),
+            success_border: Color::Rgb(52, 211, 153),
+            warning_border: Color::Rgb(251, 191, 36),
+            danger_border: Color::Rgb(248, 113, 113),
+            form_focused_fg: Color::Rgb(7, 11, 20),
 
             // Text colors
-            text_primary: Color::White,
-            text_secondary: Color::Gray,
-            text_muted: Color::DarkGray,
-            text_error: Color::Red,
-            text_success: Color::Green,
-            text_warning: Color::Yellow,
+            text_primary: Color::Rgb(232, 240, 255),
+            text_secondary: Color::Rgb(139, 155, 184),
+            text_muted: Color::Rgb(100, 116, 139),
+            text_error: Color::Rgb(248, 113, 113),
+            text_success: Color::Rgb(52, 211, 153),
+            text_warning: Color::Rgb(251, 191, 36),
         }
     }
 

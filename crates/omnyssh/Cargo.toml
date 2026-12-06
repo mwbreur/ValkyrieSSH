@@ -18,7 +18,7 @@ name = "valkyriessh"
 path = "src/main.rs"
 
 [dependencies]
-omnyssh-core = { path = "../omnyssh-core", version = "2.0.0" }
+omnyssh-core = { path = "../omnyssh-core", version = "2.1.0" }
 
 # TUI
 ratatui = "0.29"

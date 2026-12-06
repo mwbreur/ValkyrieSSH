@@ -9,26 +9,26 @@ import type { ITheme } from '@xterm/xterm';
 import type { Theme } from '$lib/stores/theme';
 
 const dark: ITheme = {
-  background: '#212121', // --surface (dark)
-  foreground: '#e4e7ec', // paper, softened for sustained reading
-  cursor: '#ffffff', // --accent (dark)
-  cursorAccent: '#212121',
-  selectionBackground: 'rgba(255, 255, 255, 0.18)',
-  black: '#3a3f45',
-  red: '#f07777', // --status-crit (dark)
-  green: '#5fd08a', // --status-ok (dark)
-  yellow: '#e8c15a', // --status-warn (dark)
-  blue: '#7aa2f7',
-  magenta: '#bb9af7',
-  cyan: '#7dcfff',
-  white: '#c8ccd4',
-  brightBlack: '#5b6066', // graphite
-  brightRed: '#ff8f8f',
-  brightGreen: '#7fe0a3',
-  brightYellow: '#f0d178',
-  brightBlue: '#9ab8ff',
-  brightMagenta: '#d0b8ff',
-  brightCyan: '#9ee0ff',
+  background: '#121826', // --surface (dark)
+  foreground: '#e8f0ff', // luminous ice-white for sustained reading
+  cursor: '#22d3ee', // --accent (dark cyan)
+  cursorAccent: '#070b14',
+  selectionBackground: 'rgba(34, 211, 238, 0.22)',
+  black: '#1e293b',
+  red: '#f87171', // --status-crit (dark)
+  green: '#34d399', // --status-ok (dark)
+  yellow: '#fbbf24', // --status-warn (dark)
+  blue: '#60a5fa',
+  magenta: '#a78bfa',
+  cyan: '#22d3ee',
+  white: '#cbd5e1',
+  brightBlack: '#475569',
+  brightRed: '#fca5a5',
+  brightGreen: '#6ee7b7',
+  brightYellow: '#fcd34d',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#c4b5fd',
+  brightCyan: '#67e8f9',
   brightWhite: '#ffffff'
 };
 
