@@ -7,6 +7,20 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.4.0 (2026-12-07)
+
+### Features
+- **Find in terminal (`⌘F` / `Ctrl+Shift+F`, PR #152):** Search terminal scrollback with regex/case-sensitive toggles, match highlighting, and `Enter`/`Shift+Enter` navigation (works on ended tabs too).
+- **PuTTY-style terminal copy & paste (PR #162):** Configurable copy-on-select, right-click paste / copy-or-paste / menu, middle-click paste, `Ctrl+Shift+A` Copy All scrollback, `Ctrl+Insert` / `Shift+Insert`, trailing-space trimming, and multi-line paste confirmation — backed by `arboard` and TUI-mouse-safe (`Shift` overrides).
+- **Configurable notification auto-dismiss (#143):** Choose `4s`, `8s`, `15s`, or `Manual` in Settings for status-bar notifications.
+
+### Bug Fixes & Performance
+- **Prevent hangs on fast/large terminal output (#169):** Skips redundant GUI-mode `vt100` parsing and unused `PtyOutput` channel floods in `valkyriessh-core`, and coalesces terminal output into 64 KiB / 16 ms frames in the GUI bridge so heavy bursts (e.g. `du -k /`) never freeze the IPC bridge or other shells.
+- **Fix wrapped-line terminal text selection (#164):** Disables `optimizeLegibility`/kerning/ligatures inside `.xterm` so glyph widths stay locked to xterm's cell grid across wrapped lines.
+- **Faster split CI releases:** Switched `[profile.release]` to `lto = "thin"` and split macOS builds into a separate `release-macos.yml` workflow so Windows & Linux releases publish immediately without waiting on macOS runner queues.
+
+---
+
 ## 2.3.1 (2026-12-07)
 
 ### Bug Fixes
