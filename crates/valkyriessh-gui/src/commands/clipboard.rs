@@ -2,19 +2,18 @@
 //! right-click / middle-click / Shift+Insert paste). Routed through `arboard` so
 //! clipboard access works reliably outside webview user gestures without prompting.
 
-use std::sync::{Mutex, OnceLock};
-
 use crate::error::CommandError;
 
-static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
-
+#[cfg(target_os = "linux")]
 fn with_clipboard<T>(
     op: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
 ) -> Result<T, CommandError> {
+    use std::sync::{Mutex, OnceLock};
+    // On X11, clipboard ownership is lost as soon as the Clipboard handle is dropped,
+    // so keep it alive for the process lifetime.
+    static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
     let lock = CLIPBOARD.get_or_init(|| Mutex::new(arboard::Clipboard::new().ok()));
-    let mut guard = lock.lock().map_err(|_| CommandError {
-        message: "clipboard lock poisoned".to_string(),
-    })?;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(arboard::Clipboard::new().map_err(|e| CommandError {
             message: e.to_string(),
@@ -22,6 +21,20 @@ fn with_clipboard<T>(
     }
     let cb = guard.as_mut().expect("clipboard initialized");
     op(cb).map_err(|e| CommandError {
+        message: e.to_string(),
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn with_clipboard<T>(
+    op: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
+) -> Result<T, CommandError> {
+    // On Windows and macOS the OS owns clipboard data; creating a fresh handle per
+    // operation avoids any stale clipboard state across window focus changes.
+    let mut cb = arboard::Clipboard::new().map_err(|e| CommandError {
+        message: e.to_string(),
+    })?;
+    op(&mut cb).map_err(|e| CommandError {
         message: e.to_string(),
     })
 }

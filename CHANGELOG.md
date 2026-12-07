@@ -7,6 +7,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.4.1 (2026-12-07)
+
+### Bug Fixes
+- **Windows terminal paste reliability:** Use a fresh OS clipboard handle per read/write on Windows & macOS (retaining the persistent handle only on Linux/X11), prevent copy-on-select from overwriting the clipboard on a plain focus-click into the terminal window, and fall back to `navigator.clipboard.readText()` if native clipboard read fails.
+
+---
+
 ## 2.4.0 (2026-12-07)
 
 ### Features

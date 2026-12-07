@@ -215,9 +215,15 @@
 
   function pasteFromClipboard(): void {
     if (ended()) return;
-    clipboardReadText().then(pasteText, () =>
-      terminalPaste().catch((err) => lastError.set(`Paste failed: ${errText(err)}`))
-    );
+    clipboardReadText().then(pasteText, (readErr) => {
+      if (navigator.clipboard?.readText) {
+        navigator.clipboard.readText().then(pasteText, () => {
+          terminalPaste().catch(() => lastError.set(`Paste failed: ${errText(readErr)}`));
+        });
+      } else {
+        terminalPaste().catch(() => lastError.set(`Paste failed: ${errText(readErr)}`));
+      }
+    });
   }
 
   function confirmPaste(): void {
@@ -231,11 +237,17 @@
   }
 
   let autoCopied = false;
+  let selectionChangedSinceDown = false;
 
   function onMouseUp(e: MouseEvent): void {
     if (e.button !== 0 || destroyed || !clipboardPrefs.get().copyOnSelect) return;
     setTimeout(() => {
-      if (!autoCopied && copySelection()) autoCopied = true;
+      // Only auto-copy when this mouse gesture actually created or changed a selection
+      // (a plain focus-click into the window must never overwrite the OS clipboard).
+      if (selectionChangedSinceDown && !autoCopied && copySelection()) {
+        autoCopied = true;
+      }
+      selectionChangedSinceDown = false;
     }, 0);
   }
 
@@ -272,6 +284,7 @@
 
   function onMouseDown(e: MouseEvent): void {
     if (e.button === 0) {
+      selectionChangedSinceDown = false;
       window.addEventListener('mouseup', onMouseUp, { once: true });
       return;
     }
@@ -359,7 +372,10 @@
       searchAddon = search;
       term.open(container);
       term.onScroll(syncScrolled);
-      term.onSelectionChange(() => (autoCopied = false));
+      term.onSelectionChange(() => {
+        autoCopied = false;
+        selectionChangedSinceDown = true;
+      });
       container.addEventListener('contextmenu', onContextMenu);
       container.addEventListener('mousedown', onMouseDown, true);
       container.addEventListener('mouseup', onMiddleUp, true);
