@@ -7,6 +7,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.3.1 (2026-12-07)
+
+### Bug Fixes
+- **In-app update Download button:** Added `https://github.com/mwbreur/ValkyrieSSH/*` and `https://github.com/mwbreur/ValkyrieSSH/releases/*` to Tauri's `opener:allow-open-url` capability allowlist so clicking **Download** in the update banner opens the release page instead of being blocked.
+
+---
+
 ## 2.3.0 (2026-12-06)
 
 ### Dashboard Sparklines & Sleek Sidebar Redesign
