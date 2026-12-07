@@ -1,0 +1,181 @@
+{
+  ".svelte-kit/generated/client-optimized/app.js": {
+    "file": "_app/immutable/entry/app.CwIPp5vL.js",
+    "name": "entry/app",
+    "src": ".svelte-kit/generated/client-optimized/app.js",
+    "isEntry": true,
+    "imports": [
+      "_ZcHAif5R.js",
+      "_BOdBQlR8.js",
+      "_BDw1Iw6Q.js"
+    ],
+    "dynamicImports": [
+      ".svelte-kit/generated/client-optimized/nodes/0.js",
+      ".svelte-kit/generated/client-optimized/nodes/1.js",
+      ".svelte-kit/generated/client-optimized/nodes/2.js",
+      ".svelte-kit/generated/shared/error-template.js"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/0.js": {
+    "file": "_app/immutable/nodes/0.CmpfPDzV.js",
+    "name": "nodes/0",
+    "src": ".svelte-kit/generated/client-optimized/nodes/0.js",
+    "isEntry": true,
+    "isDynamicEntry": true,
+    "imports": [
+      "_ZcHAif5R.js",
+      "_BDw1Iw6Q.js",
+      "_BOdBQlR8.js",
+      "_DQUaRf2H.js"
+    ],
+    "dynamicImports": [
+      "_DQUaRf2H.js",
+      "_DQUaRf2H.js"
+    ],
+    "css": [
+      "_app/immutable/assets/0.CqD5Ed16.css"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/1.js": {
+    "file": "_app/immutable/nodes/1.DQ9VhvB1.js",
+    "name": "nodes/1",
+    "src": ".svelte-kit/generated/client-optimized/nodes/1.js",
+    "isEntry": true,
+    "isDynamicEntry": true,
+    "imports": [
+      "_BDw1Iw6Q.js",
+      "_BOdBQlR8.js",
+      "_B4-FEJkd.js"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/2.js": {
+    "file": "_app/immutable/nodes/2.DTPndrLF.js",
+    "name": "nodes/2",
+    "src": ".svelte-kit/generated/client-optimized/nodes/2.js",
+    "isEntry": true,
+    "isDynamicEntry": true,
+    "imports": [
+      "_BDw1Iw6Q.js",
+      "_BOdBQlR8.js",
+      "_ZcHAif5R.js",
+      "_DQUaRf2H.js"
+    ],
+    "dynamicImports": [
+      "node_modules/@tauri-apps/plugin-opener/dist-js/index.js",
+      "node_modules/@xterm/xterm/lib/xterm.mjs",
+      "node_modules/@xterm/addon-fit/lib/addon-fit.mjs",
+      "node_modules/@xterm/addon-search/lib/addon-search.mjs"
+    ],
+    "css": [
+      "_app/immutable/assets/2.DwR5nIKL.css"
+    ]
+  },
+  ".svelte-kit/generated/shared/error-template.js": {
+    "file": "_app/immutable/chunks/wbPk3Yxo.js",
+    "name": "error-template",
+    "src": ".svelte-kit/generated/shared/error-template.js",
+    "isDynamicEntry": true
+  },
+  "_B4-FEJkd.js": {
+    "file": "_app/immutable/chunks/B4-FEJkd.js",
+    "name": "entry",
+    "imports": [
+      "_BOdBQlR8.js"
+    ]
+  },
+  "_BDw1Iw6Q.js": {
+    "file": "_app/immutable/chunks/BDw1Iw6Q.js",
+    "name": "disclose-version",
+    "imports": [
+      "_BOdBQlR8.js"
+    ]
+  },
+  "_BOdBQlR8.js": {
+    "file": "_app/immutable/chunks/BOdBQlR8.js",
+    "name": "index-client"
+  },
+  "_DQUaRf2H.js": {
+    "file": "_app/immutable/chunks/DQUaRf2H.js",
+    "name": "Modal",
+    "isDynamicEntry": true,
+    "imports": [
+      "_BOdBQlR8.js",
+      "_ZcHAif5R.js",
+      "_BDw1Iw6Q.js"
+    ],
+    "dynamicImports": [
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+      "node_modules/@tauri-apps/plugin-store/dist-js/index.js"
+    ]
+  },
+  "_ZcHAif5R.js": {
+    "file": "_app/immutable/chunks/ZcHAif5R.js",
+    "name": "props",
+    "imports": [
+      "_BOdBQlR8.js"
+    ]
+  },
+  "node_modules/@sveltejs/kit/src/runtime/client/entry.js": {
+    "file": "_app/immutable/entry/start.BtX3rr9w.js",
+    "name": "entry/start",
+    "src": "node_modules/@sveltejs/kit/src/runtime/client/entry.js",
+    "isEntry": true,
+    "imports": [
+      "_B4-FEJkd.js"
+    ]
+  },
+  "node_modules/@tauri-apps/plugin-opener/dist-js/index.js": {
+    "file": "_app/immutable/chunks/BCi_Cqcm.js",
+    "name": "index",
+    "src": "node_modules/@tauri-apps/plugin-opener/dist-js/index.js",
+    "isDynamicEntry": true,
+    "imports": [
+      "_DQUaRf2H.js"
+    ]
+  },
+  "node_modules/@tauri-apps/plugin-store/dist-js/index.js": {
+    "file": "_app/immutable/chunks/CXWx2zAB.js",
+    "name": "index",
+    "src": "node_modules/@tauri-apps/plugin-store/dist-js/index.js",
+    "isDynamicEntry": true,
+    "imports": [
+      "_DQUaRf2H.js"
+    ]
+  },
+  "node_modules/@xterm/addon-fit/lib/addon-fit.mjs": {
+    "file": "_app/immutable/chunks/DOCEibfw.js",
+    "name": "addon-fit",
+    "src": "node_modules/@xterm/addon-fit/lib/addon-fit.mjs",
+    "isDynamicEntry": true
+  },
+  "node_modules/@xterm/addon-search/lib/addon-search.mjs": {
+    "file": "_app/immutable/chunks/BhG0EwW6.js",
+    "name": "addon-search",
+    "src": "node_modules/@xterm/addon-search/lib/addon-search.mjs",
+    "isDynamicEntry": true
+  },
+  "node_modules/@xterm/xterm/lib/xterm.mjs": {
+    "file": "_app/immutable/chunks/CASmyfyk.js",
+    "name": "xterm",
+    "src": "node_modules/@xterm/xterm/lib/xterm.mjs",
+    "isDynamicEntry": true
+  }
+}

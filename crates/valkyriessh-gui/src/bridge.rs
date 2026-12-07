@@ -242,18 +242,72 @@ impl<S: TerminalSink> TerminalRouter<S> {
     }
 
     /// The core queues a session's bytes on the tap before it reports the exit, so
-    /// whatever the tap holds when an exit comes in is routed first. Only that much:
-    /// a tab streaming nonstop must not hold other tabs' exits back.
+    /// whatever the tap holds when an exit comes in is routed first. High-throughput
+    /// bursts (e.g. `du -k /`) are coalesced into bounded frames (~64 KiB / ~16 ms)
+    /// so we never saturate the webview IPC bridge and starve other terminals (#169).
     async fn run(
         &mut self,
         mut raw_rx: mpsc::Receiver<(SessionId, Vec<u8>)>,
         mut exit_rx: mpsc::Receiver<SessionId>,
     ) {
+        const MAX_BATCH_BYTES: usize = 64 * 1024;
+        const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+
+        let mut pending: std::collections::HashMap<SessionId, Vec<u8>> =
+            std::collections::HashMap::new();
+        let mut flush_tick = tokio::time::interval(FLUSH_INTERVAL);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
         loop {
             tokio::select! {
-                Some((inner, bytes)) = raw_rx.recv() => self.output(inner, bytes),
-                Some(inner) = exit_rx.recv() => self.exit_after_output(&mut raw_rx, inner).await,
+                biased;
+                Some(inner) = exit_rx.recv() => {
+                    self.flush_all(&mut pending);
+                    self.exit_after_output(&mut raw_rx, inner).await;
+                }
+                Some((inner, bytes)) = raw_rx.recv() => {
+                    let buf = pending.entry(inner).or_default();
+                    buf.extend_from_slice(&bytes);
+                    // Drain immediately queued chunks without blocking, flushing any
+                    // session that reaches MAX_BATCH_BYTES so latency stays low.
+                    while buf.len() < MAX_BATCH_BYTES {
+                        match raw_rx.try_recv() {
+                            Ok((next_id, next_bytes)) => {
+                                if next_id == inner {
+                                    buf.extend_from_slice(&next_bytes);
+                                } else {
+                                    let other = pending.entry(next_id).or_default();
+                                    other.extend_from_slice(&next_bytes);
+                                    if other.len() >= MAX_BATCH_BYTES {
+                                        let data = std::mem::take(other);
+                                        self.output(next_id, data);
+                                    }
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if let Some(buf) = pending.get_mut(&inner) {
+                        if buf.len() >= MAX_BATCH_BYTES {
+                            let data = std::mem::take(buf);
+                            self.output(inner, data);
+                        }
+                    }
+                }
+                _ = flush_tick.tick(), if !pending.is_empty() => {
+                    self.flush_all(&mut pending);
+                }
                 else => break,
+            }
+        }
+        self.flush_all(&mut pending);
+    }
+
+    fn flush_all(&mut self, pending: &mut std::collections::HashMap<SessionId, Vec<u8>>) {
+        for (inner, bytes) in pending.drain() {
+            if !bytes.is_empty() {
+                self.output(inner, bytes);
             }
         }
     }

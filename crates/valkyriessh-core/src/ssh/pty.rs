@@ -256,12 +256,15 @@ async fn session_task(
                 // stdout and remote stderr both render in a real terminal.
                 Some(ChannelMsg::Data { data })
                 | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    feed_parser(&parser, &data);
-                    let _ = tx.send(CoreEvent::PtyOutput(id)).await;
-                    // Additive GUI tap (tech-gui.md §3.6): mirror the raw bytes to
-                    // the frontend channel. Absent for the TUI → no behaviour change.
+                    // In GUI mode (`raw_output` is Some), xterm.js parses the raw stream
+                    // directly — skip redundant vt100 parsing and avoid flooding the shared
+                    // CoreEvent channel with unused `PtyOutput` notifications (Issue #169).
                     if let Some(raw) = &raw_output {
                         let _ = raw.send((id, data.to_vec())).await;
+                    } else {
+                        feed_parser(&parser, &data);
+                        // Non-blocking redraw ping: never stall the PTY pump on a burst.
+                        let _ = tx.try_send(CoreEvent::PtyOutput(id));
                     }
                 }
                 Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,

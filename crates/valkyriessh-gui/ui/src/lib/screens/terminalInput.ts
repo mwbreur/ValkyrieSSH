@@ -42,6 +42,101 @@ export function isCopyShortcut(e: KeyPress, mac: boolean): boolean {
   return e.key === 'c' || e.key === 'C' || (e.code === 'KeyC' && nonLatinLetter(e.key));
 }
 
+/** ⌘F on macOS; Ctrl+Shift+F on Windows and Linux, as in GNOME Terminal and Windows
+ *  Terminal, because a bare Ctrl+F has to stay ^F (readline's forward-char, less's
+ *  page down). Opens the terminal's find bar. */
+export function isFindShortcut(e: KeyPress, mac: boolean): boolean {
+  if (e.type !== 'keydown' || e.isComposing || e.keyCode === 229 || e.altKey) return false;
+  if (mac ? !e.metaKey || e.ctrlKey || e.shiftKey : e.metaKey || !e.ctrlKey || !e.shiftKey) {
+    return false;
+  }
+  return e.key === 'f' || e.key === 'F' || (e.code === 'KeyF' && nonLatinLetter(e.key));
+}
+
+/** No modifiers but the ones named, outside an IME composition, on keydown. */
+function plainChord(e: KeyPress, ctrl: boolean, shift: boolean): boolean {
+  if (e.type !== 'keydown' || e.isComposing || e.keyCode === 229) return false;
+  return e.ctrlKey === ctrl && e.shiftKey === shift && !e.altKey && !e.metaKey;
+}
+
+/** Ctrl+Insert: PuTTY's (and CUA's) other copy. */
+export function isCopyInsert(e: KeyPress): boolean {
+  return plainChord(e, true, false) && e.key === 'Insert';
+}
+
+/** A paste chord the terminal answers itself, from the native clipboard: Shift+Insert
+ *  everywhere (PuTTY, xterm), and Ctrl+Shift+V off macOS. */
+export function isPasteShortcut(e: KeyPress, mac: boolean): boolean {
+  if (plainChord(e, false, true) && e.key === 'Insert') return true;
+  if (mac || !plainChord(e, true, true)) return false;
+  return e.key === 'v' || e.key === 'V' || (e.code === 'KeyV' && nonLatinLetter(e.key));
+}
+
+/** Strip trailing spaces and tabs from every line of a copied selection. */
+export function trimCopied(text: string): string {
+  return text.replace(/[ \t]+(?=\r?\n|$)/g, '');
+}
+
+/** Whether a paste would press Enter in the shell. */
+export function isMultiLine(text: string): boolean {
+  return /[\r\n]/.test(text);
+}
+
+/** How many lines a paste holds, for the confirmation. */
+export function lineCount(text: string): number {
+  const lines = text.split(/\r\n|\r|\n/);
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+  return lines.length;
+}
+
+/** What a right-click does, given the setting and the terminal's state. */
+export function rightClickAction(
+  pref: 'paste' | 'copyOrPaste' | 'menu' | 'off',
+  hasSelection: boolean,
+  mouseTracking: boolean,
+  shift: boolean,
+  ctrl = false
+): 'paste' | 'copy' | 'menu' | null {
+  if (ctrl || pref === 'menu') return 'menu';
+  if (pref === 'off' || (mouseTracking && !shift)) return null;
+  if (pref === 'copyOrPaste' && hasSelection) return 'copy';
+  return 'paste';
+}
+
+/** Whether a middle-click pastes: on, and not a click the remote app is tracking. */
+export function middleClickPastes(enabled: boolean, mouseTracking: boolean, shift: boolean): boolean {
+  return enabled && (!mouseTracking || shift);
+}
+
+/** Ctrl+Shift+A off macOS, Cmd+Shift+A on it: copy the whole scrollback. */
+export function isCopyAllShortcut(e: KeyPress, mac: boolean): boolean {
+  if (e.type !== 'keydown' || e.isComposing || e.keyCode === 229) return false;
+  if (e.altKey || !e.shiftKey) return false;
+  if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return false;
+  return e.key === 'a' || e.key === 'A' || (e.code === 'KeyA' && nonLatinLetter(e.key));
+}
+
+/** The part of an xterm buffer `bufferText` reads, so tests can pass a plain array. */
+export interface BufferLike {
+  length: number;
+  getLine(y: number): { isWrapped: boolean; translateToString(trimRight?: boolean): string } | undefined;
+}
+
+/** Everything in a buffer — scrollback and screen — as text. */
+export function bufferText(buffer: BufferLike, eol = '\n'): string {
+  const lines: string[] = [];
+  for (let y = 0; y < buffer.length; y++) {
+    const line = buffer.getLine(y);
+    if (!line) continue;
+    const text = line.translateToString(false);
+    if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  const trimmed = lines.map((l) => l.replace(/\s+$/, ''));
+  while (trimmed.length && trimmed[trimmed.length - 1] === '') trimmed.pop();
+  return trimmed.join(eol);
+}
+
 /** Enter or Esc, unmodified and outside an IME composition: what closes a tab whose
  *  session has ended. */
 export function closesEndedTab(e: KeyPress): boolean {
