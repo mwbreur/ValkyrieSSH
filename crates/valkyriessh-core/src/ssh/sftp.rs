@@ -1352,7 +1352,10 @@ async fn reject_symlink_components(path: &Path) -> std::io::Result<()> {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
-                    format!("refusing symlinked download path component '{}'", current.display()),
+                    format!(
+                        "refusing symlinked download path component '{}'",
+                        current.display()
+                    ),
                 ));
             }
             Ok(_) => {}
