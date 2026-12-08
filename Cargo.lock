@@ -6495,7 +6495,6 @@ dependencies = [
 name = "valkyriessh-core"
 version = "2.4.1"
 dependencies = [
- "libc",
  "anyhow",
  "async-recursion",
  "async-trait",
@@ -6503,6 +6502,7 @@ dependencies = [
  "dirs 5.0.1",
  "flate2",
  "glob",
+ "libc",
  "reqwest 0.12.28",
  "russh",
  "russh-sftp",
