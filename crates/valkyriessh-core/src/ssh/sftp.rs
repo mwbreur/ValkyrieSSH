@@ -1294,7 +1294,6 @@ async fn create_local_file(path: &str, mode: Option<u32>) -> std::io::Result<tok
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
         // Refuse a symlink at the final path even if it is swapped in after the
         // component check. This prevents truncating a file outside the download tree.
         options.custom_flags(libc::O_NOFOLLOW);
