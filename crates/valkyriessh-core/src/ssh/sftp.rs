@@ -2250,7 +2250,10 @@ mod tests {
             .await
             .expect_err("a symlink target must be refused");
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-        assert_eq!(std::fs::read(&outside).expect("read outside"), b"keep this file");
+        assert_eq!(
+            std::fs::read(&outside).expect("read outside"),
+            b"keep this file"
+        );
     }
 
     #[cfg(unix)]
