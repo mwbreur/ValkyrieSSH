@@ -1349,6 +1349,14 @@ async fn reject_symlink_components(path: &Path) -> std::io::Result<()> {
 
         match tokio::fs::symlink_metadata(&current).await {
             Ok(metadata) if metadata.file_type().is_symlink() => {
+                // macOS keeps /tmp, /var and /etc as root-owned aliases into /private.
+                // Resolve only these fixed OS aliases; user-selected symlinks below them
+                // remain rejected, while ordinary tempfile/download paths keep working.
+                #[cfg(target_os = "macos")]
+                if matches!(current.to_str(), Some("/tmp" | "/var" | "/etc")) {
+                    current = tokio::fs::canonicalize(&current).await?;
+                    continue;
+                }
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!(
