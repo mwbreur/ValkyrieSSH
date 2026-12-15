@@ -418,6 +418,15 @@ impl SyncBackend for WebDAVBackend {
 /// Fails when the section is disabled, the backend name is unknown, or a
 /// WebDAV setup is missing its URL/credentials.
 pub fn backend_from_config(config: &CloudSyncConfig) -> Result<Box<dyn SyncBackend>> {
+    backend_from_config_with_config_dir(config, crate::utils::platform::app_config_dir())
+}
+
+/// Testable backend factory: inject the platform config directory so backend
+/// selection tests do not depend on runner-specific HOME/APPDATA environment.
+fn backend_from_config_with_config_dir(
+    config: &CloudSyncConfig,
+    app_config_dir: Option<PathBuf>,
+) -> Result<Box<dyn SyncBackend>> {
     let config = config.sanitized();
     anyhow::ensure!(
         config.enabled,
@@ -425,7 +434,7 @@ pub fn backend_from_config(config: &CloudSyncConfig) -> Result<Box<dyn SyncBacke
     );
     match config.backend.as_str() {
         "local" => {
-            let root = crate::utils::platform::app_config_dir()
+            let root = app_config_dir
                 .context("cannot locate the app config dir for the local sync backend")?
                 .join("sync")
                 .join("blobs");
@@ -1027,9 +1036,10 @@ mod tests {
         std::env::set_var(WEBDAV_PASSWORD_ENV, ""); // deterministic: no password set
         assert!(backend_from_config(&cfg).is_err()); // username needs the env password
 
-        // The offline local backend constructs without touching the network;
-        // `app_config_dir` resolves on any machine with a home directory.
+        // The offline local backend must not depend on HOME/APPDATA being
+        // present in the test runner environment (notably Windows CI).
+        let temp = tempfile::tempdir().expect("temporary config root");
         cfg.backend = "local".to_string();
-        assert!(backend_from_config(&cfg).is_ok());
+        assert!(backend_from_config_with_config_dir(&cfg, Some(temp.path().to_path_buf())).is_ok());
     }
 }
