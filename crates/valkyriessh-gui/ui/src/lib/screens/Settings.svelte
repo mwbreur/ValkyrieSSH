@@ -34,7 +34,8 @@
   import { installedVersion } from '#lib/ipc/appInfo';
   import { generalConfigStore } from '#lib/stores/generalConfig';
   import { confirmationsStore } from '#lib/stores/confirmations';
-  import { saveConfirmationsConfig } from '#lib/ipc/commands';
+  import { thresholdsStore } from '#lib/stores/thresholds';
+import { saveConfirmationsConfig, saveThresholdConfig } from '#lib/ipc/commands';
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   const formatInterval = (secs: number): string => (secs < 60 ? `${secs}s` : `${secs / 60}m`);
@@ -48,6 +49,10 @@
   let largeFileMb = $state(5);
   let promptLargeFiles = $state(true);
   let autoUploadExternal = $state(false);
+  // Metric warning/critical levels (issue #53), seeded from the shared config on mount.
+  let warnPercent = $state(60);
+  let critPercent = $state(85);
+  let thresholdError = $state<string | null>(null);
   type CheckState =
     | { kind: 'idle' }
     | { kind: 'checking' }
@@ -67,6 +72,9 @@
       promptLargeFiles = config.promptLargeFiles;
       autoUploadExternal = config.autoUploadExternal;
       await confirmationsStore.load();
+      const thresholds = await thresholdsStore.load();
+      warnPercent = thresholds.warnPercent;
+      critPercent = thresholds.critPercent;
     } catch (e) {
       lastError.set(message(e));
     }
@@ -80,6 +88,32 @@
     try {
       await saveConfirmationsConfig(next);
       confirmationsStore.set(next);
+    } catch (e) {
+      lastError.set(message(e));
+    }
+  }
+
+  // Persist the global metric thresholds (issue #53). Client-side validation mirrors
+  // the core's is_valid: both in 1..=99 with warn strictly below crit.
+  async function saveThresholds(): Promise<void> {
+    thresholdError = null;
+    const warn = Number(warnPercent);
+    const crit = Number(critPercent);
+    if (
+      !Number.isInteger(warn) ||
+      !Number.isInteger(crit) ||
+      warn < 1 ||
+      warn > 99 ||
+      crit < 1 ||
+      crit > 99 ||
+      warn >= crit
+    ) {
+      thresholdError = 'Warning and critical must each be whole numbers between 1 and 99, with warning below critical.';
+      return;
+    }
+    try {
+      await saveThresholdConfig({ warnPercent: warn, critPercent: crit });
+      thresholdsStore.set({ warnPercent: warn, critPercent: crit });
     } catch (e) {
       lastError.set(message(e));
     }
@@ -429,6 +463,54 @@ async function saveGeneral() {
           true,
           () => void toggleConfirmCloseTab()
         )}
+      {/if}
+    </Surface>
+
+    <!-- Metric thresholds (issue #53): global warning/critical levels applied to every
+         metric percentage; per-host overrides in the host's own settings still win. -->
+    <Surface class="p-5">
+      <h2 class="mb-3 text-sm font-semibold">Metric Thresholds</h2>
+      {#if $thresholdsStore}
+        <div class="flex flex-wrap items-end gap-4">
+          <div>
+            <label for="threshold-warn" class="mb-1 block text-sm">Warning at</label>
+            <div class="flex items-center gap-2">
+              <input
+                id="threshold-warn"
+                type="number"
+                min="1"
+                max="99"
+                bind:value={warnPercent}
+                onchange={() => void saveThresholds()}
+                class="w-24 rounded-lg border border-default bg-surface px-3 py-2 text-sm"
+              />
+              <span class="text-sm text-muted">%</span>
+            </div>
+          </div>
+          <div>
+            <label for="threshold-crit" class="mb-1 block text-sm">Critical at</label>
+            <div class="flex items-center gap-2">
+              <input
+                id="threshold-crit"
+                type="number"
+                min="1"
+                max="99"
+                bind:value={critPercent}
+                onchange={() => void saveThresholds()}
+                class="w-24 rounded-lg border border-default bg-surface px-3 py-2 text-sm"
+              />
+              <span class="text-sm text-muted">%</span>
+            </div>
+          </div>
+        </div>
+        <p class="mt-3 text-xs text-muted">
+          Applied to every metric percentage (CPU, RAM, disk, GPU). Per-host overrides still win.
+        </p>
+        {#if thresholdError !== null}
+          <p class="mt-2 text-xs text-status-warn">{thresholdError}</p>
+        {/if}
+      {:else}
+        <p class="text-xs text-muted">Loading metric thresholds…</p>
       {/if}
     </Surface>
 

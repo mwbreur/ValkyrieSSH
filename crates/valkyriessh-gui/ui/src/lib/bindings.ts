@@ -810,6 +810,30 @@ async saveConfirmationsConfig(config: ConfirmationsConfigDto) : Promise<Result<n
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Read the metric warning/critical thresholds (issue #53) from the shared config.
+ */
+async loadThresholdConfig() : Promise<Result<ThresholdConfigDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("load_threshold_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Persist the metric warning/critical thresholds to the shared config's
+ * `[thresholds]` section (issue #53). Unlike the core load path, which sanitizes a
+ * hand-edited file, this validates so the settings screen surfaces the problem.
+ */
+async saveThresholdConfig(config: ThresholdConfigDto) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_threshold_config", { config }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async listContainers(hostName: string) : Promise<Result<ContainerListDto, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_containers", { hostName }) };
@@ -1323,6 +1347,12 @@ export type TerminalBytes = number[]
  * emit this.
  */
 export type TerminalExited = { sessionId: number; hadOutput: boolean }
+/**
+ * Metric warning/critical percentage thresholds (issue #53), mirrors core
+ * `ThresholdConfig`. Outbound for the settings screen, inbound for
+ * `save_threshold_config`.
+ */
+export type ThresholdConfigDto = { warnPercent: number; critPercent: number }
 /**
  * Live transfer progress (tech-gui.md §4.3). The payload is `TransferProgressDto`,
  * routed to its owning session via `transfer_owner` (§3.4/§4.1).

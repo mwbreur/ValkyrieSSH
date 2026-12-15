@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 
 use valkyriessh_core::ai::{AiError, Capabilities};
-use valkyriessh_core::config::app_config::{ConfirmationsConfig, GeneralConfig, UpdateConfig};
+use valkyriessh_core::config::app_config::{
+    ConfirmationsConfig, GeneralConfig, ThresholdConfig, UpdateConfig,
+};
 use valkyriessh_core::config::snippets::{Snippet, SnippetScope};
 use valkyriessh_core::event::{
     DetectedService, MetricValue, Metrics, ProcessInfo, ServiceKind, ServiceMetric,
@@ -398,6 +400,16 @@ pub struct ConfirmationsConfigDto {
     pub confirm_close_tab: bool,
 }
 
+/// Metric warning/critical percentage thresholds (issue #53), mirrors core
+/// `ThresholdConfig`. Outbound for the settings screen, inbound for
+/// `save_threshold_config`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ThresholdConfigDto {
+    pub warn_percent: u8,
+    pub crit_percent: u8,
+}
+
 /// One step of the auto key-setup flow, for the progress view (tech-gui.md §4.2/§4.3).
 /// `index` is 1-based (`1..=total`); `description` is the core's human-readable label.
 /// Maps from the core `KeySetupStep`.
@@ -737,6 +749,24 @@ impl From<ConfirmationsConfigDto> for ConfirmationsConfig {
     fn from(dto: ConfirmationsConfigDto) -> Self {
         Self {
             confirm_close_tab: dto.confirm_close_tab,
+        }
+    }
+}
+
+impl From<&ThresholdConfig> for ThresholdConfigDto {
+    fn from(config: &ThresholdConfig) -> Self {
+        Self {
+            warn_percent: config.warn_percent,
+            crit_percent: config.crit_percent,
+        }
+    }
+}
+
+impl From<ThresholdConfigDto> for ThresholdConfig {
+    fn from(dto: ThresholdConfigDto) -> Self {
+        Self {
+            warn_percent: dto.warn_percent,
+            crit_percent: dto.crit_percent,
         }
     }
 }
@@ -1403,6 +1433,24 @@ mod tests {
 
         let back: ConfirmationsConfig = dto.into();
         assert!(!back.confirm_close_tab);
+    }
+
+    #[test]
+    fn threshold_config_dto_round_trips_through_core() {
+        // Issue #53: the settings screen edits this pair and `save_threshold_config`
+        // persists it; the round-trip must be lossless, camelCase on the wire.
+        let core = ThresholdConfig {
+            warn_percent: 80,
+            crit_percent: 95,
+        };
+        let dto = ThresholdConfigDto::from(&core);
+        assert_eq!(dto.warn_percent, 80);
+        let json = serde_json::to_string(&dto).expect("serialise ThresholdConfigDto");
+        assert_eq!(json, r#"{"warnPercent":80,"critPercent":95}"#);
+
+        let back: ThresholdConfig = dto.into();
+        assert_eq!(back.warn_percent, 80);
+        assert_eq!(back.crit_percent, 95);
     }
 
     #[test]
