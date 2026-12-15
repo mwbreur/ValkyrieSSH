@@ -256,6 +256,26 @@ async fn connection(conn: Arc<SshConnection>, socket: TcpStream, peer: SocketAdd
 }
 
 /// Speaks SOCKS5 with one client and carries its CONNECT over `conn`.
+/// Consumes whatever else the client already sent, then lets the close ride a clean
+/// FIN. Closing a socket whose receive queue still holds unread bytes makes Windows
+/// send an RST — and an RST destroys data the peer has not read yet, swallowing the
+/// refusal reply this proxy just wrote (the Linux stack delivers it before the FIN,
+/// so the flaw only showed on windows-latest CI). The client stops sending once it
+/// holds the reply, so a short idle timeout ends the drain.
+async fn drain_before_close(socket: &mut TcpStream) {
+    let mut buf = [0u8; 512];
+    loop {
+        // Plain `read`, not `read_buf`: the bytes-crate `BufMut` resolution in this
+        // tree keeps refusing both arrays and slices — draining wants no generics.
+        match time::timeout(Duration::from_millis(250), socket.read(&mut buf)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => return,
+            Ok(Ok(_)) => {}
+            Err(_) => return, // timed out: the client is waiting for the reply
+        }
+    }
+}
+
+/// Speaks SOCKS5 with one client and carries its CONNECT over `conn`.
 async fn socks5(
     conn: Arc<SshConnection>,
     mut socket: TcpStream,
@@ -280,6 +300,7 @@ async fn socks5(
     socket.read_exact(&mut command).await?;
     if command[0] != CMD_CONNECT {
         socket.write_all(&reply(REP_COMMAND_NOT_SUPPORTED)).await?;
+        drain_before_close(&mut socket).await;
         return Ok(());
     }
     let mut atyp = [0u8; 1];

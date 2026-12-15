@@ -118,7 +118,8 @@ pub async fn delete_host(name: String, state: State<'_, GuiState>) -> Result<(),
 
 /// Upsert `input` into the manual host list by name. A new name appends; an existing
 /// name is an in-place edit that **preserves every field the edit form cannot observe**
-/// — password, identity file, and proxy jump (the outbound `HostDto` omits all three,
+/// — password, identity file, dynamic-forward ports, and proxy jump (the outbound
+/// `HostDto` omits these,
 /// §3.4, so the form leaves them blank on edit), plus key-setup metadata, the
 /// SSH-config rename origin, `IdentitiesOnly`, and a monitoring mode the payload
 /// left out. Editing e.g. notes therefore never drops a stored secret or a recorded
@@ -149,6 +150,9 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
                 .or_else(|| existing.identity_file.clone());
             host.proxy_jump = host.proxy_jump.or_else(|| existing.proxy_jump.clone());
             host.identities_only = existing.identities_only;
+            // The form cannot observe dynamic ports either (#126 GUI surface is
+            // deferred), so the stored set rides through an edit untouched.
+            host.dynamic_forwards = existing.dynamic_forwards.clone();
             host.key_setup_date = existing.key_setup_date.clone();
             host.password_auth_disabled = existing.password_auth_disabled;
             host.original_ssh_host = existing.original_ssh_host.clone();
@@ -162,6 +166,9 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
             if let Some(imported) = imported {
                 host.proxy_jump = host.proxy_jump.or(imported.proxy_jump);
                 host.identity_file = host.identity_file.or(imported.identity_file);
+                if host.dynamic_forwards.is_empty() {
+                    host.dynamic_forwards = imported.dynamic_forwards.clone();
+                }
                 host.identities_only = imported.identities_only;
                 // Which `~/.ssh/config` entry this copy stands in for. Inert while the
                 // names match — `merge_hosts` already drops the import on the name — but

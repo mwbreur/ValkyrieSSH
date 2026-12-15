@@ -527,6 +527,10 @@ impl From<HostInputDto> for Host {
                 .monitor_port
                 .filter(|&p| p != 0 && monitoring == MonitorMode::TcpPort),
             local_forwards: dto.local_forwards.into_iter().map(Into::into).collect(),
+            // The edit form has no dynamic-forward field yet (#126 GUI surface is
+            // deferred); `upsert` carries the stored ports over, so editing a host
+            // never drops its SOCKS5 ports.
+            dynamic_forwards: Vec::new(),
             tunnel_autostart: dto.tunnel_autostart,
             forward_agent: dto.forward_agent,
             remote_command: non_empty(dto.remote_command),
