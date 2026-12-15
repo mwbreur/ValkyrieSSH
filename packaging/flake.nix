@@ -1,9 +1,10 @@
 # Nix flake for the ValkyrieSSH Tauri GUI (issue #65 — closes the Nix gap where
 # only the TUI was packaged). This is a standalone flake under packaging/ so the
 # root flake.nix (TUI + checks via crane) stays untouched. Naive
-# rustPlatform.buildRustPackage on purpose: no crane/fenix, and it cannot be
-# test-built here (nix is not installed in the dev environment), so the cargo
-# hash is a placeholder that the first real `nix build` must replace.
+# rustPlatform.buildRustPackage on purpose: no crane/fenix. Evaluation verified
+# (`nix flake show`/check against nixos-unstable; webkitgtk_4_1 attr). The full
+# `nix build` still needs a machine with working user-namespace sandboxing to
+# fill in the real cargoHash — see the TODO below.
 {
   description = "ValkyrieSSH — Tauri desktop GUI (Nix packaging, #65)";
 
@@ -39,16 +40,15 @@
           doCheck = false; # e2e/tests need a display + network; run them via CI instead.
 
           # TODO: replace with the real hash reported by the first failed build.
-          cargoHash = pkgs.lib.fakeSha256;
+          cargoHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
           nativeBuildInputs = [
             pkgs.pkg-config
             pkgs.nodejs_22
-            pkgs.copyPathToStore
           ];
 
           buildInputs = [
-            pkgs.webkitgtk4.1   # Tauri 2 on Linux (libwebkit2gtk-4.1 per tauri.conf.json)
+            pkgs.webkitgtk_4_1  # Tauri 2 on Linux (libwebkit2gtk-4.1; the old webkitgtk4.1 attr is gone on nixos-unstable)
             pkgs.gtk3
             pkgs.libsoup_3
             pkgs.glib
