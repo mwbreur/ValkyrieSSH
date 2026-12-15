@@ -9,7 +9,7 @@
 //! once. Relative paths are validated against Windows drive prefixes, NTFS ADS
 //! (`:` syntax) and reserved device names before any local destination is built.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -101,17 +101,19 @@ pub struct SyncPlan {
 /// True when a path segment is a Windows reserved device name (CON, NUL, COM1…,
 /// LPT9…), compared case-insensitively after Win32's trailing dot/space stripping.
 fn is_reserved_windows_name(segment: &str) -> bool {
-    let stem = segment
-        .trim_end_matches(['.', ' '])
+    // Win32 reserves the name before the first dot regardless of extension.
+    let trimmed = segment.trim_end_matches(['.', ' ']);
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
         .to_ascii_uppercase();
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
         return true;
     }
     let digit_suffix = |prefix: &str| -> bool {
         match stem.strip_prefix(prefix) {
-            Some(rest) => {
-                rest.len() == 1 && matches!(rest.as_bytes()[0], b'1'..=b'9')
-            }
+            Some(rest) => rest.len() == 1 && matches!(rest.as_bytes()[0], b'1'..=b'9'),
             None => false,
         }
     };
@@ -344,27 +346,23 @@ pub fn reconcile_for_transfer(
     }
 
     let tolerance = mtime_tolerance_secs.max(0);
-    let mut owned_seen: Vec<(String, &SyncFileMeta)> = Vec::new();
-    for f in confirmed_source {
-        if let Some(norm) = normalize_relative_path(&f.relative_path) {
-            owned_seen.push((norm, f));
-        }
-    }
-    owned_seen.sort_by(|a, b| a.0.cmp(&b.0));
+    // Outcomes mirror the confirmed plan order so callers can zip them 1:1.
+    let mut seen: BTreeSet<String> = BTreeSet::new();
 
     let mut outcomes = Vec::new();
-    let mut last = String::new();
-    for (path, src) in owned_seen {
-        if *path == last {
+    for f in confirmed_source {
+        let Some(path) = normalize_relative_path(&f.relative_path) else {
+            continue; // invalid path: nothing was ever scheduled for it
+        };
+        if !seen.insert(path.clone()) {
             continue; // duplicate entries collapse to one outcome
         }
-        last.clone_from(&path);
         match fresh_map.get(path.as_str()) {
             None => outcomes.push(SyncOutcome {
-                relative_path: path.to_string(),
+                relative_path: path.clone(),
                 conflict: Some(SyncConflictKind::SourceMissing),
             }),
-            Some(tgt) if metadata_differs(src, tgt, tolerance, options.compare_hashes) => {
+            Some(tgt) if metadata_differs(f, tgt, tolerance, options.compare_hashes) => {
                 outcomes.push(SyncOutcome {
                     relative_path: path.to_string(),
                     conflict: Some(SyncConflictKind::SourceChanged),
@@ -527,12 +525,25 @@ mod tests {
         assert_eq!(normalize_relative_path("file.txt:hidden$"), None);
         assert_eq!(normalize_relative_path(r"sub\file.txt:::$DATA"), None);
         // Reserved device names, case-insensitive and trailing-dot/space variants.
-        for name in ["CON", "con.txt", "NUL", "nul", "PRN", "AUX", "COM1", "com9.log", "LPT1", "CON.", "NUL "] {
-            assert_eq!(normalize_relative_path(name), None, "reserved name must be rejected: {name}");
+        for name in [
+            "CON", "con.txt", "NUL", "nul", "PRN", "AUX", "COM1", "com9.log", "LPT1", "CON.",
+            "NUL ",
+        ] {
+            assert_eq!(
+                normalize_relative_path(name),
+                None,
+                "reserved name must be rejected: {name}"
+            );
         }
         // Legitimate names that merely start with those prefixes stay valid.
-        assert_eq!(normalize_relative_path("console.txt").as_deref(), Some("console.txt"));
-        assert_eq!(normalize_relative_path("my_con.file").as_deref(), Some("my_con.file"));
+        assert_eq!(
+            normalize_relative_path("console.txt").as_deref(),
+            Some("console.txt")
+        );
+        assert_eq!(
+            normalize_relative_path("my_con.file").as_deref(),
+            Some("my_con.file")
+        );
     }
 
     #[test]
@@ -588,15 +599,11 @@ mod tests {
         assert_eq!(outcomes.len(), 3);
         assert_eq!(outcomes[0].relative_path, "kept.txt");
         assert_eq!(outcomes[0].conflict, None);
-        assert_eq!(
-            outcomes[1].conflict,
-            Some(SyncConflictKind::SourceChanged)
-        );
-        assert_eq!(outcomes[2].relative_path, "gone.txt");
-        assert_eq!(
-            outcomes[2].conflict,
-            Some(SyncConflictKind::SourceMissing)
-        );
+        // Outcomes mirror the confirmed plan order.
+        assert_eq!(outcomes[1].relative_path, "gone.txt");
+        assert_eq!(outcomes[1].conflict, Some(SyncConflictKind::SourceMissing));
+        assert_eq!(outcomes[2].relative_path, "edited.txt");
+        assert_eq!(outcomes[2].conflict, Some(SyncConflictKind::SourceChanged));
     }
 
     #[test]
@@ -621,7 +628,9 @@ mod tests {
         );
         assert!(!deep.cancelled);
         assert!(
-            deep.files.iter().any(|f| f.relative_path == "a/b/c/deep.txt"),
+            deep.files
+                .iter()
+                .any(|f| f.relative_path == "a/b/c/deep.txt"),
             "nested files keep relative paths: {:?}",
             deep.files
         );
@@ -657,12 +666,7 @@ mod tests {
         assert_eq!(capped.files.len(), 1);
 
         cancel.store(true, Ordering::Relaxed);
-        let stopped = scan_local_dir(
-            root.path(),
-            &ScanLimits::default(),
-            false,
-            &cancel,
-        );
+        let stopped = scan_local_dir(root.path(), &ScanLimits::default(), false, &cancel);
         assert!(stopped.cancelled);
     }
 
@@ -671,12 +675,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         std::fs::write(root.path().join("h.txt"), b"content").expect("write");
         let cancel = AtomicBool::new(false);
-        let outcome = scan_local_dir(
-            root.path(),
-            &ScanLimits::default(),
-            true,
-            &cancel,
-        );
+        let outcome = scan_local_dir(root.path(), &ScanLimits::default(), true, &cancel);
         assert_eq!(outcome.files.len(), 1);
         // SHA-256 of b"content" — the hash must be present and stable.
         let hash = outcome.files[0].hash.as_deref().expect("hash present");
