@@ -100,6 +100,9 @@ Both ship in the app. Switch from the sidebar.
 ### Small
 Around 130 MB of RAM with several sessions open, on a 20 MB download. Termius on the same machine, doing nothing, sat at 649 MB across nine processes. Full numbers in the [comparison](#comparison).
 
+### Portable mode (USB installs)
+Drop an empty marker file — `VSK-PORTRABLE.txt` or `Portable.dat` — next to the executable and ValkyrieSSH runs portable: all settings and state (`config.toml`, `hosts.toml`, `snippets.toml`, `vault.bin` and the rolling log) are stored beside the binary instead of in the platform config directories, so a USB stick carries your whole setup. Without the marker, nothing changes — files stay where they always were.
+
 ---
 
 ## SSH key setup
