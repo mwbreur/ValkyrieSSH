@@ -1093,7 +1093,11 @@ export type FileWriteDone = { sessionId: number; path: string; ok: boolean; erro
 /**
  * General application preferences shared by both TUI and GUI.
  */
-export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; sshCommand: string; maxConcurrentConnections: number; externalEditor: string; largeFileMb: number; promptLargeFiles: boolean; autoUploadExternal: boolean }
+export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; sshCommand: string; maxConcurrentConnections: number; externalEditor: string; largeFileMb: number; promptLargeFiles: boolean; autoUploadExternal: boolean; 
+/**
+ * OSC 52 clipboard writes from remote apps are honoured (#58); false = opt out.
+ */
+osc52Enabled: boolean }
 /**
  * A host as the frontend sees it — password and private-key material omitted
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;

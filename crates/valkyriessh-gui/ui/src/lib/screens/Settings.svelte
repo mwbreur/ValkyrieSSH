@@ -48,6 +48,7 @@
   let largeFileMb = $state(5);
   let promptLargeFiles = $state(true);
   let autoUploadExternal = $state(false);
+  let osc52Enabled = $state(true);
   type CheckState =
     | { kind: 'idle' }
     | { kind: 'checking' }
@@ -66,6 +67,7 @@
       largeFileMb = config.largeFileMb;
       promptLargeFiles = config.promptLargeFiles;
       autoUploadExternal = config.autoUploadExternal;
+      osc52Enabled = config.osc52Enabled;
       await confirmationsStore.load();
     } catch (e) {
       lastError.set(message(e));
@@ -116,6 +118,7 @@ async function saveGeneral() {
     largeFileMb,
     promptLargeFiles,
     autoUploadExternal,
+    osc52Enabled,
   };
 
   try {
@@ -544,6 +547,17 @@ async function saveGeneral() {
                 true,
                 () => {
                   autoUploadExternal = !autoUploadExternal;
+                  void saveGeneral();
+                }
+              )}
+
+              {@render traySwitch(
+                'Allow remote apps to write the clipboard (OSC 52)',
+                'Let terminal programs on the server (tmux copy mode, vim yanks, CLI agents) copy selected text to your local clipboard. Turn off to block every clipboard write from remote sessions.',
+                osc52Enabled,
+                true,
+                () => {
+                  osc52Enabled = !osc52Enabled;
                   void saveGeneral();
                 }
               )}

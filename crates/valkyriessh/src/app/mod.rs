@@ -1186,6 +1186,15 @@ impl App {
                 }
             }
 
+            // OSC 52 clipboard write requested by a remote TUI app (#58). The
+            // scanner already honored the config opt-out; here we just perform
+            // the platform copy. Failures are logged, never fatal.
+            CoreEvent::PtyOsc52Copy { text } => {
+                if let Err(e) = valkyriessh_core::utils::osc52::write_clipboard_text(&text) {
+                    tracing::warn!("OSC 52 clipboard write failed: {e}");
+                }
+            }
+
             CoreEvent::PtyExited(session_id) => {
                 // Remove the session from the manager.
                 if let Some(mgr) = &mut self.pty_manager {

@@ -47,6 +47,12 @@ pub struct GeneralConfig {
 
     /// Upload remote temp files automatically after editing.
     pub auto_upload_external: bool,
+
+    /// Honour OSC 52 clipboard-write sequences from remote terminal apps
+    /// (tmux copy mode, vim yanks, CLI AI agents) — issue #58. Enabled by
+    /// default; set `osc52_enabled = false` under `[general]` to opt out so
+    /// nothing on the server can write to the local clipboard.
+    pub osc52_enabled: bool,
 }
 
 impl Default for GeneralConfig {
@@ -61,6 +67,7 @@ impl Default for GeneralConfig {
             large_file_mb: 5,
             prompt_large_files: true,
             auto_upload_external: true,
+            osc52_enabled: true,
         }
     }
 }
@@ -428,6 +435,15 @@ mod tests {
         let cfg = UpdateConfig::default();
         assert!(cfg.check_on_startup);
         assert!(cfg.skip_version.is_empty());
+    }
+
+    /// OSC 52 clipboard writes (#58) are on by default and an explicit opt-out
+    /// survives a TOML round trip.
+    #[test]
+    fn osc52_is_enabled_by_default_and_opt_out_round_trips() {
+        assert!(AppConfig::default().general.osc52_enabled);
+        let parsed: AppConfig = toml::from_str("[general]\nosc52_enabled = false\n").unwrap();
+        assert!(!parsed.general.osc52_enabled);
     }
 
     /// A config file written by an older release (no `[update]` section)

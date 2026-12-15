@@ -25,6 +25,7 @@ use crate::ssh::password::{AskPassword, NoAnswer, Prompt};
 use crate::ssh::session::{
     connect_for_shell, forwards_agent, passphrase_required, Passwords, SshConnection,
 };
+use crate::utils::osc52::Osc52Scanner;
 
 /// Stable numeric identifier for a PTY session (mirrors [`crate::event::SessionId`]).
 pub type SessionId = u64;
@@ -217,6 +218,7 @@ async fn session_task(
     mut ctrl_rx: mpsc::UnboundedReceiver<Ctrl>,
     tx: mpsc::Sender<CoreEvent>,
     raw_output: Option<mpsc::Sender<(SessionId, Vec<u8>)>>,
+    osc52_enabled: bool,
 ) {
     // Phase A/B: connect, authenticate — asking for a password in the tab when
     // the keys do not get in — and open the remote shell. Failures are reported
@@ -273,6 +275,9 @@ async fn session_task(
     // Phase C: pump loop (official russh interactive idiom). `wait` is the only
     // &mut method, so a single owning task can select over it and the control
     // receiver without aliasing.
+    // OSC 52 clipboard writes (#58): scanned on the TUI path only — in GUI mode
+    // xterm.js parses the raw stream in the webview and routes the copy itself.
+    let mut osc52 = Osc52Scanner::new();
     loop {
         tokio::select! {
             msg = channel.wait() => match msg {
@@ -288,6 +293,15 @@ async fn session_task(
                         feed_parser(&parser, &data);
                         // Non-blocking redraw ping: never stall the PTY pump on a burst.
                         let _ = tx.try_send(CoreEvent::PtyOutput(id));
+                        if osc52_enabled {
+                            for text in osc52.feed(&data) {
+                                // Same no-stall rule as the redraw ping: a full channel
+                                // drops the copy rather than freezing the terminal.
+                                if let Err(e) = tx.try_send(CoreEvent::PtyOsc52Copy { text }) {
+                                    tracing::warn!("dropped OSC 52 clipboard write for session {id}: {e}");
+                                }
+                            }
+                        }
                     }
                 }
                 Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
@@ -466,6 +480,10 @@ pub struct PtyManager {
     /// existing parser feed + `PtyOutput` nudge. `None` for the TUI, whose path is
     /// byte-for-byte unchanged.
     raw_output: Option<mpsc::Sender<(SessionId, Vec<u8>)>>,
+    /// Whether session tasks scan output for OSC 52 clipboard-write sequences
+    /// (#58). Off by default: the GUI front end handles those sequences inside
+    /// xterm.js itself, so only the TUI opts in — from `[general] osc52_enabled`.
+    osc52_enabled: bool,
 }
 
 impl PtyManager {
@@ -475,6 +493,7 @@ impl PtyManager {
             sessions: Vec::new(),
             next_id: 1,
             raw_output: None,
+            osc52_enabled: false,
         }
     }
 
@@ -487,7 +506,17 @@ impl PtyManager {
             sessions: Vec::new(),
             next_id: 1,
             raw_output: Some(raw_output),
+            osc52_enabled: false,
         }
+    }
+
+    /// Enables OSC 52 clipboard-write scanning for every session this manager
+    /// opens (#58). The TUI sets this from `[general] osc52_enabled`; the GUI
+    /// leaves it off because xterm.js routes those sequences itself.
+    #[must_use]
+    pub fn with_osc52(mut self, enabled: bool) -> Self {
+        self.osc52_enabled = enabled;
+        self
     }
 
     /// Opens a new terminal tab for `host` and returns the assigned [`SessionId`].
@@ -518,6 +547,7 @@ impl PtyManager {
             ctrl_rx,
             tx,
             self.raw_output.clone(),
+            self.osc52_enabled,
         ));
         self.sessions.push(PtySession {
             id,

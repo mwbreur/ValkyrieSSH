@@ -63,6 +63,7 @@
   } from './terminalReconnect';
   import { emitBroadcast, subscribeBroadcast } from '#lib/stores/workspaceLayout';
   import { clipboardPrefs } from '#lib/stores/clipboard';
+  import { generalConfigStore } from '#lib/stores/generalConfig';
   import Modal from '#lib/components/Modal.svelte';
   import { isMac, isWindows } from '#lib/platform';
   import type { TerminalBytes } from '#lib/bindings';
@@ -495,6 +496,11 @@
       // Routed through the native Rust clipboard command so writes succeed asynchronously
       // without requiring a webview user gesture; falls back to navigator.clipboard if needed.
       term.parser.registerOscHandler(52, (data) => {
+        // Opt-out ([general] osc52_enabled = false): drop every remote copy request.
+        // Unloaded config counts as enabled, matching the Rust default of true.
+        if (generalConfigStore.value?.osc52Enabled === false) {
+          return true;
+        }
         const text = parseOsc52Write(data);
         if (text !== null) {
           void terminalCopy(text).catch(() => {

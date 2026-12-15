@@ -379,6 +379,8 @@ pub struct GeneralConfigDto {
     pub large_file_mb: u64,
     pub prompt_large_files: bool,
     pub auto_upload_external: bool,
+    /// OSC 52 clipboard writes from remote apps are honoured (#58); false = opt out.
+    pub osc52_enabled: bool,
 }
 
 /// Update-checker preferences, mirrors core `UpdateConfig` (tech-gui.md §4.3). Crosses
@@ -753,6 +755,7 @@ impl From<&GeneralConfig> for GeneralConfigDto {
             large_file_mb: config.large_file_mb,
             prompt_large_files: config.prompt_large_files,
             auto_upload_external: config.auto_upload_external,
+            osc52_enabled: config.osc52_enabled,
         }
     }
 }
@@ -769,6 +772,7 @@ impl From<GeneralConfigDto> for GeneralConfig {
             large_file_mb: dto.large_file_mb,
             prompt_large_files: dto.prompt_large_files,
             auto_upload_external: dto.auto_upload_external,
+            osc52_enabled: dto.osc52_enabled,
         }
     }
 }
