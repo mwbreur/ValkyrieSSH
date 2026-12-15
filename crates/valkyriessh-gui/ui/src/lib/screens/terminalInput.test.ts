@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bufferText,
+  type BufferLike,
   chunkBytes,
   closesEndedTab,
   INPUT_CHUNK,
@@ -210,5 +212,53 @@ describe('chunkBytes — bounded terminal input', () => {
 
   it('defaults to the INPUT_CHUNK cap', () => {
     expect(chunkBytes(seq(INPUT_CHUNK + 1)).map((c) => c.length)).toEqual([INPUT_CHUNK, 1]);
+  });
+});
+
+// Fake xterm buffer rows for the Copy-all path. Regression guard for issue #57:
+// soft-wrapped rows must join into one logical line, hard breaks keep the EOL.
+const row = (text: string, isWrapped: boolean) => ({
+  isWrapped,
+  translateToString: (trimRight = true): string => (trimRight ? text.replace(/\s+$/, '') : text)
+});
+const buf = (...rows: Array<ReturnType<typeof row>>): BufferLike => ({
+  length: rows.length,
+  getLine: (y: number) => rows[y]
+});
+
+describe('bufferText — wrapped-line joining (#57)', () => {
+  it('joins soft-wrapped rows into one logical line, no EOL between them', () => {
+    expect(bufferText(buf(row('aaaaaaaaaa', false), row('bbbbbbbbbb', true)))).toBe(
+      'aaaaaaaaaabbbbbbbbbb'
+    );
+  });
+
+  it('keeps a hard break as a line boundary', () => {
+    expect(bufferText(buf(row('line one', false), row('line two', false)))).toBe(
+      'line one\nline two'
+    );
+  });
+
+  it('folds a whole wrapped group, then breaks at the next hard line', () => {
+    const text = bufferText(
+      buf(row('first ', false), row('second ', true), row('third', true), row('next cmd', false))
+    );
+    expect(text).toBe('first second third\nnext cmd');
+  });
+
+  it('trims trailing whitespace per logical line and drops trailing blank rows', () => {
+    expect(bufferText(buf(row('output   ', false), row('', false)))).toBe('output');
+  });
+
+  it('honours the EOL the caller passes (Windows copies with CRLF)', () => {
+    expect(bufferText(buf(row('x', false), row('y', false)), '\r\n')).toBe('x\r\ny');
+  });
+
+  it('skips rows the buffer does not return', () => {
+    const sparse: BufferLike = {
+      length: 3,
+      getLine: (y: number) => (y === 1 ? undefined : row(y === 0 ? 'a' : 'b', false))
+    };
+    expect(bufferText(sparse)).toBe('a\nb');
   });
 });

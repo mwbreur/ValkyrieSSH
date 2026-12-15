@@ -236,6 +236,12 @@
   // ── Copy & paste (PuTTY-style; see stores/clipboard) ──────────────────────────────
   const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+  // Selection copies ride xterm's own serialization (getSelection), which joins
+  // soft-wrapped rows through their isWrapped flags. Residual wrapped-line glitches on
+  // resized scrollback or under the WebGL renderer are open upstream xterm.js
+  // defects (issues 3482 and 4000) — investigation and workarounds:
+  // doc/wrapped-line-selection.md (#57). Do not reimplement serialization here without
+  // reading that note: column-mode and wide-char handling would regress.
   function copySelection(): boolean {
     if (!term?.hasSelection()) return false;
     let text = term.getSelection();

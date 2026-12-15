@@ -198,6 +198,8 @@ Full options, keybindings and config examples: `man valkyriessh`.
 
 **Linux Wayland: titlebar looks foreign (GNOME) or its window buttons do nothing until maximized (KDE Plasma).** Fixed by the tao 0.36+ server-side-decoration update this app builds against — if you still see it, your build predates the fix. The app prints which display backend a launch got (`ValkyrieSSH: running on Wayland (…)`) to stderr; forcing XWayland (`GDK_BACKEND=x11 valkyriessh`) and the WebKit software-rendering switch are covered in [doc/linux-wayland.md](doc/linux-wayland.md).
 
+**GUI terminal: selecting across wrapped lines misjoins text or the highlight drifts after a window resize.** Upstream xterm.js defects (stale wrap flags on resized scrollback, ligature highlight under the WebGL renderer) — reprint the content after resizing, or use a ligature-free terminal font. Findings and workarounds: [doc/wrapped-line-selection.md](doc/wrapped-line-selection.md).
+
 ---
 
 ## Credits & Upstream
