@@ -10,6 +10,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Added
+- **OpenSSH certificate authentication (#148):** Log in with a CA-signed identity — set `CertificateFile` per host (`~/.ssh/config`, `hosts.toml`, or the Add/Edit form's new "Certificate File" field), and a `<identity>-cert.pub` beside the identity file is discovered automatically; the certificate rides the SSH publickey handshake instead of the bare key, and edits never drop a stored certificate path.
 - **Dynamic port forwarding (`ssh -D` / `DynamicForward`):** A host's tunnel now serves a local SOCKS5 proxy per `DynamicForward` port on `127.0.0.1`; every CONNECT rides its own `direct-tcpip` channel through the SSH connection, and the server resolves the target. Multiple lines accumulate like `LocalForward`, the ports persist in `hosts.toml`, and the proxies bind before the first dial and stop with the connection.
 
 ---

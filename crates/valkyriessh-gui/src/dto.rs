@@ -164,6 +164,10 @@ pub struct HostInputDto {
     pub port: u16,
     #[serde(default)]
     pub identity_file: Option<String>,
+    // Issue #148: the OpenSSH certificate paired with the identity file. Inbound
+    // only, like `identityFile` — the outbound `HostDto` omits both (§3.4).
+    #[serde(default)]
+    pub certificate_file: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
     #[serde(default)]
@@ -512,6 +516,9 @@ impl From<HostInputDto> for Host {
             user: dto.user,
             port: dto.port,
             identity_file: non_empty(dto.identity_file),
+            // Issue #148: blank collapses to `None` like the identity path; an
+            // unset certificate means auto-discovery next to the identity.
+            certificate_file: non_empty(dto.certificate_file),
             // Read from `~/.ssh/config` only; `save_host` carries it over.
             identities_only: false,
             password: non_empty(dto.password),
@@ -951,6 +958,26 @@ mod tests {
         assert!(!HostDto::from(&host).has_key);
     }
 
+    /// Issue #148: the certificate path is inbound-only like the identity path —
+    /// it never crosses back out to the webview (§3.4).
+    #[test]
+    fn host_dto_never_serialises_the_certificate_path() {
+        let host = Host {
+            identity_file: Some("/home/me/.ssh/id_ed25519".to_string()),
+            certificate_file: Some("/home/me/.ssh/id_ed25519-cert.pub".to_string()),
+            ..Host::default()
+        };
+        let json = serde_json::to_string(&HostDto::from(&host)).expect("serialise HostDto");
+        assert!(
+            !json.contains("certificateFile"),
+            "certificate field leaked: {json}"
+        );
+        assert!(
+            !json.contains("id_ed25519-cert.pub"),
+            "certificate path leaked: {json}"
+        );
+    }
+
     fn full_input() -> HostInputDto {
         HostInputDto {
             name: "web-prod-1".to_string(),
@@ -958,6 +985,7 @@ mod tests {
             user: "deploy".to_string(),
             port: 2222,
             identity_file: Some("/home/me/.ssh/id_ed25519".to_string()),
+            certificate_file: Some("/home/me/.ssh/id_ed25519-cert.pub".to_string()),
             password: Some("s3cr3t-p4ss".to_string()),
             proxy_jump: Some("bastion".to_string()),
             tags: vec!["prod".to_string()],
@@ -987,6 +1015,11 @@ mod tests {
         assert_eq!(
             host.identity_file.as_deref(),
             Some("/home/me/.ssh/id_ed25519")
+        );
+        // Issue #148: the certificate path rides in beside the identity.
+        assert_eq!(
+            host.certificate_file.as_deref(),
+            Some("/home/me/.ssh/id_ed25519-cert.pub")
         );
         assert_eq!(host.proxy_jump.as_deref(), Some("bastion"));
         assert_eq!(host.tags, vec!["prod".to_string()]);
@@ -1034,6 +1067,7 @@ mod tests {
             user: "root".to_string(),
             port: 22,
             identity_file: Some(String::new()),
+            certificate_file: Some(String::new()),
             password: Some(String::new()),
             proxy_jump: Some(String::new()),
             tags: vec![],
@@ -1050,6 +1084,8 @@ mod tests {
             default_tmux_session: None,
         });
         assert!(host.identity_file.is_none());
+        // Issue #148: an empty certificate path means "auto-discover", not a value.
+        assert!(host.certificate_file.is_none());
         assert!(host.password.is_none());
         assert!(host.proxy_jump.is_none());
         assert!(host.notes.is_none());

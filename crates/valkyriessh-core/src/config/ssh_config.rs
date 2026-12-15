@@ -377,6 +377,9 @@ fn apply_directive(host: &mut Host, keyword: &str, value: &str, agent_barred: bo
             }
         }
         "identityfile" => host.identity_file = Some(expand_tilde(value)),
+        // Issue #148: the OpenSSH certificate that authenticates with the identity
+        // key. Unset, OmnySSH auto-discovers `<identity>-cert.pub` like ssh(1).
+        "certificatefile" => host.certificate_file = Some(expand_tilde(value)),
         "identitiesonly" => match value.to_ascii_lowercase().as_str() {
             "yes" | "true" => host.identities_only = true,
             "no" | "false" => {}
@@ -584,6 +587,40 @@ Host web-prod-1
             .unwrap_or("")
             .contains("id_ed25519"));
         assert_eq!(h.proxy_jump.as_deref(), Some("bastion"));
+    }
+
+    /// Issue #148: `CertificateFile` parses like `IdentityFile` — first-wins, and
+    /// the path is tilde-expanded just like every other file keyword.
+    #[test]
+    fn test_certificate_file_keyword_with_tilde_expansion() {
+        let cfg = "\
+Host certbox
+    HostName 10.0.0.9
+    User deploy
+    IdentityFile ~/.ssh/id_ed25519
+    CertificateFile /etc/ssh/users/alice-cert.pub
+    CertificateFile /ignored/second-cert.pub
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts.len(), 1);
+        let h = &hosts[0];
+        // First-obtained-wins, as with every directive here.
+        assert_eq!(
+            h.certificate_file.as_deref(),
+            Some("/etc/ssh/users/alice-cert.pub")
+        );
+        // The tilde form never reaches the host unexpanded.
+        let identity = h.identity_file.clone().expect("identity file parsed");
+        assert!(
+            !identity.starts_with('~'),
+            "tilde left unexpanded: {identity}"
+        );
+        // Compare as path components: the separator is `\` on Windows, so a
+        // string suffix like "/.ssh/…" would spuriously fail there.
+        assert!(
+            std::path::Path::new(&identity).ends_with(".ssh/id_ed25519"),
+            "{identity}"
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub const FORM_FIELD_LABELS: &[&str] = &[
     "User",
     "Port",
     "Identity File",
+    "Certificate File",
     "Password (login, optional)",
     "Tags (comma-sep)",
     "Notes",
@@ -37,7 +38,7 @@ pub const FORM_FIELD_LABELS: &[&str] = &[
 
 /// Index of the password field in [`FORM_FIELD_LABELS`]. Its value still
 /// round-trips through the form, but it is rendered as stars everywhere.
-pub const PASSWORD_FIELD_INDEX: usize = 5;
+pub const PASSWORD_FIELD_INDEX: usize = 6;
 
 /// Whether an edit changed anything a running poller reads. Everything else on
 /// the form — tags, notes — is display-only, and restarting the pool for it drops
@@ -52,6 +53,7 @@ fn poller_inputs_changed(before: &Host, after: &Host) -> bool {
         || before.user != after.user
         || before.port != after.port
         || before.identity_file != after.identity_file
+        || before.certificate_file != after.certificate_file
         || before.password != after.password
         || before.proxy_jump != after.proxy_jump
         || before.original_ssh_host != after.original_ssh_host
@@ -230,16 +232,17 @@ impl HostForm {
         form.fields[2] = FormField::with_value(&host.user);
         form.fields[3] = FormField::with_value(host.port.to_string());
         form.fields[4] = FormField::with_value(host.identity_file.as_deref().unwrap_or(""));
-        form.fields[5] = FormField::with_value(host.password.as_deref().unwrap_or(""));
-        form.fields[6] = FormField::with_value(host.tags.join(", "));
-        form.fields[7] = FormField::with_value(host.notes.as_deref().unwrap_or(""));
-        form.fields[8] = FormField::with_value(monitoring_value(host));
-        form.fields[9] = FormField::with_value(forwards_value(host));
-        form.fields[10] = FormField::with_value(yes_no_value(host.tunnel_autostart));
-        form.fields[11] = FormField::with_value(yes_no_value(host.forward_agent));
-        form.fields[12] = FormField::with_value(host.remote_command.as_deref().unwrap_or(""));
-        form.fields[13] = FormField::with_value(yes_no_value(host.force_tty));
-        form.fields[14] = FormField::with_value(dynamic_forwards_value(host));
+        form.fields[5] = FormField::with_value(host.certificate_file.as_deref().unwrap_or(""));
+        form.fields[6] = FormField::with_value(host.password.as_deref().unwrap_or(""));
+        form.fields[7] = FormField::with_value(host.tags.join(", "));
+        form.fields[8] = FormField::with_value(host.notes.as_deref().unwrap_or(""));
+        form.fields[9] = FormField::with_value(monitoring_value(host));
+        form.fields[10] = FormField::with_value(forwards_value(host));
+        form.fields[11] = FormField::with_value(yes_no_value(host.tunnel_autostart));
+        form.fields[12] = FormField::with_value(yes_no_value(host.forward_agent));
+        form.fields[13] = FormField::with_value(host.remote_command.as_deref().unwrap_or(""));
+        form.fields[14] = FormField::with_value(yes_no_value(host.force_tty));
+        form.fields[15] = FormField::with_value(dynamic_forwards_value(host));
         form
     }
 
@@ -287,7 +290,7 @@ impl HostForm {
             }
         };
 
-        let password = {
+        let certificate_file = {
             let v = self.fields[5].value.trim();
             if v.is_empty() {
                 None
@@ -296,7 +299,16 @@ impl HostForm {
             }
         };
 
-        let tags: Vec<String> = self.fields[6]
+        let password = {
+            let v = self.fields[6].value.trim();
+            if v.is_empty() {
+                None
+            } else {
+                Some(v.to_string())
+            }
+        };
+
+        let tags: Vec<String> = self.fields[7]
             .value
             .split(',')
             .map(|t| t.trim().to_string())
@@ -304,7 +316,7 @@ impl HostForm {
             .collect();
 
         let notes = {
-            let v = self.fields[7].value.trim();
+            let v = self.fields[8].value.trim();
             if v.is_empty() {
                 None
             } else {
@@ -312,20 +324,20 @@ impl HostForm {
             }
         };
 
-        let (monitoring, monitor_port) = parse_monitoring(self.fields[8].value.trim())?;
-        let local_forwards = parse_forwards(&self.fields[9].value)?;
-        let tunnel_autostart = parse_yes_no("Start tunnel on launch", &self.fields[10].value)?;
-        let forward_agent = parse_yes_no("Forward SSH agent", &self.fields[11].value)?;
+        let (monitoring, monitor_port) = parse_monitoring(self.fields[9].value.trim())?;
+        let local_forwards = parse_forwards(&self.fields[10].value)?;
+        let tunnel_autostart = parse_yes_no("Start tunnel on launch", &self.fields[11].value)?;
+        let forward_agent = parse_yes_no("Forward SSH agent", &self.fields[12].value)?;
         let remote_command = {
-            let v = self.fields[12].value.trim();
+            let v = self.fields[13].value.trim();
             if v.is_empty() {
                 None
             } else {
                 Some(v.to_string())
             }
         };
-        let force_tty = parse_yes_no("Force TTY", &self.fields[13].value)?;
-        let dynamic_forwards = parse_dynamic_forwards(&self.fields[14].value)?;
+        let force_tty = parse_yes_no("Force TTY", &self.fields[14].value)?;
+        let dynamic_forwards = parse_dynamic_forwards(&self.fields[15].value)?;
 
         Ok(Host {
             name,
@@ -333,6 +345,7 @@ impl HostForm {
             user,
             port,
             identity_file,
+            certificate_file,
             identities_only: false,
             password,
             proxy_jump: None,
@@ -929,7 +942,7 @@ mod tests {
     use super::*;
 
     /// Builds a host form from the field values, in `FORM_FIELD_LABELS` order.
-    fn host_form(values: [&str; 8]) -> HostForm {
+    fn host_form(values: [&str; 9]) -> HostForm {
         let mut form = HostForm::empty();
         for (i, v) in values.iter().enumerate() {
             form.fields[i] = FormField::with_value(*v);
@@ -1013,6 +1026,10 @@ mod tests {
             },
             Host {
                 identity_file: Some(String::from("~/.ssh/id_ed25519")),
+                ..base.clone()
+            },
+            Host {
+                certificate_file: Some(String::from("~/.ssh/id_ed25519-cert.pub")),
                 ..base.clone()
             },
             Host {
@@ -1137,7 +1154,7 @@ mod tests {
             };
             let form = HostForm::from_host(&host);
             assert_eq!(
-                parse_yes_no("Start tunnel on launch", &form.fields[10].value),
+                parse_yes_no("Start tunnel on launch", &form.fields[11].value),
                 Ok(on)
             );
         }
@@ -1161,13 +1178,13 @@ mod tests {
         };
         let parsed = |form: &HostForm| form.to_host(HostSource::Manual).map(|h| h.forward_agent);
         let mut form = HostForm::from_host(&host);
-        assert_eq!(form.fields[11].value, "y");
+        assert_eq!(form.fields[12].value, "y");
         assert_eq!(parsed(&form), Ok(true));
 
-        form.fields[11] = FormField::with_value("n");
+        form.fields[12] = FormField::with_value("n");
         assert_eq!(parsed(&form), Ok(false));
 
-        form.fields[11] = FormField::with_value("sometimes");
+        form.fields[12] = FormField::with_value("sometimes");
         let error = "Forward SSH agent must be y or n, got 'sometimes'";
         assert_eq!(parsed(&form), Err(String::from(error)));
     }
@@ -1184,7 +1201,7 @@ mod tests {
         assert!(edited.tunnel_autostart);
 
         let mut form = HostForm::from_host(&host);
-        form.fields[9] = FormField::with_value("9443:localhost:9443, 99999:localhost:1");
+        form.fields[10] = FormField::with_value("9443:localhost:9443, 99999:localhost:1");
         assert!(form.to_host(HostSource::Manual).is_err());
     }
 
@@ -1212,25 +1229,25 @@ mod tests {
 
     #[test]
     fn to_host_empty_name_errs() {
-        let form = host_form(["", "h", "u", "22", "", "", "", ""]);
+        let form = host_form(["", "h", "u", "22", "", "", "", "", ""]);
         assert!(form.to_host(HostSource::Manual).is_err());
     }
 
     #[test]
     fn to_host_whitespace_name_errs() {
-        let form = host_form(["   ", "h", "u", "22", "", "", "", ""]);
+        let form = host_form(["   ", "h", "u", "22", "", "", "", "", ""]);
         assert!(form.to_host(HostSource::Manual).is_err());
     }
 
     #[test]
     fn to_host_empty_hostname_errs() {
-        let form = host_form(["n", "", "u", "22", "", "", "", ""]);
+        let form = host_form(["n", "", "u", "22", "", "", "", "", ""]);
         assert!(form.to_host(HostSource::Manual).is_err());
     }
 
     #[test]
     fn to_host_empty_user_defaults_root() {
-        let host = host_form(["n", "h", "", "22", "", "", "", ""])
+        let host = host_form(["n", "h", "", "22", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .unwrap();
         assert_eq!(host.user, "root");
@@ -1238,7 +1255,7 @@ mod tests {
 
     #[test]
     fn to_host_whitespace_user_defaults_root() {
-        let host = host_form(["n", "h", "  ", "22", "", "", "", ""])
+        let host = host_form(["n", "h", "  ", "22", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .unwrap();
         assert_eq!(host.user, "root");
@@ -1246,7 +1263,7 @@ mod tests {
 
     #[test]
     fn to_host_empty_port_defaults_22() {
-        let host = host_form(["n", "h", "u", "", "", "", "", ""])
+        let host = host_form(["n", "h", "u", "", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .unwrap();
         assert_eq!(host.port, 22);
@@ -1254,7 +1271,7 @@ mod tests {
 
     #[test]
     fn to_host_valid_port_parsed() {
-        let host = host_form(["n", "h", "u", "2222", "", "", "", ""])
+        let host = host_form(["n", "h", "u", "2222", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .unwrap();
         assert_eq!(host.port, 2222);
@@ -1262,7 +1279,7 @@ mod tests {
 
     #[test]
     fn to_host_port_max_accepted() {
-        let host = host_form(["n", "h", "u", "65535", "", "", "", ""])
+        let host = host_form(["n", "h", "u", "65535", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .unwrap();
         assert_eq!(host.port, 65535);
@@ -1271,14 +1288,14 @@ mod tests {
     #[test]
     fn to_host_port_zero_errs() {
         // Port 0 is invalid for SSH; the form rejects it.
-        assert!(host_form(["n", "h", "u", "0", "", "", "", ""])
+        assert!(host_form(["n", "h", "u", "0", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .is_err());
     }
 
     #[test]
     fn to_host_port_overflow_errs() {
-        let err = host_form(["n", "h", "u", "65536", "", "", "", ""])
+        let err = host_form(["n", "h", "u", "65536", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .unwrap_err();
         assert!(err.contains("between 1 and 65535"));
@@ -1286,24 +1303,25 @@ mod tests {
 
     #[test]
     fn to_host_port_non_numeric_errs() {
-        assert!(host_form(["n", "h", "u", "abc", "", "", "", ""])
+        assert!(host_form(["n", "h", "u", "abc", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .is_err());
     }
 
     #[test]
     fn to_host_port_negative_errs() {
-        assert!(host_form(["n", "h", "u", "-1", "", "", "", ""])
+        assert!(host_form(["n", "h", "u", "-1", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .is_err());
     }
 
     #[test]
     fn to_host_optional_fields_none_when_empty() {
-        let host = host_form(["n", "h", "u", "22", "", "", "", ""])
+        let host = host_form(["n", "h", "u", "22", "", "", "", "", ""])
             .to_host(HostSource::Manual)
             .unwrap();
         assert!(host.identity_file.is_none());
+        assert!(host.certificate_file.is_none());
         assert!(host.password.is_none());
         assert!(host.notes.is_none());
         assert!(host.tags.is_empty());
@@ -1311,7 +1329,7 @@ mod tests {
 
     #[test]
     fn to_host_tags_split_and_trimmed() {
-        let host = host_form(["n", "h", "u", "22", "", "", "a, b ,c,,", ""])
+        let host = host_form(["n", "h", "u", "22", "", "", "", "a, b ,c,,", ""])
             .to_host(HostSource::Manual)
             .unwrap();
         assert_eq!(host.tags, vec!["a", "b", "c"]);
@@ -1319,7 +1337,7 @@ mod tests {
 
     #[test]
     fn to_host_source_and_metadata_propagated() {
-        let host = host_form(["n", "h", "u", "22", "", "", "", ""])
+        let host = host_form(["n", "h", "u", "22", "", "", "", "", ""])
             .to_host(HostSource::SshConfig)
             .unwrap();
         assert_eq!(host.source, HostSource::SshConfig);

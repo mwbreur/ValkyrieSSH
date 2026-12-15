@@ -248,6 +248,50 @@ pub(crate) fn load_key_pair(path: &str) -> Result<PrivateKey, IdentityError> {
     })
 }
 
+/// Which certificate pairs with a private key (issue #148), as ssh(1) does it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CertificateSource {
+    /// A configured `CertificateFile` (Host::certificate_file). Its failure to
+    /// load surfaces instead of downgrading to the plain key — what the user
+    /// asked for by name must not be skipped silently.
+    Explicit(String),
+    /// Discovered by ssh(1)'s convention next to the identity file. A cert that
+    /// will not load here warns and falls back to plain public-key auth.
+    Discovered(String),
+}
+
+/// The certificate path ssh(1) derives from an identity: the file stem with the
+/// `-cert.pub` suffix (`~/.ssh/id_ed25519` -> `~/.ssh/id_ed25519-cert.pub`, and a
+/// `.pem`/`.key` extension is dropped like ssh-keygen names it). Pure path maths;
+/// no I/O, so tests can assert the mapping without touching disk.
+pub(crate) fn certificate_path_for_identity(identity_file: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(identity_file);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("id");
+    let cert_name = format!("{stem}-cert.pub");
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(cert_name),
+        _ => std::path::PathBuf::from(cert_name),
+    }
+}
+
+/// Resolves the certificate for a key login: the configured `CertificateFile`
+/// when set (explicit, wins over discovery even when nothing was found), else
+/// `<identity>-cert.pub` next to the identity when that file exists. `None` means
+/// plain key auth. Both paths are tilde-expanded here so a `hosts.toml` entry
+/// written by hand behaves like one parsed from `~/.ssh/config`.
+pub(crate) fn resolve_certificate(
+    certificate_file: Option<&str>,
+    identity_file: &str,
+) -> Option<CertificateSource> {
+    if let Some(configured) = certificate_file {
+        return Some(CertificateSource::Explicit(expand_tilde(configured)));
+    }
+    let discovered = certificate_path_for_identity(&expand_tilde(identity_file));
+    discovered
+        .exists()
+        .then(|| CertificateSource::Discovered(discovered.to_string_lossy().into_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +460,98 @@ mod tests {
             .await
             .expect("the waiter wakes")
             .expect("the waiter ran");
+    }
+
+    // --- Issue #148: certificate discovery -------------------------------
+
+    /// The `-cert.pub` convention, including an extension-bearing identity name.
+    #[test]
+    fn the_certificate_path_follows_the_openssh_convention() {
+        assert_eq!(
+            certificate_path_for_identity("/home/u/.ssh/id_ed25519"),
+            PathBuf::from("/home/u/.ssh/id_ed25519-cert.pub")
+        );
+        // A `.pem`/`.key` extension is dropped, like ssh-keygen names it.
+        assert_eq!(
+            certificate_path_for_identity("keys/deploy.pem"),
+            PathBuf::from("keys/deploy-cert.pub")
+        );
+        // A bare name keeps its directory-less form.
+        assert_eq!(
+            certificate_path_for_identity("id_ecdsa"),
+            PathBuf::from("id_ecdsa-cert.pub")
+        );
+    }
+
+    /// Discovery only fires when the convention file exists; an explicit
+    /// `CertificateFile` wins even when nothing was discovered, and is returned
+    /// without probing — a missing one must surface at load time, not vanish.
+    #[test]
+    fn an_explicit_certificate_overrides_auto_discovery() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let identity = dir.path().join("id_ed25519");
+        let path = identity.to_str().expect("utf-8 path").to_string();
+
+        // Nothing on disk yet: no certificate at all.
+        assert_eq!(resolve_certificate(None, &path), None);
+
+        // The convention file appears: discovered next to the identity. Placeholder
+        // content is fine — resolution never reads it, only stats it.
+        std::fs::write(certificate_path_for_identity(&path), b"placeholder\n")
+            .expect("write placeholder cert");
+        assert_eq!(
+            resolve_certificate(None, &path),
+            Some(CertificateSource::Discovered(
+                certificate_path_for_identity(&path)
+                    .to_string_lossy()
+                    .into_owned()
+            ))
+        );
+
+        // An explicit CertificateFile takes precedence over the discovered one.
+        let explicit = dir.path().join("other-cert.pub");
+        assert_eq!(
+            resolve_certificate(Some(explicit.to_str().expect("utf-8")), &path),
+            Some(CertificateSource::Explicit(
+                explicit.to_string_lossy().into_owned()
+            ))
+        );
+    }
+
+    /// A certificate ssh-keygen actually signed loads through russh, and the
+    /// discovery convention finds it beside its key.
+    ///
+    /// Deferred: an end-to-end login against a server that trusts this CA —
+    /// russh's server-side verification setup is heavy for unit scope; the load
+    /// path and discovery are what is covered here.
+    #[test]
+    fn a_signed_certificate_loads_and_is_discovered_next_to_its_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("ca");
+        let ca_path = ca.to_str().expect("utf-8").to_string();
+        ssh_keygen(&["-q", "-t", "ed25519", "-f", &ca_path, "-N", ""]);
+
+        let user = write_key(dir.path(), ""); // <dir>/id_ed25519
+        ssh_keygen(&[
+            "-q",
+            "-s",
+            &ca_path,
+            "-I",
+            "omnyssh-test",
+            "-n",
+            "deploy",
+            &format!("{user}.pub"),
+        ]);
+        let cert = certificate_path_for_identity(&user);
+        assert!(cert.exists(), "ssh-keygen -s wrote the convention cert");
+
+        let loaded =
+            russh::keys::load_openssh_certificate(&cert).expect("a signed certificate loads");
+        // The cert carries the very key it was signed for.
+        // Compare KeyData against KeyData — the public half of the private key as
+        // ssh-keygen recorded it; `PrivateKey::key_data()` yields a `KeypairData`
+        // (private + public), which deliberately has no `PartialEq`.
+        let public = russh::keys::load_public_key(format!("{user}.pub")).expect("public key loads");
+        assert_eq!(*loaded.public_key(), *public.key_data());
     }
 }
