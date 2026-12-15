@@ -326,8 +326,14 @@ impl WebDAVBackend {
         // Basic authentication is reusable: never send it over cleartext HTTP
         // to a remote server. Plain HTTP is permitted only for local loopback
         // endpoints used by local deployments and tests.
+        // URL::host_str() retains brackets around IPv6 literals on
+        // supported url crate versions; strip them before parsing the address.
+        let ip_host = host
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .unwrap_or(host);
         let is_loopback = host.eq_ignore_ascii_case("localhost")
-            || host
+            || ip_host
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|address| address.is_loopback());
         anyhow::ensure!(
