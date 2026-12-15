@@ -13,8 +13,8 @@ pub mod config;
 pub mod event;
 pub mod ssh;
 pub mod sync;
+pub mod update;
 /// User-facing cloud-sync orchestration (issue #66 phase 3): allowlisted export/import,
 /// preview-before-overwrite, per-session sync key. Built on the `sync` engine.
 pub mod user_sync;
-pub mod update;
 pub mod utils;

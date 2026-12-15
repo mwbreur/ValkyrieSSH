@@ -92,12 +92,16 @@ pub fn hosts_payload(hosts: &[Host]) -> Result<Vec<u8>> {
         })
         .collect();
     let file = HostsExport { hosts: manual };
-    Ok(toml::to_string_pretty(&file).context("serializing hosts sync payload")?.into_bytes())
+    Ok(toml::to_string_pretty(&file)
+        .context("serializing hosts sync payload")?
+        .into_bytes())
 }
 
 /// Serialise the settings subset for export (TOML, same discipline as config).
 pub fn settings_payload(settings: &SyncedSettings) -> Result<Vec<u8>> {
-    Ok(toml::to_string_pretty(settings).context("serializing settings sync payload")?.into_bytes())
+    Ok(toml::to_string_pretty(settings)
+        .context("serializing settings sync payload")?
+        .into_bytes())
 }
 
 /// Names of hosts that have a secret in the vault — *names only* (design doc
@@ -110,9 +114,7 @@ pub fn vault_reference_names(hosts: &[Host], store: Option<&dyn SecretStore>) ->
     hosts
         .iter()
         .filter(|h| h.source == HostSource::Manual)
-        .filter(|h| {
-            matches!(store.lookup(&h.name), Ok(Some(_)))
-        })
+        .filter(|h| matches!(store.lookup(&h.name), Ok(Some(_))))
         .map(|h| h.name.clone())
         .collect()
 }
@@ -126,7 +128,9 @@ pub fn vault_refs_payload(names: &[String]) -> Result<Vec<u8>> {
     let refs = Refs {
         hosts_with_secret: names.to_vec(),
     };
-    Ok(serde_json::to_string_pretty(&refs).context("serializing vault-refs payload")?.into_bytes())
+    Ok(serde_json::to_string_pretty(&refs)
+        .context("serializing vault-refs payload")?
+        .into_bytes())
 }
 
 /// Build the full export bundle: entry id → sealed-later plaintext payload.
@@ -162,7 +166,9 @@ pub async fn push_allowlisted(
             allowed_entry_ids().contains(&id.as_str()),
             "sync entry {id:?} is not allowlisted — refusing to push"
         );
-        engine.push_entry(backend, id, plaintext, master_key).await?;
+        engine
+            .push_entry(backend, id, plaintext, master_key)
+            .await?;
         pushed.push(id.clone());
     }
     Ok(pushed)
@@ -309,7 +315,11 @@ pub fn plan_import(
     for id in allowed_entry_ids().iter() {
         let entry_id = *id;
         // Tombstones win over payloads: a deleted entry has no live blob to apply.
-        if manifest.entries.iter().any(|e| e.id == entry_id && e.deleted) {
+        if manifest
+            .entries
+            .iter()
+            .any(|e| e.id == entry_id && e.deleted)
+        {
             plan.changes.push(PlannedChange {
                 entry_id: entry_id.to_string(),
                 action: ImportAction::Delete,
@@ -333,7 +343,11 @@ pub fn plan_import(
             Some(bytes) if bytes == *payload => ImportAction::Unchanged,
             Some(bytes) => {
                 let local_digest = hex_sha256(&bytes);
-                match manifest.entries.iter().find(|e| e.id == entry_id && !e.deleted) {
+                match manifest
+                    .entries
+                    .iter()
+                    .find(|e| e.id == entry_id && !e.deleted)
+                {
                     // Local file matches what we last synced → a clean overwrite.
                     Some(entry) if entry.sha256 == local_digest => ImportAction::Overwrite,
                     // Local file drifted since the last sync → confirm first.
@@ -380,7 +394,11 @@ pub fn apply_import(
     confirm_conflicts: bool,
 ) -> Result<ImportReport> {
     if !confirm_conflicts && !plan.conflicts().is_empty() {
-        let names: Vec<&str> = plan.conflicts().iter().map(|c| c.entry_id.as_str()).collect();
+        let names: Vec<&str> = plan
+            .conflicts()
+            .iter()
+            .map(|c| c.entry_id.as_str())
+            .collect();
         anyhow::bail!(
             "sync import blocked: {} local entry(ies) were edited since the last sync \
              ({}) — review the preview and confirm the overwrite to proceed",
@@ -418,9 +436,10 @@ fn write_local(entry_id: &str, payload: &[u8], paths: &ImportPaths) -> Result<()
     match entry_id {
         ENTRY_HOSTS => atomic_write_file(&paths.hosts_toml, payload),
         ENTRY_SETTINGS => {
-            let text = std::str::from_utf8(payload).context("synced settings payload is not UTF-8")?;
-            let settings: SyncedSettings = toml::from_str(text)
-                .context("synced settings payload is not valid TOML")?;
+            let text =
+                std::str::from_utf8(payload).context("synced settings payload is not UTF-8")?;
+            let settings: SyncedSettings =
+                toml::from_str(text).context("synced settings payload is not valid TOML")?;
             persist_config_at(&paths.config_toml, |config| {
                 config.ui = settings.ui.clone();
                 config.confirmations = settings.confirmations.clone();
@@ -443,21 +462,17 @@ pub async fn pull_payloads(
     master_key: &str,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut payloads = BTreeMap::new();
-   for id in allowed_entry_ids() {
-       if let Some(plaintext) = engine.pull_entry(backend, id, master_key).await? {
-           payloads.insert((*id).to_string(), plaintext);
-       }
-   }
-   Ok(payloads)
+    for id in allowed_entry_ids() {
+        if let Some(plaintext) = engine.pull_entry(backend, id, master_key).await? {
+            payloads.insert((*id).to_string(), plaintext);
+        }
+    }
+    Ok(payloads)
 }
 
 /// Record a deletion so other devices see it: tombstone under the engine's
 /// transaction lock, then drop the local copy (design doc §5, phase 3).
-pub async fn delete_entry(
-   engine: &SyncEngine,
-   paths: &ImportPaths,
-   entry_id: &str,
-) -> Result<()> {
+pub async fn delete_entry(engine: &SyncEngine, paths: &ImportPaths, entry_id: &str) -> Result<()> {
     engine.push_tombstone(entry_id).await?;
     let target = local_target(entry_id, paths);
     if target.exists() {
@@ -476,20 +491,19 @@ mod tests {
     use super::*;
     use crate::config::app_config::AppConfig;
     use crate::ssh::client::HostSource;
-    use std::path::PathBuf;
 
     const SECRET_PASSWORD: &str = "sup3r-s3cret-passphrase-never-sync";
 
-fn test_host(name: &str) -> Host {
-    Host {
-        name: name.to_string(),
-        hostname: format!("{name}.example.org"),
-        user: String::from("deploy"),
-        password: Some(SECRET_PASSWORD.to_string()),
-        source: HostSource::Manual,
-        ..Default::default()
+    fn test_host(name: &str) -> Host {
+        Host {
+            name: name.to_string(),
+            hostname: format!("{name}.example.org"),
+            user: String::from("deploy"),
+            password: Some(SECRET_PASSWORD.to_string()),
+            source: HostSource::Manual,
+            ..Default::default()
+        }
     }
-}
 
     fn temp_paths(tag: &str) -> ImportPaths {
         let dir = std::env::temp_dir().join(format!("vsk-user-sync-{tag}-{}", std::process::id()));
@@ -503,12 +517,19 @@ fn test_host(name: &str) -> Host {
     #[test]
     fn export_allowlist_never_carries_secrets() {
         let hosts = vec![test_host("web-prod-1")];
-        let bundle = build_export_bundle(&hosts, Some(&SyncedSettings::from_config(&AppConfig::default())), None)
-            .expect("bundle builds");
+        let bundle = build_export_bundle(
+            &hosts,
+            Some(&SyncedSettings::from_config(&AppConfig::default())),
+            None,
+        )
+        .expect("bundle builds");
 
         // Only allowlisted ids exist in the bundle.
         for id in bundle.keys() {
-            assert!(allowed_entry_ids().contains(&id.as_str()), "{id:?} not allowlisted");
+            assert!(
+                allowed_entry_ids().contains(&id.as_str()),
+                "{id:?} not allowlisted"
+            );
         }
         // The secret appears nowhere in any payload — plaintext or otherwise.
         for (id, payload) in &bundle {
@@ -566,7 +587,11 @@ fn test_host(name: &str) -> Host {
         // No manifest entry → the local file counts as drifted → conflict.
         let empty = Manifest::default();
         let plan = plan_import(&empty, &payloads, &paths);
-        let hosts_change = plan.changes.iter().find(|c| c.entry_id == ENTRY_HOSTS).expect("hosts planned");
+        let hosts_change = plan
+            .changes
+            .iter()
+            .find(|c| c.entry_id == ENTRY_HOSTS)
+            .expect("hosts planned");
         assert!(matches!(hosts_change.action, ImportAction::Conflict { .. }));
         assert_eq!(plan.conflicts().len(), 1);
 
@@ -590,10 +615,18 @@ fn test_host(name: &str) -> Host {
         };
         let plan2 = plan_import(&manifest, &payloads, &paths);
         assert!(matches!(
-            plan2.changes.iter().find(|c| c.entry_id == ENTRY_HOSTS).unwrap().action,
+            plan2
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
             ImportAction::Unchanged
         ));
-        std::fs::remove_dir_all(std::env::temp_dir().join(format!("vsk-user-sync-preview-{}", std::process::id()))).ok();
+        std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("vsk-user-sync-preview-{}", std::process::id())),
+        )
+        .ok();
     }
 
     #[test]
@@ -601,17 +634,27 @@ fn test_host(name: &str) -> Host {
         let paths = temp_paths("tombstone");
         std::fs::write(&paths.hosts_toml, b"local copy").expect("seed local");
         let manifest = Manifest {
-            entries: vec![crate::sync::ManifestEntry::deleted(ENTRY_HOSTS, 1_700_000_000_000)],
+            entries: vec![crate::sync::ManifestEntry::deleted(
+                ENTRY_HOSTS,
+                1_700_000_000_000,
+            )],
         };
         let plan = plan_import(&manifest, &BTreeMap::new(), &paths);
         assert!(matches!(
-            plan.changes.iter().find(|c| c.entry_id == ENTRY_HOSTS).unwrap().action,
+            plan.changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
             ImportAction::Delete
         ));
         let report = apply_import(&plan, &BTreeMap::new(), &paths, false).expect("apply");
         assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
         assert!(!paths.hosts_toml.exists());
-        std::fs::remove_dir_all(std::env::temp_dir().join(format!("vsk-user-sync-tombstone-{}", std::process::id()))).ok();
+        std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("vsk-user-sync-tombstone-{}", std::process::id())),
+        )
+        .ok();
     }
 
     #[test]
@@ -621,12 +664,17 @@ fn test_host(name: &str) -> Host {
         config.ui.theme = String::from("nord");
         config.confirmations.confirm_close_tab = false;
         let payload = settings_payload(&SyncedSettings::from_config(&config)).expect("payload");
-        let plan_payloads: BTreeMap<String, Vec<u8>> =
-            [(ENTRY_SETTINGS.to_string(), payload)].into_iter().collect();
+        let plan_payloads: BTreeMap<String, Vec<u8>> = [(ENTRY_SETTINGS.to_string(), payload)]
+            .into_iter()
+            .collect();
         let manifest = Manifest::default();
         let plan = plan_import(&manifest, &plan_payloads, &paths);
         assert!(matches!(
-            plan.changes.iter().find(|c| c.entry_id == ENTRY_SETTINGS).unwrap().action,
+            plan.changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_SETTINGS)
+                .unwrap()
+                .action,
             ImportAction::Create
         ));
         apply_import(&plan, &plan_payloads, &paths, false).expect("apply");
@@ -635,7 +683,10 @@ fn test_host(name: &str) -> Host {
         assert!(written.contains("confirm_close_tab = false"));
         // The untouched [cloud-sync] section keeps its defaults — sync config
         // itself never travels (design doc §1).
-        std::fs::remove_dir_all(std::env::temp_dir().join(format!("vsk-user-sync-settings-{}", std::process::id()))).ok();
+        std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("vsk-user-sync-settings-{}", std::process::id())),
+        )
+        .ok();
     }
 
     #[test]
@@ -644,6 +695,9 @@ fn test_host(name: &str) -> Host {
         let err = decrypt_payload(&sealed, "wrong-key").expect_err("must fail");
         let msg = err.to_string();
         assert!(msg.contains("sync key"), "{msg}");
-        assert!(!msg.contains("right-key") && !msg.contains("payload"), "error must not carry secrets: {msg}");
+        assert!(
+            !msg.contains("right-key") && !msg.contains("payload"),
+            "error must not carry secrets: {msg}"
+        );
     }
 }
