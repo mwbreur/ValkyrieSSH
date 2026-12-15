@@ -190,6 +190,31 @@ test('an SSH-config host is adopted by editing it', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Delete imported' })).toHaveCount(1);
 });
 
+test('narrows the grid with tag filter chips', async ({ page }) => {
+  await boot(page);
+  const card = (name: string) => page.getByText(name, { exact: true });
+
+  // One chip per distinct tag across all hosts; clicking one keeps only hosts carrying it.
+  await expect(page.getByRole('button', { name: 'Filter by tag api' })).toBeVisible();
+  await page.getByRole('button', { name: 'Filter by tag api' }).click();
+  await expect(card('api-1')).toBeVisible();
+  await expect(card('web-1')).toHaveCount(0);
+  await expect(card('imported')).toHaveCount(0);
+
+  // Any selected tag matches: adding "prod" brings web-1 back.
+  await page.getByRole('button', { name: 'Filter by tag prod' }).click();
+  await expect(page.getByRole('button', { name: 'Remove the api filter' })).toBeVisible();
+  await expect(card('web-1')).toBeVisible();
+  await expect(card('imported')).toHaveCount(0);
+
+  // Removing one chip keeps the other; Clear drops every selection.
+  await page.getByRole('button', { name: 'Remove the api filter' }).click();
+  await expect(card('web-1')).toBeVisible(); // still narrowed by prod
+  await page.getByRole('button', { name: 'Clear all tag filters' }).click();
+  await expect(card('imported')).toBeVisible();
+  await expect(card('api-1')).toBeVisible();
+});
+
 test('View options groups hosts under their first tag', async ({ page }) => {
   await boot(page);
   const trigger = page.getByRole('button', { name: 'View options' });

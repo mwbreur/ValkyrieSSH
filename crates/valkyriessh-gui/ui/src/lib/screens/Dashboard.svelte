@@ -13,6 +13,8 @@
   import {
     serverCards,
     filterHosts,
+    filterByTags,
+    allTags,
     groupByTag,
     sortCards,
     moveCard,
@@ -130,6 +132,14 @@
   // A search unfolds every section until it clears, so no match hides behind a fold.
   const searching = $derived(query.trim() !== '');
 
+  // Tag filter chips (issue #61): one chip per distinct tag across every host — built from
+  // all cards, not the visible ones, so a filter can never hide the chip that would clear
+  // it. A persisted tag no host carries any more is ignored rather than erased, so the
+  // filter doesn't wipe itself while the host list is still loading. Any selected tag
+  // matches a card; the selection persists in `dashboardView`.
+  const tags = $derived(allTags($serverCards));
+  const selectedTags = $derived(new Set($dashboardView.tagFilter.filter((t) => tags.includes(t))));
+
   // Sort, group-by-tag (mirrors the TUI's `g`) and the folded sections, persisted in
   // `dashboardView` so they survive leaving the dashboard and restarts. Grouping keeps
   // the sort inside each section. While a drag runs, the grid holds the order it started
@@ -142,7 +152,7 @@
   const hiddenSet = $derived(new Set($dashboardView.hiddenHosts));
   const hiddenCount = $derived($serverCards.filter((c) => hiddenSet.has(c.host.name)).length);
   const visibleCards = $derived.by(() => {
-    const base = filterHosts($serverCards, query).filter((c) => {
+    const base = filterByTags(filterHosts($serverCards, query), selectedTags).filter((c) => {
       if (!showHidden && hiddenSet.has(c.host.name)) return false;
       if ($dashboardView.onlineOnly && (c.offline || c.overall === 'off' || c.overall === 'unknown')) {
         return false;
@@ -718,6 +728,36 @@
     </div>
   </div>
 
+  {#if tags.length > 0}
+    <div class="mb-4 flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter hosts by tag">
+      {#each tags as tag (tag)}
+        {@const on = selectedTags.has(tag)}
+        <button
+          type="button"
+          class="inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {on
+            ? 'border-accent bg-accent text-accent-fg'
+            : 'border-default text-muted hover:border-strong hover:bg-surface-inset hover:text-fg'}"
+          aria-pressed={on}
+          aria-label={on ? `Remove the ${tag} filter` : `Filter by tag ${tag}`}
+          title={on ? `Remove the ${tag} filter` : `Filter by tag ${tag}`}
+          onclick={() => dashboardView.toggleTag(tag)}
+        >
+          {tag}
+        </button>
+      {/each}
+      {#if selectedTags.size > 0}
+        <button
+          type="button"
+          class="rounded-full px-2 py-1 text-xs text-muted transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          aria-label="Clear all tag filters"
+          onclick={() => dashboardView.clearTags()}
+        >
+          Clear
+        </button>
+      {/if}
+    </div>
+  {/if}
+
   {#if $serverCards.length === 0}
     <div class="flex flex-col items-center justify-center gap-2 py-20 text-center">
       <p class="font-medium">No servers yet</p>
@@ -729,7 +769,15 @@
     </div>
   {:else if visibleCards.length === 0}
     <div class="flex flex-col items-center justify-center gap-2 py-20 text-center">
-      <p class="text-sm text-muted">No hosts match “{query}”.</p>
+      <p class="text-sm text-muted">
+        {#if query.trim() !== ''}
+          No hosts match “{query}”.
+        {:else if selectedTags.size > 0}
+          No hosts carry the selected tags.
+        {:else}
+          No hosts match the current filters.
+        {/if}
+      </p>
     </div>
   {:else if $dashboardView.groupByTag}
     <div class="flex flex-col gap-6">
@@ -841,6 +889,17 @@
             <span class="truncate font-mono text-xs text-faint">
               {displayHostname(card.host.hostname, $streamerMode)}
             </span>
+            {#each card.host.tags as tag}
+              {@const trimmed = tag.trim()}
+              {#if trimmed !== ''}
+                <span
+                  class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-muted"
+                  title="Tag: {trimmed}"
+                >
+                  {trimmed}
+                </span>
+              {/if}
+            {/each}
             {#if card.host.source === 'sshConfig'}
               <span
                 class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
