@@ -69,14 +69,14 @@
             commonArgs
             // {
               inherit cargoArtifacts;
-              cargoClippyExtraArgs = "--workspace --all-targets -- --deny warnings";
+              cargoClippyExtraArgs = "--package valkyriessh-core --package valkyriessh --all-targets -- --deny warnings";
             }
           );
           valkyriessh-test = craneLib.cargoTest (
             commonArgs
             // {
               inherit cargoArtifacts;
-              cargoExtraArgs = "--locked --workspace";
+              cargoExtraArgs = "--locked --package valkyriessh-core --package valkyriessh";
             }
           );
         };
