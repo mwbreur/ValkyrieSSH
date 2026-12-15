@@ -1761,6 +1761,10 @@ async fn do_upload(
             1,
         )
         .await;
+        // A nested relative path (a sync upload, issue #11) lands below directories the
+        // server may not have: `CREATE|TRUNCATE|WRITE` fails when a parent is missing,
+        // so create the remote ancestors on demand before opening the file.
+        ensure_remote_parents(sftp, remote, mode).await?;
         let result = upload_file(local, sftp, remote, mode, &mut progress, cancel).await;
         if result.is_ok() {
             progress.finish_file().await;
@@ -1800,6 +1804,48 @@ async fn do_upload(
         }
     }
     skipped.into_result()
+}
+
+/// The ancestor directories of `path`, shallowest first, excluding the root that
+/// always exists and `path` itself. Pure path math so it is unit-testable without a
+/// live server: `/a/b/c.txt` yields `["/a", "/a/b"]`; a bare name or a root-only path
+/// yields nothing (issue #11 nested sync uploads).
+fn remote_parent_ancestors(path: &str) -> Vec<String> {
+    let candidate = Path::new(path);
+    let mut ancestors: Vec<String> = Vec::new();
+    let mut current = PathBuf::new();
+    for component in candidate.components() {
+        match component {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => {
+                current.push(component.as_os_str());
+            }
+            std::path::Component::Normal(name) => {
+                // The last component is the file itself, not a directory to create.
+                if current.join(name) == candidate {
+                    break;
+                }
+                current.push(name);
+                ancestors.push(current.to_string_lossy().into_owned());
+            }
+            std::path::Component::CurDir | std::path::Component::ParentDir => {}
+        }
+    }
+    ancestors
+}
+
+/// Creates every missing ancestor directory of the remote `path` (issue #11), so a
+/// nested relative-path upload finds its parents. Idempotent: [`create_remote_dir`]
+/// merges into an existing folder, and a server that refuses to set modes still gets
+/// the folder. The walk is shallowest-first so each parent exists before its child.
+async fn ensure_remote_parents(
+    sftp: &russh_sftp::client::SftpSession,
+    path: &str,
+    mode: Option<u32>,
+) -> anyhow::Result<()> {
+    for ancestor in remote_parent_ancestors(path) {
+        create_remote_dir(sftp, &ancestor, mode).await?;
+    }
+    Ok(())
 }
 
 /// Creates the remote folder `path`, or merges into the one there. A new folder gets
@@ -3036,6 +3082,29 @@ mod tests {
         assert!(check_paths("/tmp/a", "/srv/a").is_ok());
         assert!(check_paths("/tmp/../etc/a", "/srv/a").is_err());
         assert!(check_paths("/tmp/a", "/srv/a\0").is_err());
+    }
+
+    #[test]
+    fn remote_parent_ancestors_walks_shallowest_first() {
+        // Nested relative path (issue #11): every parent except the file itself.
+        assert_eq!(
+            remote_parent_ancestors("/srv/data/a/b/c.txt"),
+            vec![
+                "/srv".to_string(),
+                "/srv/data".into(),
+                "/srv/data/a".into(),
+                "/srv/data/a/b".into()
+            ]
+        );
+        // A bare name lands in the current directory — nothing to create.
+        assert!(remote_parent_ancestors("c.txt").is_empty());
+        // One level down: only the containing directory.
+        assert_eq!(
+            remote_parent_ancestors("/srv/c.txt"),
+            vec!["/srv".to_string()]
+        );
+        // A root-only path has no ancestors beyond the root that exists.
+        assert!(remote_parent_ancestors("/").is_empty());
     }
 
     #[test]
