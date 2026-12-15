@@ -349,6 +349,7 @@ pub fn sftp_plan_sync(
             relative_path: f.relative_path,
             size: f.size,
             mtime: f.mtime,
+            hash: None,
         })
         .collect();
     let remote: Vec<SyncFileMeta> = remote_files
@@ -357,6 +358,7 @@ pub fn sftp_plan_sync(
             relative_path: f.relative_path,
             size: f.size,
             mtime: f.mtime,
+            hash: None,
         })
         .collect();
     Ok(build_sync_plan(dir, local_root, remote_root, &local, &remote, 2).into())
