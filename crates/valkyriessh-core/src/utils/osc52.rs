@@ -10,7 +10,10 @@
 //! platform's copy tool ([`write_clipboard_text`]).
 
 use anyhow::{bail, Context, Result};
-use std::process::{Command, Stdio};
+use std::process::Command;
+// `Stdio` is only referenced by the unix copy-tool runner (gated off Windows).
+#[cfg(not(target_os = "windows"))]
+use std::process::Stdio;
 
 /// Largest encoded (base64) payload accepted for one sequence. Mirrors the
 /// GUI front end's 1 MiB cap: a runaway remote stream can never accumulate
