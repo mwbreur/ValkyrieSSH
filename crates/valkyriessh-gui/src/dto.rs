@@ -208,6 +208,13 @@ pub struct HostInputDto {
     pub read_only: Option<bool>,
     #[serde(default)]
     pub default_tmux_session: Option<String>,
+    /// Issue #55: the name this host had before an in-place edit, present only when it
+    /// changed. The backend moves the record — and its vault entry — under `name`, so a
+    /// rename never drops the stored secret or backend-only fields (§3.4: the secret is
+    /// moved server-side, never routed through this boundary). Inbound only, like
+    /// `password`.
+    #[serde(default)]
+    pub rename_from: Option<String>,
 }
 
 /// What this desktop allows the tray (tech-gui.md §4.2 `set_tray_behavior`): an icon
@@ -1012,6 +1019,7 @@ mod tests {
             environment: None,
             read_only: None,
             default_tmux_session: None,
+            rename_from: None,
         }
     }
 
@@ -1094,6 +1102,7 @@ mod tests {
             environment: None,
             read_only: None,
             default_tmux_session: None,
+            rename_from: None,
         });
         assert!(host.identity_file.is_none());
         // Issue #148: an empty certificate path means "auto-discover", not a value.

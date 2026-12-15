@@ -37,7 +37,9 @@ async reloadHosts() : Promise<Result<null, CommandError>> {
  * entry that `merge_hosts` then prefers over the parsed one, so `~/.ssh/config` itself
  * is still never written. The frontend calls `reload_hosts` afterwards to refresh the
  * merged cache + restart the pollers. Secrets stay backend-side (§3.4): the payload's
- * password/identity never left the backend.
+ * password/identity never left the backend. A changed `renameFrom` renames in place
+ * (issue #55): the record and any vault entry move under the new name, keeping every
+ * field the edit form cannot observe; only manual hosts are renamable.
  */
 async saveHost(input: HostInputDto) : Promise<Result<null, CommandError>> {
     try {
@@ -1128,7 +1130,15 @@ remoteCommand?: string | null;
 /**
  * Issue #163: force a pseudo-terminal for the remote command.
  */
-forceTty?: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null }
+forceTty?: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null; 
+/**
+ * Issue #55: the name this host had before an in-place edit, present only when it
+ * changed. The backend moves the record — and its vault entry — under `name`, so a
+ * rename never drops the stored secret or backend-only fields (§3.4: the secret is
+ * moved server-side, never routed through this boundary). Inbound only, like
+ * `password`.
+ */
+renameFrom?: string | null }
 /**
  * An unknown SSH host key was presented during handshake and requires explicit
  * user trust confirmation before authentication proceeds.

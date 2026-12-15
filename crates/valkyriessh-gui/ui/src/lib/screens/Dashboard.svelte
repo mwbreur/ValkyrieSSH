@@ -450,9 +450,10 @@
   // (`reload_hosts` broadcasts `hosts-loaded`). Throws propagate to the editor so a
   // failed save surfaces inline and keeps the form open.
   async function submit(input: HostInputDto, previousName: string | undefined): Promise<void> {
-    // Adding: refuse a name already taken (a save would silently overwrite it). An
-    // edit keeps its name (the name field is immutable, §4.1), so it can't collide.
-    if (!previousName && get(hosts).some((h) => h.name === input.name)) {
+    // Adding or renaming (issue #55): refuse a name already taken by another host —
+    // a save would silently overwrite it. A plain edit keeps its name (§4.1), so the
+    // guard never fires for it. The backend re-checks the manual list too.
+    if (get(hosts).some((h) => h.name === input.name && h.name !== previousName)) {
       throw new Error(`A host named "${input.name}" already exists`);
     }
     await saveHost(input);
