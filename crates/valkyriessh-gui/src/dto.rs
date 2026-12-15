@@ -554,6 +554,9 @@ impl From<HostInputDto> for Host {
             forward_agent: dto.forward_agent,
             remote_command: non_empty(dto.remote_command),
             force_tty: dto.force_tty,
+            // Issue #59 phase 1: the edit form has no sudo-autofill field yet;
+            // `upsert` carries the stored value over so an edit never drops it.
+            sudo_autofill: false,
             environment: dto.environment.map(Into::into).unwrap_or_default(),
             read_only: dto.read_only.unwrap_or(false),
             default_tmux_session: non_empty(dto.default_tmux_session),

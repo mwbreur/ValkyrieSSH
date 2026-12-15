@@ -155,6 +155,9 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
                 .or_else(|| existing.certificate_file.clone());
             host.proxy_jump = host.proxy_jump.or_else(|| existing.proxy_jump.clone());
             host.identities_only = existing.identities_only;
+            // Issue #59 phase 1: the form cannot observe the sudo-autofill opt-in,
+            // so the stored flag rides through an edit untouched.
+            host.sudo_autofill = existing.sudo_autofill;
             // The form cannot observe dynamic ports either (#126 GUI surface is
             // deferred), so the stored set rides through an edit untouched.
             host.dynamic_forwards = existing.dynamic_forwards.clone();

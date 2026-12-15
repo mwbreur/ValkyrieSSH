@@ -208,6 +208,12 @@ pub struct Host {
     /// forced TTY regardless (the command runs on the PTY channel).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force_tty: bool,
+    /// When enabled, the stored host password may be auto-filled into remote
+    /// `sudo` prompts in terminal tabs (issue #59). Phase 1 ships only this
+    /// config knob — default-off, per-host opt-in; the PTY-side behavior is
+    /// gated on the design review in `docs/design/sudo-autofill.md`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sudo_autofill: bool,
 
     // -----------------------------------------------------------------------
     // Auto SSH Key Setup metadata
@@ -270,6 +276,7 @@ impl Default for Host {
             forward_agent: false,
             remote_command: None,
             force_tty: false,
+            sudo_autofill: false,
             key_setup_date: None,
             password_auth_disabled: None,
         }
@@ -338,6 +345,28 @@ mod tests {
         let back: Host = toml::from_str(&written).expect("parse back");
         assert_eq!(back.remote_command.as_deref(), Some("/bin/sh -l"));
         assert!(back.force_tty);
+    }
+
+    /// Issue #59 (phase 1): a `hosts.toml` written before `sudo_autofill`
+    /// existed still parses, an untouched host never gains the key on disk, and
+    /// a set value round-trips.
+    #[test]
+    fn sudo_autofill_round_trips_and_stays_absent_when_unset() {
+        let host: Host = toml::from_str("name = \"web\"\nhostname = \"10.0.0.1\"\n")
+            .expect("a host without the #59 field still parses");
+        assert!(!host.sudo_autofill);
+
+        let written = toml::to_string(&host).expect("serialize");
+        assert!(!written.contains("sudo_autofill"), "{written}");
+
+        let host: Host =
+            toml::from_str("name = \"box\"\nhostname = \"10.0.0.2\"\nsudo_autofill = true\n")
+                .expect("sudo_autofill = true parses");
+        assert!(host.sudo_autofill);
+
+        let written = toml::to_string(&host).expect("serialize");
+        let back: Host = toml::from_str(&written).expect("parse back");
+        assert!(back.sudo_autofill);
     }
 
     /// Issue #148: a `hosts.toml` written before `certificate_file` existed still

@@ -363,6 +363,9 @@ impl HostForm {
             forward_agent,
             remote_command,
             force_tty,
+            // Issue #59 phase 1: no form field yet; the edit path below carries
+            // the stored value over.
+            sudo_autofill: false,
             dynamic_forwards,
             key_setup_date: None,
             password_auth_disabled: None,
@@ -784,6 +787,9 @@ impl App {
                         // Nor has IdentitiesOnly, and losing it brings back a login
                         // that offers every agent key.
                         host.identities_only = old_host.is_some_and(|h| h.identities_only);
+                        // Nor a field for the #59 sudo-autofill opt-in; losing it would
+                        // silently revoke an explicit per-host decision.
+                        host.sudo_autofill = old_host.is_some_and(|h| h.sudo_autofill);
 
                         // An import is adopted under the name it was imported by; a copy
                         // already adopted keeps the one it carries. Dropping it brings the
