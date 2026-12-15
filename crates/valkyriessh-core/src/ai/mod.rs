@@ -653,7 +653,9 @@ mod tests {
         assert!(endpoint_is_loopback("https://127.0.1.5:9000"));
         assert!(!endpoint_is_loopback("http://127.attacker.example:8080/v1"));
         assert!(!endpoint_is_loopback("http://127.0.0.1.evil.example/v1"));
-        assert!(!endpoint_is_loopback("http://localhost.attacker.example/v1"));
+        assert!(!endpoint_is_loopback(
+            "http://localhost.attacker.example/v1"
+        ));
         assert!(!endpoint_is_loopback("https://example.com/v1"));
         assert!(!endpoint_is_loopback("http://10.0.0.5:8080/v1"));
         assert!(!endpoint_is_loopback(""));
