@@ -295,7 +295,12 @@ const SECRET_KEYS: &[&str] = &[
     "token",
     "secret",
     "api_key",
+    "api-key",
+    "x-api-key",
     "apikey",
+    "access_token",
+    "refresh_token",
+    "client_secret",
     "passphrase",
     "authorization",
 ];
@@ -353,11 +358,11 @@ fn scrub_pem_blocks(text: &str) -> String {
                 rest = &rest[cut..];
             }
             None => {
-                // Unterminated: redact only the -----BEGIN <type>----- header itself.
-                let cut = match rest[i + BEGIN.len()..].find(DASHES) {
-                    Some(j) => i + BEGIN.len() + j + DASHES.len(),
-                    None => rest[i..].find('\n').map(|k| i + k).unwrap_or(rest.len()),
-                };
+                // Without an END marker the PEM extent is unknowable. Redact the
+                // entire remainder rather than risk forwarding key material.
+                out.push_str(PEM_REDACTED);
+                break;
+            }
                 out.push_str(PEM_REDACTED);
                 rest = &rest[cut..];
             }
@@ -377,29 +382,39 @@ fn scrub_key_values(text: &str) -> String {
     while i < text.len() {
         let mut matched = false;
         for key in SECRET_KEYS {
-            if !lower[i..].starts_with(key) {
-                continue;
+            if !lower[i..].starts_with(key) { continue; }
+            if i > 0 {
+                let previous = text[..i].chars().next_back().unwrap_or(' ');
+                if previous.is_ascii_alphanumeric() || previous == '_' { continue; }
             }
             let mut j = i + key.len();
-            while j < text.len() && matches!(text.as_bytes()[j], b' ' | b'\t') {
-                j += 1;
-            }
-            if j >= text.len() || !matches!(text.as_bytes()[j], b'=' | b':') {
-                continue;
-            }
+            while j < text.len() && matches!(text.as_bytes()[j], b' ' | b'\\t') { j += 1; }
+            if j >= text.len() || !matches!(text.as_bytes()[j], b'=' | b':') { continue; }
             j += 1;
-            while j < text.len() && matches!(text.as_bytes()[j], b' ' | b'\t' | b'"' | b'\'' | b'`')
-            {
+            while j < text.len() && matches!(text.as_bytes()[j], b' ' | b'\\t') { j += 1; }
+
+            let quote = text.as_bytes().get(j).copied()
+                .filter(|b| matches!(b, b'"' | b'\\'' | b'`'));
+            if let Some(quote) = quote {
                 j += 1;
+                let value_start = j;
+                while j < text.len() {
+                    if text.as_bytes()[j] == quote
+                        && (j == value_start || text.as_bytes()[j - 1] != b'\\\\') { break; }
+                    j += 1;
+                }
+                out.push_str(&text[i..value_start]);
+                out.push_str(REDACTED);
+                i = j;
+                matched = true;
+                break;
             }
+
             let value_start = j;
-            while j < text.len()
-                && !matches!(
-                    text.as_bytes()[j],
-                    b' ' | b'\t' | b'\n' | b'\r' | b',' | b';' | b'"' | b'\'' | b'`'
-                )
-            {
-                j += 1;
+            if *key == "authorization" {
+                while j < text.len() && !matches!(text.as_bytes()[j], b'\\n' | b'\\r' | b',' | b';') { j += 1; }
+            } else {
+                while j < text.len() && !matches!(text.as_bytes()[j], b' ' | b'\\t' | b'\\n' | b'\\r' | b',' | b';') { j += 1; }
             }
             if j > value_start {
                 out.push_str(&text[i..value_start]);
@@ -587,8 +602,8 @@ mod tests {
         ));
         assert!(!out.contains("BEGIN"));
         assert!(out.contains(PEM_REDACTED));
-        // No END marker: only the marker line goes, the tail stays.
-        assert!(out.contains("and then some"), "{out}");
+        // No END marker: fail closed and redact the entire ambiguous remainder.
+        assert!(!out.contains("and then some"), "{out}");
     }
 
     #[test]
@@ -625,6 +640,22 @@ mod tests {
         assert!(!out.contains("hunter2"), "{out}");
         assert!(!out.contains("abc123"), "{out}");
         assert!(!out.contains("tok_live_9f3a"), "{out}");
+    }
+
+    #[test]
+    fn redact_scrubs_multword_quoted_values_and_basic_authorization() {
+        let out = redact(
+            "password=\\\"two words\\\"\\nAuthorization: Basic YWxpY2U6c2VjcmV0\\napi-key=key-value",
+        );
+        assert!(!out.contains("two words"), "{out}");
+        assert!(!out.contains("YWxpY2U6c2VjcmV0"), "{out}");
+        assert!(!out.contains("key-value"), "{out}");
+    }
+
+    #[test]
+    fn redact_does_not_match_secret_keys_inside_identifiers() {
+        let text = "notpassword=ordinary";
+        assert_eq!(redact(text), text);
     }
 
     #[test]
