@@ -187,6 +187,8 @@ Full options, keybindings and config examples: `man valkyriessh`.
 
 **Synology: the terminal ends with "Permission denied, please try again." right after the password.** DSM gives a shell only to members of the administrators group, and only while Control Panel → Terminal & SNMP → Enable SSH service is on. Other accounts can still use SFTP.
 
+**Linux Wayland: titlebar looks foreign (GNOME) or its window buttons do nothing until maximized (KDE Plasma).** Fixed by the tao 0.36+ server-side-decoration update this app builds against — if you still see it, your build predates the fix. The app prints which display backend a launch got (`ValkyrieSSH: running on Wayland (…)`) to stderr; forcing XWayland (`GDK_BACKEND=x11 valkyriessh`) and the WebKit software-rendering switch are covered in [doc/linux-wayland.md](doc/linux-wayland.md).
+
 ---
 
 ## Credits & Upstream
