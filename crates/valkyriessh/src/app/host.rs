@@ -342,6 +342,9 @@ impl HostForm {
         Ok(Host {
             name,
             hostname,
+            // The form has no address field yet (#60); the edit path carries the
+            // stored list over so editing never drops it.
+            addresses: Vec::new(),
             user,
             port,
             identity_file,
@@ -781,6 +784,9 @@ impl App {
                         // an imported host would otherwise drop its bastion and
                         // the saved copy would try to connect direct.
                         host.proxy_jump = old_host.and_then(|h| h.proxy_jump.clone());
+                        // Nor does the address list have one (#60): a multi-address
+                        // entry edited through the form keeps its fallback addresses.
+                        host.addresses = old_host.map(|h| h.addresses.clone()).unwrap_or_default();
                         // Nor has IdentitiesOnly, and losing it brings back a login
                         // that offers every agent key.
                         host.identities_only = old_host.is_some_and(|h| h.identities_only);

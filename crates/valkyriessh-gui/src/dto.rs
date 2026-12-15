@@ -525,6 +525,9 @@ impl From<HostInputDto> for Host {
         Host {
             name: dto.name,
             hostname: dto.hostname,
+            // The GUI form has no address field (#60 GUI surface deferred); the
+            // edit path carries the stored list over, so editing never drops it.
+            addresses: Vec::new(),
             user: dto.user,
             port: dto.port,
             identity_file: non_empty(dto.identity_file),

@@ -243,6 +243,17 @@ fn render_header(
         ]);
     }
 
+    // Multi-address entries (#60) show the addresses connect tries, in order.
+    if !host.addresses.is_empty() {
+        line2.spans.extend([
+            Span::styled("   Addresses: ", Style::default().fg(theme.text_secondary)),
+            Span::styled(
+                host.connect_candidates().join(", "),
+                Style::default().fg(theme.accent),
+            ),
+        ]);
+    }
+
     let header_text = vec![line1, line2];
     frame.render_widget(Paragraph::new(header_text), area);
 }

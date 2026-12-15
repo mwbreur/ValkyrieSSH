@@ -155,6 +155,9 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
                 .or_else(|| existing.certificate_file.clone());
             host.proxy_jump = host.proxy_jump.or_else(|| existing.proxy_jump.clone());
             host.identities_only = existing.identities_only;
+            // The form cannot observe the address list either (#60 GUI surface is
+            // deferred), so a multi-address entry rides through an edit untouched.
+            host.addresses = existing.addresses.clone();
             // The form cannot observe dynamic ports either (#126 GUI surface is
             // deferred), so the stored set rides through an edit untouched.
             host.dynamic_forwards = existing.dynamic_forwards.clone();
