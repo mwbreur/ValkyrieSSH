@@ -109,7 +109,9 @@ Keys with a passphrase work too. When a key is encrypted, ValkyrieSSH asks for i
 
 ### Windows `.ssh/config` & passwordless setup
 
-ValkyrieSSH automatically reads **`%USERPROFILE%\.ssh\config`** on Windows (for example, `C:\Users\<you>\.ssh\config`) at startup — never writing to it — and imports every `Host` entry along with `HostName`, `User`, `Port`, `IdentityFile`, `LocalForward`, and `ProxyJump`.
+ValkyrieSSH automatically reads **`%USERPROFILE%\\.ssh\\config`** on Windows (for example, `C:\\Users\\<you>\\.ssh\\config`) at startup — never writing to it — and imports every `Host` entry along with `HostName`, `User`, `Port`, `IdentityFile`, `LocalForward`, and `ProxyJump`.
+
+Coming from PuTTY? Export your saved sessions (Session → Saved Sessions → Export) as a `.reg` file and use the Dashboard's **Import PuTTY** action to preview and adopt them as hosts. PuTTY `.ppk` identity files are supported too — an encrypted one prompts for its passphrase once, in memory.
 
 To set up a passwordless entry on Windows:
 

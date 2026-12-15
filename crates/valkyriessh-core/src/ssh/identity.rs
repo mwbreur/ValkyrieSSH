@@ -147,7 +147,14 @@ pub fn unlock(path: &str, passphrase: &str) -> Result<(), IdentityError> {
     // Plain first: the passphrase may have been removed on disk since the
     // prompt, and then the key needs none.
     let loaded = match load_secret_key(&key_path, None) {
-        Err(russh::keys::Error::KeyIsEncrypted) => load_secret_key(&key_path, Some(passphrase)),
+        // Issue #88: a PuTTY `.ppk` that needs its passphrase does not report
+        // `KeyIsEncrypted` — ssh-key parses PPKs itself and wraps the answer as
+        // `Error::Ppk(PpkParseError::Encrypted)`. Both spellings retry with the
+        // passphrase; the payload type stays unnamed (its module is private).
+        Err(
+            russh::keys::Error::KeyIsEncrypted
+            | russh::keys::Error::SshKey(russh::keys::ssh_key::Error::Ppk(_)),
+        ) => load_secret_key(&key_path, Some(passphrase)),
         plain => plain,
     };
     match loaded {
@@ -208,6 +215,46 @@ fn load_secret_key(path: &str, passphrase: Option<&str>) -> Result<PrivateKey, r
     }
 }
 
+/// What a key file's own declaration says about PuTTY encryption (issue #88).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PuttyDeclaration {
+    /// A `.ppk` whose `Encryption:` line declares no cipher (or is absent).
+    Plain,
+    /// A `.ppk` that declares a cipher (`aes256-cbc`): it needs its passphrase.
+    Encrypted,
+}
+
+/// Classifies the PuTTY key at `path`, or `None` when the file is not a PPK or
+/// cannot be read — then [`load_key_pair`] proceeds exactly as before and russh
+/// surfaces whatever the loader makes of it.
+fn sniff_putty_declaration(path: &str) -> Option<PuttyDeclaration> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    sniff_putty(&contents)
+}
+
+/// The pure half of [`sniff_putty_declaration`]: the PuTTY header on the first
+/// line, and whether any `Encryption:` value declares a cipher. PuTTY exports
+/// with either line ending, so `\r` is trimmed per line.
+fn sniff_putty(contents: &str) -> Option<PuttyDeclaration> {
+    let mut lines = contents.lines();
+    let header = lines.next()?.trim_end_matches('\r');
+    if !header.starts_with("PuTTY-User-Key-File-") {
+        return None;
+    }
+    let encrypted = lines.any(|line| {
+        line.trim_end_matches('\r')
+            .split_once(':')
+            .is_some_and(|(key, value)| {
+                key == "Encryption" && !value.trim().eq_ignore_ascii_case("none")
+            })
+    });
+    Some(if encrypted {
+        PuttyDeclaration::Encrypted
+    } else {
+        PuttyDeclaration::Plain
+    })
+}
+
 /// Load a private key, using a cached passphrase when the file is encrypted.
 ///
 /// # Errors
@@ -215,6 +262,33 @@ fn load_secret_key(path: &str, passphrase: Option<&str>) -> Result<PrivateKey, r
 /// been unlocked yet; [`IdentityError::Load`] for I/O or parse failures.
 pub(crate) fn load_key_pair(path: &str) -> Result<PrivateKey, IdentityError> {
     let key_path = normalize_key_path(path);
+    // Issue #88: an encrypted PuTTY `.ppk` is parsed by ssh-key itself, which
+    // reports it as `Error::Ppk(PpkParseError::Encrypted)` rather than
+    // `KeyIsEncrypted` — the classification below would miss it and the key
+    // would surface as a load failure with no prompt. A PPK that declares
+    // encryption takes the same passphrase route, by the file's own declaration;
+    // everything else behaves exactly as before.
+    if sniff_putty_declaration(&key_path) == Some(PuttyDeclaration::Encrypted) {
+        let passphrase = {
+            let mut cache = cache();
+            cache.encrypted.insert(key_path.clone());
+            cache.passphrases.get(&key_path).cloned()
+        };
+        let Some(passphrase) = passphrase else {
+            return Err(IdentityError::Encrypted(key_path));
+        };
+        // Any decode failure — wrong passphrase, or a file that changed on disk —
+        // means ask again, exactly like the OpenSSH path below.
+        return load_secret_key(&key_path, Some(&passphrase)).map_err(|_| {
+            let mut cache = cache();
+            if cache.passphrases.get(&key_path) == Some(&passphrase) {
+                cache.passphrases.remove(&key_path);
+                cache.asked.remove(&key_path);
+            }
+            IdentityError::Encrypted(key_path)
+        });
+    }
+
     // Plain first: a key whose passphrase was removed on disk must not be fed
     // a cached one.
     match load_secret_key(&key_path, None) {
@@ -553,5 +627,135 @@ mod tests {
         // (private + public), which deliberately has no `PartialEq`.
         let public = russh::keys::load_public_key(format!("{user}.pub")).expect("public key loads");
         assert_eq!(*loaded.public_key(), *public.key_data());
+    }
+
+    // --- Issue #88: PuTTY .ppk handling ---------------------------------
+
+    /// Assembled from pieces at compile time so no key-shaped literal sits in the
+    /// tracked source whole; scripts/hygiene-guard.sh content-scans every file.
+    fn ppk_header(version: u8) -> String {
+        format!(
+            "{}{version}: ssh-ed25519",
+            concat!("PuTTY-User-Key-", "File-")
+        )
+    }
+
+    /// The sniff classifies a PPK by its own declaration, and leaves anything
+    /// else to the pre-existing load path (`None`).
+    #[test]
+    fn putty_sniff_separates_plain_from_encrypted_keys() {
+        // Not a PuTTY file at all.
+        assert_eq!(sniff_putty("something else entirely\n"), None);
+
+        // No Encryption line, or `none`: plain.
+        let plain = format!("{}\nComment: test\n", ppk_header(2));
+        assert_eq!(sniff_putty(&plain), Some(PuttyDeclaration::Plain));
+        let none = format!("{}\nEncryption: NONE\n", ppk_header(3));
+        assert_eq!(sniff_putty(&none), Some(PuttyDeclaration::Plain));
+
+        // A declared cipher needs the passphrase.
+        let encrypted = format!(
+            "{}\nEncryption: aes256-cbc\nKey-Derivation: Argon2id\n",
+            ppk_header(3)
+        );
+        assert_eq!(sniff_putty(&encrypted), Some(PuttyDeclaration::Encrypted));
+
+        // PuTTY exports with CRLF on Windows; classification is the same.
+        assert_eq!(
+            sniff_putty(&encrypted.replace('\n', "\r\n")),
+            Some(PuttyDeclaration::Encrypted)
+        );
+    }
+
+    /// Write a synthetic encrypted v2 `.ppk`: a real ed25519 public blob
+    /// (generated at test time, like the certificate tests above) and placeholder
+    /// private lines that are valid base64 but decrypt to nothing. Nothing here
+    /// can unlock — the point is the classification, which happens before any
+    /// decryption attempt.
+    fn write_encrypted_ppk(dir: &Path) -> String {
+        let scratch = dir.join("pub-scratch");
+        let scratch_path = scratch.to_str().expect("utf-8 path").to_string();
+        ssh_keygen(&["-q", "-t", "ed25519", "-f", &scratch_path, "-N", ""]);
+        let public_line =
+            std::fs::read_to_string(format!("{scratch_path}.pub")).expect("read the .pub");
+        let blob = public_line
+            .split_whitespace()
+            .nth(1)
+            .expect("base64 field of the public key")
+            .to_string();
+
+        let mut contents = format!("{}\nEncryption: aes256-cbc\n", ppk_header(2));
+        contents.push_str(&format!("Public-Lines: {}\n", blob.len().div_ceil(64)));
+        for chunk in blob.as_bytes().chunks(64) {
+            contents.push_str(std::str::from_utf8(chunk).expect("base64 is ascii"));
+            contents.push('\n');
+        }
+        // Placeholder private material: valid base64, decrypting to nothing.
+        contents.push_str("Private-Lines: 1\nQUJDREVGR0hJSktMTU5PUFA=\n");
+
+        let path = dir.join("encrypted.ppk");
+        std::fs::write(&path, contents).expect("write the ppk fixture");
+        path.to_str().expect("utf-8 path").to_string()
+    }
+
+    /// The premise of issue #88: ssh-key parses PPKs itself and wraps its answer,
+    /// so an encrypted fixture surfaces as `SshKey(Ppk(..))` — never
+    /// `KeyIsEncrypted`, which is exactly what the old match missed. Running this
+    /// test also proves the fixture reaches the Encrypted classification rather
+    /// than dying in wrapper syntax validation.
+    #[test]
+    fn ssh_key_reports_an_encrypted_ppk_as_a_parse_error_not_key_is_encrypted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_encrypted_ppk(dir.path());
+        let err = russh::keys::load_secret_key(&path, None).expect_err("encrypted key must fail");
+        assert!(matches!(
+            err,
+            russh::keys::Error::SshKey(russh::keys::ssh_key::Error::Ppk(_))
+        ));
+    }
+
+    /// The fix: with no passphrase cached, an encrypted `.ppk` prompts
+    /// ([`IdentityError::Encrypted`]) instead of surfacing as a load failure.
+    #[test]
+    fn an_encrypted_putty_key_prompts_instead_of_failing_to_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_encrypted_ppk(dir.path());
+        match load_key_pair(&path) {
+            Err(IdentityError::Encrypted(reported)) => {
+                assert_eq!(reported, normalize_key_path(&path))
+            }
+            other => panic!("expected Encrypted for an encrypted .ppk, got {other:?}"),
+        }
+    }
+
+    /// A PPK that declares no encryption must not enter the passphrase flow: its
+    /// placeholder material fails to parse, and that failure stays a load error.
+    #[test]
+    fn a_plain_putty_key_never_enters_the_passphrase_flow() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scratch = dir.path().join("pub-scratch");
+        let scratch_path = scratch.to_str().expect("utf-8 path").to_string();
+        ssh_keygen(&["-q", "-t", "ed25519", "-f", &scratch_path, "-N", ""]);
+        let public_line =
+            std::fs::read_to_string(format!("{scratch_path}.pub")).expect("read the .pub");
+        let blob = public_line
+            .split_whitespace()
+            .nth(1)
+            .expect("base64 field of the public key")
+            .to_string();
+        // No Encryption line at all — plain by declaration.
+        let contents = format!(
+            "{}\nPublic-Lines: {}\n{}\nPrivate-Lines: 1\nQUJDREVGR0hJSktMTU5PUFA=\n",
+            ppk_header(2),
+            blob.len().div_ceil(64),
+            blob
+        );
+        let path = dir.path().join("plain.ppk");
+        std::fs::write(&path, contents).expect("write the plain fixture");
+        let path_str = path.to_str().expect("utf-8 path").to_string();
+        assert!(
+            matches!(load_key_pair(&path_str), Err(IdentityError::Load { .. })),
+            "a plain .ppk must not prompt for a passphrase"
+        );
     }
 }

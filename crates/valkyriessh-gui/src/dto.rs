@@ -124,6 +124,18 @@ pub struct HostDto {
     pub default_tmux_session: Option<String>,
 }
 
+/// One session parsed from a PuTTY saved-session registry export (issue #88) —
+/// the preview row before it is adopted as a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PuttySessionDto {
+    pub name: String,
+    pub hostname: String,
+    pub port: u16,
+    /// `None` when PuTTY recorded no user; the import defaults it to `root`.
+    pub username: Option<String>,
+}
+
 /// One `ssh -L` rule (tech-gui.md §4.1): listen on `bindAddress:bindPort` here and
 /// reach `remoteHost:remotePort` as the host resolves it. No `bindAddress` means the
 /// loopback, as with ssh.

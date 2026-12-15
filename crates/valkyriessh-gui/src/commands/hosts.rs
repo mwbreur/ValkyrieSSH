@@ -197,7 +197,11 @@ fn remove(hosts: &mut Vec<Host>, name: &str) {
 /// Load the manual host list, apply `mutate`, and write it back off the async worker
 /// (parsing + atomic write are blocking I/O). `save_hosts` re-filters to manual, so
 /// SSH-config imports are never persisted (tech-gui.md §4.2).
-async fn persist(mutate: impl FnOnce(&mut Vec<Host>) + Send + 'static) -> Result<(), CommandError> {
+/// Read-modify-write the persistent manual host list (`hosts.toml`) on a blocking
+/// task. Shared by the host CRUD commands and the PuTTY import (issue #88).
+pub(crate) async fn persist(
+    mutate: impl FnOnce(&mut Vec<Host>) + Send + 'static,
+) -> Result<(), CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut hosts = load_hosts()?;
         mutate(&mut hosts);

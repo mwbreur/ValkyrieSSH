@@ -25,6 +25,7 @@ use commands::ops::{
     container_action, container_logs, fetch_systemd_journal, list_containers, list_systemd_units,
     sftp_plan_sync, systemd_unit_action,
 };
+use commands::putty::{import_putty_host, import_putty_preview};
 use commands::sftp::{
     list_local_dir, list_local_roots, local_delete, local_mkdir, local_prepare_external_edit,
     local_read_file, local_rename, local_write_file, preview_local_file, sftp_cancel,
@@ -115,6 +116,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             reload_hosts,
             save_host,
             delete_host,
+            import_putty_preview,
+            import_putty_host,
             list_snippets,
             save_snippet,
             delete_snippet,
