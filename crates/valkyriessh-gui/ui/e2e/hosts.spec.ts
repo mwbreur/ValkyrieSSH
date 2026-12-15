@@ -110,8 +110,9 @@ test('edits a manual host in place', async ({ page }) => {
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   await expect(editor).toBeVisible();
 
-  // The name is the on-disk key: fixed on edit.
-  await expect(editor.getByLabel(/^Name/)).toHaveAttribute('readonly', '');
+  // Manual hosts are renamable in place (#55): the Name field is editable here,
+  // unlike before when it was pinned to the on-disk key.
+  await expect(editor.getByLabel(/^Name/)).not.toHaveAttribute('readonly');
 
   const hostname = editor.getByLabel('Hostname / IP');
   await hostname.fill('web-1b.example.com');
@@ -119,6 +120,20 @@ test('edits a manual host in place', async ({ page }) => {
 
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByTitle('deploy@web-1b.example.com:22')).toBeVisible();
+});
+
+test("keeps an imported host's name locked on edit", async ({ page }) => {
+  await boot(page);
+
+  await page.getByRole('button', { name: 'Edit imported' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await expect(editor).toBeVisible();
+
+  // Imported hosts keep their ~/.ssh/config key: the Name stays fixed (the app
+  // never writes that file), marked "(fixed)" with an explanatory title.
+  const name = editor.getByLabel(/^Name/);
+  await expect(name).toHaveAttribute('readonly', '');
+  await expect(name).toHaveAttribute('title', /never writes that file/);
 });
 
 test.describe('on Linux', () => {
