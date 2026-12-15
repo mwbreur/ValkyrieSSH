@@ -239,6 +239,7 @@ const WL_COPY: (&str, &[&str]) = ("wl-copy", &[]);
 const PBCOPY: (&str, &[&str]) = ("pbcopy", &[]);
 
 /// Whether the session looks like Wayland (so `wl-copy` is tried first).
+#[cfg(target_os = "linux")]
 fn prefers_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
         || std::env::var("XDG_SESSION_TYPE").ok().as_deref() == Some("wayland")
@@ -246,6 +247,9 @@ fn prefers_wayland() -> bool {
 
 /// The copy tools to try, in order, for the current platform. Pure apart from
 /// the environment read, so ordering is unit-testable.
+// Windows never reaches this table — `write_clipboard_text` takes its own
+// branch there — so gating it off keeps `-D warnings` quiet (CI, windows).
+#[cfg(not(target_os = "windows"))]
 fn clipboard_tools() -> Vec<(&'static str, &'static [&'static str])> {
     #[cfg(target_os = "macos")]
     {
@@ -269,6 +273,7 @@ fn clipboard_tools() -> Vec<(&'static str, &'static [&'static str])> {
 /// Pipes `text` into one copy tool. Both xclip and wl-copy daemonize after
 /// reading stdin, so the wait returns promptly; a missing tool surfaces as an
 /// `NotFound` spawn error and the caller tries the next candidate.
+#[cfg(not(target_os = "windows"))]
 fn run_tool(tool: (&'static str, &'static [&'static str]), text: &str) -> Result<()> {
     let mut child = Command::new(tool.0)
         .args(tool.1)
@@ -500,6 +505,7 @@ mod tests {
 
     // --- tool ordering ------------------------------------------------------
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn clipboard_tool_ordering_is_platform_sane() {
         let tools = clipboard_tools();
