@@ -319,6 +319,10 @@ impl WebDAVBackend {
         let host = url
             .host_str()
             .context("cloud-sync URL must include a host")?;
+        anyhow::ensure!(
+            url.username().is_empty() && url.password().is_none(),
+            "cloud-sync credentials must not be embedded in the URL; use the configured username and environment password"
+        );
         // Basic authentication is reusable: never send it over cleartext HTTP
         // to a remote server. Plain HTTP is permitted only for local loopback
         // endpoints used by local deployments and tests.
@@ -975,6 +979,7 @@ mod tests {
     fn webdav_backend_rejects_invalid_urls_at_construction() {
         assert!(WebDAVBackend::new("ftp://files.example/dav", 30, None).is_err());
         assert!(WebDAVBackend::new("http://dav.example.org/valkyrie", 30, None).is_err());
+        assert!(WebDAVBackend::new("https://alice:secret@dav.example.org/valkyrie", 30, None).is_err());
         assert!(WebDAVBackend::new("not a url", 30, None).is_err());
         assert!(WebDAVBackend::new("", 30, None).is_err());
         // Loopback HTTP remains available for local deployments/tests.
