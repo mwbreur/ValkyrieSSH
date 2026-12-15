@@ -307,6 +307,7 @@ const SECRET_KEYS: &[&str] = &[
 
 /// Scrubs secret material from diagnostic text *before* it could enter a prompt:
 /// PEM private-key blocks, `password=`/`token=`-style assignments, and bearer tokens.
+/// An unterminated PEM block redacts the remainder because its extent is unknown.
 /// All content is treated as untrusted (#17's prompt-injection posture) — this is a
 /// scrubber, not a sanitizer for markup.
 pub fn redact(text: &str) -> String {
@@ -334,9 +335,8 @@ pub fn redact_with_secrets(text: &str, secrets: &[&str]) -> String {
 }
 
 /// Replaces every `-----BEGIN ... -----END ...-----` block (marker-inclusive) with
-/// a placeholder. An unterminated BEGIN marker redacts just its `-----BEGIN <type>-----`
-/// header — enough to remove the secret material's doorway without eating the rest of
-/// the diagnostic line.
+/// a placeholder. An unterminated BEGIN marker redacts the entire remainder because
+/// there is no safe way to infer where the private-key material ends.
 fn scrub_pem_blocks(text: &str) -> String {
     const BEGIN: &str = "-----BEGIN";
     const END: &str = "-----END";
