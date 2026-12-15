@@ -51,6 +51,7 @@
   import ContainerManagerModal from './ContainerManagerModal.svelte';
   import SystemdManagerModal from './SystemdManagerModal.svelte';
   import VaultPrompt from './VaultPrompt.svelte';
+  import { t } from '#lib/i18n';
   import type { Status } from '#lib/theme';
   import {
     metricThresholds,
@@ -385,6 +386,8 @@
     }
   }
 
+  // Reactive translate function (#63): re-binds whenever the language store changes.
+  const tr = $derived($t);
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
   // Force an immediate metric poll of every host (tech-gui.md §4.2), shared by the
@@ -535,7 +538,7 @@
 
 <section class="min-h-full px-6 pb-8 pt-3">
   <div class="mb-5 flex items-center gap-3">
-    <h1 class="text-lg font-semibold tracking-tight">Dashboard</h1>
+    <h1 class="text-lg font-semibold tracking-tight">{tr('dashboard.title')}</h1>
     <div class="ml-auto flex items-center gap-2">
       <!-- Host search: a round toggle that slides a live filter field out to its left. -->
       <div class="flex items-center">
@@ -1215,9 +1218,9 @@
   <SystemdManagerModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
 {:else if dialog?.kind === 'delete'}
   {@const host = dialog.host}
-  <Modal label="Delete host" onClose={() => (dialog = null)}>
+  <Modal label={tr('dashboard.deleteHost')} onClose={() => (dialog = null)}>
     <div class="space-y-3 px-5 py-4">
-      <h2 class="text-sm font-semibold">Delete host</h2>
+      <h2 class="text-sm font-semibold">{tr('dashboard.deleteHost')}</h2>
       <p class="text-sm text-muted">
         Delete “{host.name}”? This removes it from <span class="font-mono">hosts.toml</span>. If
         your SSH config defines the same name, it comes back as an import.

@@ -6,6 +6,7 @@
   import { onMount } from 'svelte';
   import type { UpdateConfigDto } from '#lib/bindings';
   import { Surface, Icon } from '#lib/theme';
+  import Select from '#lib/components/Select.svelte';
   import { theme } from '#lib/stores/theme';
   import {
     FONT_PRESETS,
@@ -35,6 +36,10 @@
   import { generalConfigStore } from '#lib/stores/generalConfig';
   import { confirmationsStore } from '#lib/stores/confirmations';
   import { saveConfirmationsConfig } from '#lib/ipc/commands';
+  import { LANG_LABELS, lang, setLang, t, type Lang } from '#lib/i18n';
+
+  // Reactive translate function (#63): re-binds whenever the language store changes.
+  const tr = $derived($t);
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   const formatInterval = (secs: number): string => (secs < 60 ? `${secs}s` : `${secs / 60}m`);
@@ -163,16 +168,16 @@ async function saveGeneral() {
 </script>
 
 <section class="mx-auto min-h-full max-w-2xl p-6">
-  <h1 class="mb-5 text-lg font-semibold tracking-tight">Settings</h1>
+  <h1 class="mb-5 text-lg font-semibold tracking-tight">{tr('settings.heading')}</h1>
 
   <div class="space-y-4">
     <!-- Appearance -->
     <Surface class="p-5">
-      <h2 class="mb-3 text-sm font-semibold">Appearance</h2>
+      <h2 class="mb-3 text-sm font-semibold">{tr('settings.appearance')}</h2>
       <div class="flex items-center justify-between gap-4">
         <div>
-          <p class="text-sm">Theme</p>
-          <p class="text-xs text-muted">Mirrors the sidebar toggle.</p>
+          <p class="text-sm">{tr('settings.theme')}</p>
+          <p class="text-xs text-muted">{tr('settings.themeHint')}</p>
         </div>
         <div class="flex gap-1 rounded-xl bg-surface-inset p-1">
           <button
@@ -181,7 +186,9 @@ async function saveGeneral() {
             aria-pressed={$theme === 'light'}
             onclick={() => theme.set('light')}
           >
-            <span class="flex items-center gap-1.5"><Icon name="sun" size={14} /> Light</span>
+            <span class="flex items-center gap-1.5">
+              <Icon name="sun" size={14} /> {tr('settings.light')}
+            </span>
           </button>
           <button
             type="button"
@@ -189,38 +196,54 @@ async function saveGeneral() {
             aria-pressed={$theme === 'dark'}
             onclick={() => theme.set('dark')}
           >
-            <span class="flex items-center gap-1.5"><Icon name="moon" size={14} /> Dark</span>
+            <span class="flex items-center gap-1.5">
+              <Icon name="moon" size={14} /> {tr('settings.dark')}
+            </span>
           </button>
         </div>
+      </div>
+      <!-- Language (#63): manual override of browser detection, persisted to localStorage. -->
+      <div class="mt-4 flex items-center justify-between gap-4">
+        <div>
+          <p class="text-sm">{tr('settings.language')}</p>
+          <p class="text-xs text-muted">{tr('settings.languageHint')}</p>
+        </div>
+        <Select
+          value={$lang}
+          aria-label={tr('settings.language')}
+          class="w-28 rounded-lg bg-surface-inset px-3 py-1.5 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          onchange={(e) => setLang((e.currentTarget as HTMLSelectElement).value as Lang)}
+        >
+          <option value="en">{LANG_LABELS.en}</option>
+          <option value="zhCN">{LANG_LABELS.zhCN}</option>
+        </Select>
       </div>
     </Surface>
 
     <!-- Terminal font family & size (upstream issues 121 and 156) -->
     <Surface class="p-5">
       <div class="mb-3 flex items-center justify-between gap-4">
-        <h2 class="text-sm font-semibold">Terminal font</h2>
+        <h2 class="text-sm font-semibold">{tr('settings.terminalFont')}</h2>
         <button
           type="button"
           class="text-xs text-muted transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onclick={() => terminalFont.reset()}
         >
-          Reset defaults
+          {tr('settings.resetDefaults')}
         </button>
       </div>
       <div class="space-y-4">
         <div class="space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="min-w-0">
-              <p class="text-sm">Font family</p>
-              <p class="text-xs text-muted">
-                Any installed monospace font name (Nerd Font icon fallbacks stay active).
-              </p>
+              <p class="text-sm">{tr('settings.fontFamily')}</p>
+              <p class="text-xs text-muted">{tr('settings.fontFamilyHint')}</p>
             </div>
             <input
               type="text"
               value={$terminalFont.fontFamily}
-              placeholder="Default system monospace"
-              aria-label="Terminal font family"
+              placeholder={tr('settings.fontFamilyPlaceholder')}
+              aria-label={tr('settings.fontFamily')}
               class="w-56 rounded-lg bg-surface-inset px-3 py-1.5 font-mono text-xs text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus placeholder:text-faint"
               onchange={(e) => terminalFont.setFontFamily((e.currentTarget as HTMLInputElement).value)}
             />
@@ -242,13 +265,13 @@ async function saveGeneral() {
 
         <div class="flex items-center justify-between gap-4">
           <div class="min-w-0">
-            <p class="text-sm">Font size</p>
-            <p class="text-xs text-muted">Applies live to all open terminal tabs and split panes.</p>
+            <p class="text-sm">{tr('settings.fontSize')}</p>
+            <p class="text-xs text-muted">{tr('settings.fontSizeHint')}</p>
           </div>
           <div class="flex items-center gap-2">
             <button
               type="button"
-              aria-label="Decrease terminal font size"
+              aria-label={tr('settings.decreaseFontSize')}
               disabled={$terminalFont.fontSize <= MIN_TERMINAL_FONT_SIZE}
               class="grid h-7 w-7 place-items-center rounded-lg bg-surface-inset text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-40"
               onclick={() => terminalFont.setFontSize($terminalFont.fontSize - 1)}
@@ -260,7 +283,7 @@ async function saveGeneral() {
             </span>
             <button
               type="button"
-              aria-label="Increase terminal font size"
+              aria-label={tr('settings.increaseFontSize')}
               disabled={$terminalFont.fontSize >= MAX_TERMINAL_FONT_SIZE}
               class="grid h-7 w-7 place-items-center rounded-lg bg-surface-inset text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-40"
               onclick={() => terminalFont.setFontSize($terminalFont.fontSize + 1)}
