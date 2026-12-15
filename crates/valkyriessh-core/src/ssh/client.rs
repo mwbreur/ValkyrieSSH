@@ -179,6 +179,11 @@ pub struct Host {
         deserialize_with = "readable_forwards"
     )]
     pub local_forwards: Vec<LocalForward>,
+    /// Local SOCKS5 proxy ports (`ssh -D`) this host's tunnel serves. Each port
+    /// listens on the loopback only, and every CONNECT through it rides its own
+    /// `direct-tcpip` channel over the same connection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dynamic_forwards: Vec<u16>,
     /// Start the tunnel when OmnySSH starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tunnel_autostart: bool,
@@ -253,6 +258,7 @@ impl Default for Host {
             monitoring: MonitorMode::default(),
             monitor_port: None,
             local_forwards: Vec::new(),
+            dynamic_forwards: Vec::new(),
             tunnel_autostart: false,
             forward_agent: false,
             remote_command: None,

@@ -314,7 +314,7 @@ fn resolve_hosts(blocks: &[ConfigBlock], agent_barred: bool) -> Vec<Host> {
                 ..Host::default()
             };
             // Keywords whose first value wins; `localforward` accumulates and
-            // is not tracked here.
+            // `dynamicforward` accumulate and are not tracked here.
             let mut applied: Vec<&str> = Vec::new();
 
             for candidate in blocks {
@@ -330,6 +330,18 @@ fn resolve_hosts(blocks: &[ConfigBlock], agent_barred: bool) -> Vec<Host> {
                                 host = %host.name,
                                 error = %e,
                                 "LocalForward skipped"
+                            ),
+                        }
+                        continue;
+                    }
+                    if keyword == "dynamicforward" {
+                        // ssh appends dynamic forwards from every matching block.
+                        match value.parse::<u16>() {
+                            Ok(port) => host.dynamic_forwards.push(port),
+                            Err(e) => tracing::warn!(
+                                host = %host.name,
+                                error = %e,
+                                "DynamicForward skipped"
                             ),
                         }
                         continue;
@@ -861,6 +873,45 @@ Host web
             .map(ToString::to_string)
             .collect();
         assert_eq!(specs, ["8080:localhost:80", "9090:localhost:90"]);
+    }
+
+    #[test]
+    fn test_dynamic_forwards() {
+        let cfg = "\
+Host socks
+    HostName 10.0.0.9
+    DynamicForward 1080
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].dynamic_forwards, [1080]);
+    }
+
+    #[test]
+    fn test_dynamic_forward_accumulates_across_matching_blocks() {
+        // ssh appends dynamic forwards from every matching block; neither wins.
+        let cfg = "\
+Host *
+    DynamicForward 1080
+
+Host socks
+    HostName 10.0.0.9
+    DynamicForward 1081
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].dynamic_forwards, [1080, 1081]);
+    }
+
+    #[test]
+    fn test_unusable_dynamic_forward_skipped() {
+        // A bad port is dropped with a warning; the host and its good ports survive.
+        let cfg = "\
+Host socks
+    DynamicForward not-a-port
+    DynamicForward 70000
+    DynamicForward 1080
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].dynamic_forwards, [1080]);
     }
 
     #[test]

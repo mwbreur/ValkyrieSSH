@@ -32,6 +32,7 @@ pub const FORM_FIELD_LABELS: &[&str] = &[
     "Forward SSH agent (y/n, not on Windows yet)",
     "Remote command (optional)",
     "Force TTY (y/n)",
+    "Dynamic forward ports (SOCKS, comma-sep)",
 ];
 
 /// Index of the password field in [`FORM_FIELD_LABELS`]. Its value still
@@ -113,6 +114,37 @@ fn parse_forwards(value: &str) -> Result<Vec<LocalForward>, String> {
     Ok(forwards)
 }
 
+/// Renders a host's dynamic forward ports the way their form field holds them.
+pub fn dynamic_forwards_value(host: &Host) -> String {
+    host.dynamic_forwards
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parses the dynamic forward port field: comma-separated SOCKS5 ports.
+fn parse_dynamic_forwards(value: &str) -> Result<Vec<u16>, String> {
+    let ports: Vec<u16> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|port| !port.is_empty())
+        .map(|port| {
+            port.parse::<u16>()
+                .map_err(|_| format!("Dynamic forward: '{port}' is not a port number"))
+        })
+        .collect::<Result<_, _>>()?;
+    // Port 0 and duplicates would fail the tunnel when its SOCKS listeners bind.
+    let mut listening = std::collections::HashSet::new();
+    for &port in &ports {
+        if port == 0 || !listening.insert(port) {
+            return Err(format!(
+                "Dynamic forward: port {port} is unusable or already listed"
+            ));
+        }
+    }
+    Ok(ports)
+}
 /// Renders a y/n flag into its form field; off stays blank like the other
 /// optional fields.
 fn yes_no_value(on: bool) -> &'static str {
@@ -207,6 +239,7 @@ impl HostForm {
         form.fields[11] = FormField::with_value(yes_no_value(host.forward_agent));
         form.fields[12] = FormField::with_value(host.remote_command.as_deref().unwrap_or(""));
         form.fields[13] = FormField::with_value(yes_no_value(host.force_tty));
+        form.fields[14] = FormField::with_value(dynamic_forwards_value(host));
         form
     }
 
@@ -292,6 +325,7 @@ impl HostForm {
             }
         };
         let force_tty = parse_yes_no("Force TTY", &self.fields[13].value)?;
+        let dynamic_forwards = parse_dynamic_forwards(&self.fields[14].value)?;
 
         Ok(Host {
             name,
@@ -316,6 +350,7 @@ impl HostForm {
             forward_agent,
             remote_command,
             force_tty,
+            dynamic_forwards,
             key_setup_date: None,
             password_auth_disabled: None,
         })
@@ -1040,6 +1075,26 @@ mod tests {
         assert_eq!(parse_forwards(""), Ok(Vec::new()));
     }
 
+    #[test]
+    fn dynamic_forward_ports_round_trip_and_validate() {
+        let mut host = forwarded_host();
+        host.dynamic_forwards = vec![1080, 9050];
+        assert_eq!(dynamic_forwards_value(&host), "1080, 9050");
+        assert_eq!(
+            parse_dynamic_forwards(&dynamic_forwards_value(&host)),
+            Ok(vec![1080, 9050])
+        );
+        assert_eq!(
+            parse_dynamic_forwards(" 1080 , ,9050 "),
+            Ok(vec![1080, 9050])
+        );
+        assert_eq!(parse_dynamic_forwards(""), Ok(Vec::new()));
+        // Port 0 and duplicates would fail the tunnel's SOCKS bind.
+        assert!(parse_dynamic_forwards("0").is_err());
+        assert!(parse_dynamic_forwards("1080, 1080").is_err());
+        let err = parse_dynamic_forwards("ssh").expect_err("not a port");
+        assert!(err.starts_with("Dynamic forward: "), "gave '{err}'");
+    }
     #[test]
     fn two_rules_on_one_local_port_are_rejected() {
         for text in ["8080:a:80, 8080:b:80", "8080:a:80, localhost:8080:b:80"] {

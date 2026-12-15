@@ -7,6 +7,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## Unreleased
+
+### Added
+- **Dynamic port forwarding (`ssh -D` / `DynamicForward`):** A host's tunnel now serves a local SOCKS5 proxy per `DynamicForward` port on `127.0.0.1`; every CONNECT rides its own `direct-tcpip` channel through the SSH connection, and the server resolves the target. Multiple lines accumulate like `LocalForward`, the ports persist in `hosts.toml`, and the proxies bind before the first dial and stop with the connection.
+
+---
+
 ## 2.4.2 (2026-12-13)
 
 ### Performance
