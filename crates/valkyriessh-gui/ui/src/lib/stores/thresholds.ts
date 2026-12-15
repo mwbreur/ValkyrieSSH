@@ -1,7 +1,7 @@
 import { get, writable } from "svelte/store";
 import type { ThresholdConfigDto } from "#lib/bindings";
 import { loadThresholdConfig } from "#lib/ipc/commands";
-import { applyGlobalDefaults } from "#lib/stores/metricThresholds";
+import { DEFAULT_THRESHOLD, applyGlobalDefaults } from "#lib/stores/metricThresholds";
 
 // Global metric warning/critical thresholds (issue #53): the fallback for hosts
 // without a per-host rule. Mirrors the confirmations store shape — one cached
@@ -25,7 +25,13 @@ export const thresholdsStore = {
 
     loading = loadThresholdConfig();
     try {
-      const next = await loading;
+      // The static-SPA preview (and any headless boot) has no Tauri backend: the
+      // invoke resolves to null instead of a dto. Degrade to the historic 60/85
+      // defaults rather than throwing during layout mount.
+      const next = (await loading) ?? {
+        warnPercent: DEFAULT_THRESHOLD.warn,
+        critPercent: DEFAULT_THRESHOLD.crit
+      };
       config.set(next);
       applyGlobalDefaults(next.warnPercent, next.critPercent);
       return next;
