@@ -10,7 +10,7 @@ use async_recursion::async_recursion;
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use crate::event::{CoreEvent, TransferId};
 use crate::ssh::client::Host;
 use crate::ssh::password::Prompter;
 use crate::ssh::session::{Passwords, SshSession};
+use crate::ssh::sftp_sync::{ScanLimits, SyncFileMeta};
 
 /// How long the SFTP channel and subsystem may take once logged in.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -128,6 +129,12 @@ pub enum SftpCommand {
     ReadFile(String),
     /// Write the in-app editor buffer to a remote file.
     WriteFile { path: String, content: String },
+    /// Recursively scan a remote directory within hard depth/entry bounds and report
+    /// via [`CoreEvent::SftpScanDone`]. Only files are reported, with paths relative
+    /// to the scanned root; directories themselves are never entries. Bounds exceeded
+    /// or an unreadable directory mark the outcome `truncated`, and
+    /// [`SftpManager::cancel_scan`] stops the scan at its next listing (`cancelled`).
+    ScanDir { path: String },
     /// Shut down the task gracefully.
     Disconnect,
 }
@@ -149,6 +156,9 @@ pub struct SftpManager {
     /// Shared with the task rather than queued: the transfer to stop holds the queue
     /// until it ends.
     cancels: Arc<Cancels>,
+    /// Scan-cancel flag shared with the task, outside the serial command queue so a
+    /// running scan can be stopped even while it blocks the actor (issue #11).
+    scan_cancel: Arc<AtomicBool>,
 }
 
 impl SftpManager {
@@ -184,6 +194,7 @@ impl SftpManager {
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<Queued>(64);
         let cancels = Arc::new(Cancels::default());
+        let scan_cancel = Arc::new(AtomicBool::new(false));
         let host_name = host.name.clone();
 
         // `session` and `sftp` are owned by this async block.  If the task
@@ -191,21 +202,38 @@ impl SftpManager {
         // panic propagates to tokio — the TCP connection is therefore always
         // released even in the panic path.  No explicit catch_unwind needed.
         let task_cancels = Arc::clone(&cancels);
+        let task_scan_cancel = Arc::clone(&scan_cancel);
         tokio::spawn(async move {
             let _ = event_tx
                 .send(CoreEvent::SftpConnected {
                     host_name: host_name.clone(),
                 })
                 .await;
-            sftp_task_loop(session, sftp, cmd_rx, event_tx.clone(), task_cancels).await;
+            sftp_task_loop(
+                session,
+                sftp,
+                cmd_rx,
+                event_tx.clone(),
+                task_cancels,
+                task_scan_cancel,
+            )
+            .await;
             tracing::info!("SFTP task for '{}' exited", host_name);
         });
 
-        Ok(Self { cmd_tx, cancels })
+        Ok(Self {
+            cmd_tx,
+            cancels,
+            scan_cancel,
+        })
     }
 
     /// Enqueues a command (fire-and-forget). Silently drops if the task exited.
     pub fn send(&self, cmd: SftpCommand) -> bool {
+        if matches!(cmd, SftpCommand::ScanDir { .. }) {
+            // A cancel left over from an earlier scan must not stop this one.
+            self.scan_cancel.store(false, Ordering::Relaxed);
+        }
         let cmd = match cmd {
             SftpCommand::CancelTransfer { transfer_id } => {
                 self.cancels.cancel_transfer(transfer_id);
@@ -240,6 +268,13 @@ impl SftpManager {
     /// whose error says it was cancelled.
     pub fn cancel(&self) {
         self.cancels.bump();
+    }
+
+    /// Signals a running [`SftpCommand::ScanDir`] to stop at its next listing. The flag
+    /// lives outside the serial command queue, so this always gets through — even while
+    /// the scan itself blocks the actor (issue #11). A subsequent `ScanDir` resets it.
+    pub fn cancel_scan(&self) {
+        self.scan_cancel.store(true, Ordering::Relaxed);
     }
 
     /// Cancels the transfers, sends [`SftpCommand::Disconnect`] and drops the sender.
@@ -294,6 +329,96 @@ async fn scan_remote_tree(
     }
 
     Ok(entries)
+}
+
+/// Files collected by a bounded recursive remote scan (issue #11).
+#[derive(Debug, Clone)]
+pub struct RemoteScanOutcome {
+    /// The scanned root directory.
+    pub path: String,
+    /// Collected files sorted by relative path (forward slashes, no leading slash);
+    /// directories are never entries. Hashes are always `None` until remote hashing exists.
+    pub files: Vec<SyncFileMeta>,
+    /// True when the depth or entry cap — or an unreadable directory — stopped more
+    /// collection.
+    pub truncated: bool,
+    /// True when [`SftpManager::cancel_scan`] stopped the scan early.
+    pub cancelled: bool,
+}
+
+/// Recursively scans a remote directory within hard depth/entry bounds, checking the
+/// shared cancel flag between listings (issue #11). An unreadable directory is skipped
+/// and marks the outcome truncated so one bad entry cannot fail the whole scan.
+async fn do_scan_dir(
+    sftp: &russh_sftp::client::SftpSession,
+    root: &str,
+    limits: &ScanLimits,
+    cancel_scan: &AtomicBool,
+) -> anyhow::Result<RemoteScanOutcome> {
+    let mut files: Vec<SyncFileMeta> = Vec::new();
+    let mut truncated = false;
+    // Stack of (directory, depth). Depth 0 is the root itself.
+    let mut stack: Vec<(String, usize)> = vec![(root.to_string(), 0)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        if cancel_scan.load(Ordering::Relaxed) {
+            return Ok(RemoteScanOutcome {
+                path: root.to_string(),
+                files,
+                truncated: true,
+                cancelled: true,
+            });
+        }
+
+        let listing = match do_list_dir(sftp, &dir).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                tracing::warn!("SFTP scan skipped '{dir}': {e:#}");
+                truncated = true;
+                continue;
+            }
+        };
+
+        for entry in listing {
+            if entry.name == "." || entry.name == ".." || entry.name.is_empty() {
+                continue;
+            }
+            if entry.is_dir {
+                if depth >= limits.max_depth {
+                    truncated = true;
+                    continue; // never descend past the cap
+                }
+                stack.push((entry.path.clone(), depth + 1));
+                continue; // directories are not scan targets
+            }
+            if files.len() >= limits.max_entries {
+                truncated = true;
+                break;
+            }
+            let relative = entry
+                .path
+                .strip_prefix(root)
+                .unwrap_or(&entry.path)
+                .trim_start_matches('/');
+            if relative.is_empty() {
+                continue;
+            }
+            files.push(SyncFileMeta {
+                relative_path: relative.to_string(),
+                size: entry.size,
+                mtime: entry.modified,
+                hash: None,
+            });
+        }
+    }
+
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(RemoteScanOutcome {
+        path: root.to_string(),
+        files,
+        truncated,
+        cancelled: false,
+    })
 }
 
 /// Deletes a remote file or directory tree, reporting progress and honoring cancellation.
@@ -433,6 +558,7 @@ async fn sftp_task_loop(
     mut cmd_rx: mpsc::Receiver<Queued>,
     event_tx: mpsc::Sender<CoreEvent>,
     cancels: Arc<Cancels>,
+    scan_cancel: Arc<AtomicBool>,
 ) {
     while let Some((sent, cmd)) = cmd_rx.recv().await {
         let transfer_id = match &cmd {
@@ -463,6 +589,28 @@ async fn sftp_task_loop(
                         .await;
                 }
             },
+
+            SftpCommand::ScanDir { path } => {
+                // A scan failure must not tear down the session; report it in-band.
+                let event =
+                    match do_scan_dir(&sftp, &path, &ScanLimits::default(), &scan_cancel).await {
+                        Ok(outcome) => CoreEvent::SftpScanDone {
+                            path: outcome.path,
+                            files: outcome.files,
+                            truncated: outcome.truncated,
+                            cancelled: outcome.cancelled,
+                            error: None,
+                        },
+                        Err(e) => CoreEvent::SftpScanDone {
+                            path,
+                            files: Vec::new(),
+                            truncated: false,
+                            cancelled: scan_cancel.load(Ordering::Relaxed),
+                            error: Some(format!("{e:#}")),
+                        },
+                    };
+                let _ = event_tx.send(event).await;
+            }
 
             SftpCommand::Download {
                 remote,
@@ -2272,6 +2420,7 @@ mod tests {
         let manager = SftpManager {
             cmd_tx,
             cancels: Arc::default(),
+            scan_cancel: Arc::default(),
         };
         let cancels = Arc::clone(&manager.cancels);
         let cancelled = |sent| {
