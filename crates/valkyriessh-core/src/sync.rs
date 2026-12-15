@@ -994,7 +994,9 @@ mod tests {
     fn webdav_backend_rejects_invalid_urls_at_construction() {
         assert!(WebDAVBackend::new("ftp://files.example/dav", 30, None).is_err());
         assert!(WebDAVBackend::new("http://dav.example.org/valkyrie", 30, None).is_err());
-        assert!(WebDAVBackend::new("https://alice:secret@dav.example.org/valkyrie", 30, None).is_err());
+        assert!(
+            WebDAVBackend::new("https://alice:secret@dav.example.org/valkyrie", 30, None).is_err()
+        );
         assert!(WebDAVBackend::new("not a url", 30, None).is_err());
         assert!(WebDAVBackend::new("", 30, None).is_err());
         // Loopback HTTP remains available for local deployments/tests.
@@ -1036,8 +1038,9 @@ mod tests {
         std::env::set_var(WEBDAV_PASSWORD_ENV, ""); // deterministic: no password set
         assert!(backend_from_config(&cfg).is_err()); // username needs the env password
 
-        // The offline local backend must not depend on HOME/APPDATA being
-        // present in the test runner environment (notably Windows CI).
+        // The offline local backend constructs without touching the network.
+        // Inject a temporary config root: CI runners (notably Windows) are not
+        // guaranteed to expose HOME/APPDATA to the test process.
         let temp = tempfile::tempdir().expect("temporary config root");
         cfg.backend = "local".to_string();
         assert!(backend_from_config_with_config_dir(&cfg, Some(temp.path().to_path_buf())).is_ok());
