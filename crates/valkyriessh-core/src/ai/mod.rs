@@ -398,7 +398,10 @@ fn scrub_key_values(text: &str) -> String {
                 j += 1;
             }
 
-            let quote = text.as_bytes().get(j).copied()
+            let quote = text
+                .as_bytes()
+                .get(j)
+                .copied()
                 .filter(|b| matches!(b, b'"' | b'\'' | 0x60));
             if let Some(quote) = quote {
                 j += 1;
@@ -420,9 +423,7 @@ fn scrub_key_values(text: &str) -> String {
 
             let value_start = j;
             if *key == "authorization" {
-                while j < text.len()
-                    && !matches!(text.as_bytes()[j], b'\n' | b'\r' | b',' | b';')
-                {
+                while j < text.len() && !matches!(text.as_bytes()[j], b'\n' | b'\r' | b',' | b';') {
                     j += 1;
                 }
             } else {
