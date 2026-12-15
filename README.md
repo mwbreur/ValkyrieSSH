@@ -46,6 +46,12 @@ The script detects your OS and architecture and installs the latest desktop buil
 
 No account, no login screen, no telemetry. The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\\.ssh\\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` / `DynamicForward` tunnels included.
 
+### Package managers
+
+- **Windows (winget, #64):** the installer manifest lives in `packaging/winget/mwbreur.ValkyrieSSH.yaml`. Once submitted to winget-pkgs: `winget install ValkyrieSSH`, updates via `winget upgrade`. The manifest pins the NSIS release asset (`ValkyrieSSH-x86_64-setup.exe`) and must have its SHA256 filled in from the release's `SHA256SUMS` before submission.
+- **Fedora (COPR, #65):** `packaging/fedora/valkyruessh.spec` builds the GUI from source for COPR (`dnf install valkyruessh-gui`, updates via `dnf upgrade`). See `packaging/fedora/README.md` for the copr-cli setup and build loop.
+- **Nix (#65):** `packaging/flake.nix` packages the Tauri GUI (the root `flake.nix` still covers the TUI): `nix build github:mwbreur/ValkyrieSSH/packaging` → `result/bin/valkyruessh`. The cargo hash is a placeholder until the first real build replaces it.
+
 ### Updating
 - **Desktop GUI:** Open **Settings → Check for updates** (or click the update banner when it appears) to download the latest installer directly from [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest). On Windows, run the new `ValkyrieSSH-x86_64-setup.exe` over your existing install — your hosts, settings, thresholds, and saved tabs are preserved.
 - **macOS / Linux script:** Re-run `curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh` (add `-s -- --tui` for TUI).
