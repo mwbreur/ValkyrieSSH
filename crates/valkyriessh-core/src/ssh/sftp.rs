@@ -1811,24 +1811,21 @@ async fn do_upload(
 /// live server: `/a/b/c.txt` yields `["/a", "/a/b"]`; a bare name or a root-only path
 /// yields nothing (issue #11 nested sync uploads).
 fn remote_parent_ancestors(path: &str) -> Vec<String> {
-    let candidate = Path::new(path);
+    // Remote paths are always POSIX-style: split on '/' by hand so the walk is identical
+    // on every platform (std::path would parse "C:\..." style prefixes differently on
+    // Windows). The last component is the file itself, not a directory to create.
+    let trimmed = path.trim_start_matches('/');
+    let mut parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return Vec::new(); // root-only or bare name — nothing to create
+    }
+    parts.pop(); // the file itself
     let mut ancestors: Vec<String> = Vec::new();
-    let mut current = PathBuf::new();
-    for component in candidate.components() {
-        match component {
-            std::path::Component::Prefix(_) | std::path::Component::RootDir => {
-                current.push(component.as_os_str());
-            }
-            std::path::Component::Normal(name) => {
-                // The last component is the file itself, not a directory to create.
-                if current.join(name) == candidate {
-                    break;
-                }
-                current.push(name);
-                ancestors.push(current.to_string_lossy().into_owned());
-            }
-            std::path::Component::CurDir | std::path::Component::ParentDir => {}
-        }
+    let mut current = String::new();
+    for part in parts {
+        current.push('/');
+        current.push_str(part);
+        ancestors.push(current.clone());
     }
     ancestors
 }
