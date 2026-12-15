@@ -340,15 +340,12 @@ pub fn redact_with_secrets(text: &str, secrets: &[&str]) -> String {
 fn scrub_pem_blocks(text: &str) -> String {
     const BEGIN: &str = "-----BEGIN";
     const END: &str = "-----END";
-    const DASHES: &str = "-----";
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find(BEGIN) {
         out.push_str(&rest[..i]);
         match rest[i + BEGIN.len()..].find(END) {
             Some(j) => {
-                // Consume the whole block, stopping *before* the newline that ends
-                // the -----END----- line so surrounding text keeps its spacing.
                 let after_end = &rest[i + BEGIN.len() + j..];
                 let cut = after_end
                     .find('\n')
@@ -361,10 +358,7 @@ fn scrub_pem_blocks(text: &str) -> String {
                 // Without an END marker the PEM extent is unknowable. Redact the
                 // entire remainder rather than risk forwarding key material.
                 out.push_str(PEM_REDACTED);
-                break;
-            }
-                out.push_str(PEM_REDACTED);
-                rest = &rest[cut..];
+                return out;
             }
         }
     }
@@ -382,39 +376,66 @@ fn scrub_key_values(text: &str) -> String {
     while i < text.len() {
         let mut matched = false;
         for key in SECRET_KEYS {
-            if !lower[i..].starts_with(key) { continue; }
+            if !lower[i..].starts_with(key) {
+                continue;
+            }
             if i > 0 {
                 let previous = text[..i].chars().next_back().unwrap_or(' ');
-                if previous.is_ascii_alphanumeric() || previous == '_' { continue; }
+                if previous.is_ascii_alphanumeric() || previous == '_' {
+                    continue;
+                }
             }
+
             let mut j = i + key.len();
-            while j < text.len() && matches!(text.as_bytes()[j], b' ' | b'\\t') { j += 1; }
-            if j >= text.len() || !matches!(text.as_bytes()[j], b'=' | b':') { continue; }
+            while j < text.len() && matches!(text.as_bytes()[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j >= text.len() || !matches!(text.as_bytes()[j], b'=' | b':') {
+                continue;
+            }
             j += 1;
-            while j < text.len() && matches!(text.as_bytes()[j], b' ' | b'\\t') { j += 1; }
+            while j < text.len() && matches!(text.as_bytes()[j], b' ' | b'\t') {
+                j += 1;
+            }
 
             let quote = text.as_bytes().get(j).copied()
-                .filter(|b| matches!(b, b'"' | b'\\'' | b'`'));
+                .filter(|b| matches!(b, b'"' | b'\'' | 0x60));
             if let Some(quote) = quote {
                 j += 1;
                 let value_start = j;
                 while j < text.len() {
                     if text.as_bytes()[j] == quote
-                        && (j == value_start || text.as_bytes()[j - 1] != b'\\\\') { break; }
+                        && (j == value_start || text.as_bytes()[j - 1] != b'\\')
+                    {
+                        break;
+                    }
                     j += 1;
                 }
                 out.push_str(&text[i..value_start]);
                 out.push_str(REDACTED);
-                i = j;
+                i = j; // leave a closing quote for the normal copy path
                 matched = true;
                 break;
             }
 
             let value_start = j;
             if *key == "authorization" {
-                while j < text.len() && !matches!(text.as_bytes()[j], b'\\n' | b'\\r' | b',' | b';') { j += 1; }
+                // Basic credentials contain a scheme and a second token; redact
+                // the entire header value rather than only the word "Basic".
+                while j < text.len()
+                    && !matches!(text.as_bytes()[j], b'\n' | b'\r' | b',' | b';')
+                {
+                    j += 1;
+                }
             } else {
-                while j < text.len() && !matches!(text.as_bytes()[j], b' ' | b'\\t' | b'\\n' | b'\\r' | b',' | b';') { j += 1; }
+                while j < text.len()
+                    && !matches!(
+                        text.as_bytes()[j],
+                        b' ' | b'\t' | b'\n' | b'\r' | b',' | b';'
+                    )
+                {
+                    j += 1;
+                }
             }
             if j > value_start {
                 out.push_str(&text[i..value_start]);
