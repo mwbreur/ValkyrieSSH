@@ -105,7 +105,7 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           asset="valkyriessh-x86_64-unknown-linux-gnu.tar.gz"
           printf 'release-bytes' > "$tmp/$asset"
-          digest="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+          digest="$(cd "$tmp" && sha256sum "$asset" | awk '{print $1}')"
           printf '%s  %s\n' "$digest" "$asset" > "$tmp/SHA256SUMS"
           entry="$(awk -v name="$asset" '$2 == name { print; found=1 } END { if (!found) exit 1 }' "$tmp/SHA256SUMS")"
           (cd "$tmp" && printf '%s\n' "$entry" | sha256sum -c -)
