@@ -99,7 +99,7 @@
   let syncBusy = $state(false);
   let syncError = $state<string | null>(null);
   let syncNotice = $state<string | null>(null);
-  // Issue #122: durable-but-diverged outcomes (partial push, missed restore point) —
+  // Issue 122 (push/history divergence): durable-but-diverged outcomes (partial push, missed restore point) —
   // shown like an error but not fatal; the push itself succeeded.
   let syncWarning = $state<string | null>(null);
   let syncPreviewResult = $state<SyncPreviewDto | null>(null);
