@@ -155,7 +155,7 @@ impl OpenAiCompatibleProvider {
             .map_err(|e| AiError::Transport(format!("failed to build HTTP client: {e}")))?;
         Ok(Self {
             client,
-            endpoint_url: config.endpoint_url.trim_end_matches('/').to_string(),
+            endpoint_url: config.endpoint_url.trim().trim_end_matches('/').to_string(),
             model: config.model.clone(),
             timeout_secs: config.timeout_secs,
             max_output_tokens: config.max_output_tokens,
@@ -248,9 +248,8 @@ pub fn provider_for(config: &AiConfig) -> Result<Box<dyn AiProvider>, AiError> {
 // ---------------------------------------------------------------------------
 
 /// Whether an endpoint URL points at this machine (loopback / `localhost`), so the
-/// UI can flag remote endpoints. Deliberately conservative string parsing — no URL
-/// crate dependency; anything it cannot confidently call loopback is treated as
-/// remote (fail-safe direction).
+/// UI can flag remote endpoints. Deliberately conservative URL parsing; anything it
+/// cannot confidently call loopback is treated as remote (fail-safe direction).
 pub fn endpoint_is_loopback(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
         return false;
@@ -815,6 +814,19 @@ api-key=key-value"#,
             provider.chat("sys", "user").await.unwrap_err(),
             AiError::Disabled
         );
+    }
+
+    #[test]
+    fn openai_provider_rejects_insecure_persisted_endpoint_configs() {
+        let config = AiConfig {
+            enabled: true,
+            endpoint_url: "http://example.com/v1".to_string(),
+            model: "llama3".to_string(),
+            ..AiConfig::default()
+        };
+        let err = OpenAiCompatibleProvider::new(&config)
+            .expect_err("hand-edited remote HTTP endpoint must be rejected");
+        assert!(matches!(err, AiError::Transport(_)));
     }
 
     #[test]
