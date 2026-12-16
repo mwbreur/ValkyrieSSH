@@ -294,7 +294,9 @@ pub fn validate_endpoint_url(url: &str) -> Result<(), &'static str> {
         return Err("must not contain query parameters or a fragment");
     }
     if parsed.scheme() == "http" && !endpoint_is_loopback(url) {
-        return Err("remote endpoints must use HTTPS; HTTP is allowed only for localhost or a loopback IP");
+        return Err(
+            "remote endpoints must use HTTPS; HTTP is allowed only for localhost or a loopback IP",
+        );
     }
     Ok(())
 }

@@ -373,14 +373,8 @@ mod tests {
 
     #[test]
     fn provider_settings_accepts_remote_https_endpoints() {
-        let config = provider_settings(
-            true,
-            "https://llm.example.com/v1",
-            "model",
-            30,
-            512,
-        )
-        .expect("remote HTTPS endpoint is valid");
+        let config = provider_settings(true, "https://llm.example.com/v1", "model", 30, 512)
+            .expect("remote HTTPS endpoint is valid");
         assert_eq!(config.endpoint_url, "https://llm.example.com/v1");
     }
 
