@@ -198,7 +198,7 @@ download_and_install() {
             rm -rf "$TMP_DIR"
             exit 1
         }
-        printf '%s\n' "$CHECKSUM_ENTRY" | $SHA_CHECK || {
+        (cd "$TMP_DIR" && printf '%s\n' "$CHECKSUM_ENTRY" | $SHA_CHECK) || {
             echo "ERROR: Checksum verification failed!"
             rm -rf "$TMP_DIR"
             exit 1
@@ -355,7 +355,7 @@ download_release_asset() {
             print_error "No checksum entry for $_name in $_checksum_file"
             return 1
         }
-        printf '%s\n' "$_checksum_entry" | $_sha_check || {
+        (cd "$TMP_DIR" && printf '%s\n' "$_checksum_entry" | $_sha_check) || {
             print_error "Checksum verification failed for $_name"
             return 1
         }
