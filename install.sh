@@ -193,7 +193,12 @@ download_and_install() {
         rm -rf "$TMP_DIR"
         exit 1
     else
-        (cd "$TMP_DIR" && grep -F "  ${ARCHIVE_NAME}.${ARCHIVE_EXT}" "$CHECKSUM_FILE" | $SHA_CHECK) || {
+        CHECKSUM_ENTRY="$(awk -v name="${ARCHIVE_NAME}.${ARCHIVE_EXT}" '$2 == name { print; found=1 } END { if (!found) exit 1 }' "$TMP_DIR/$CHECKSUM_FILE")" || {
+            echo "ERROR: No checksum entry for ${ARCHIVE_NAME}.${ARCHIVE_EXT} in $CHECKSUM_FILE"
+            rm -rf "$TMP_DIR"
+            exit 1
+        }
+        printf '%s\n' "$CHECKSUM_ENTRY" | $SHA_CHECK || {
             echo "ERROR: Checksum verification failed!"
             rm -rf "$TMP_DIR"
             exit 1
@@ -346,7 +351,11 @@ download_release_asset() {
         print_error "Could not download $_checksum_file; refusing to install an unverified asset"
         return 1
     else
-        (cd "$TMP_DIR" && grep " ${_name}\$" "$_checksum_file" | $_sha_check) || {
+        _checksum_entry="$(awk -v name="$_name" '$2 == name { print; found=1 } END { if (!found) exit 1 }' "$TMP_DIR/$_checksum_file")" || {
+            print_error "No checksum entry for $_name in $_checksum_file"
+            return 1
+        }
+        printf '%s\n' "$_checksum_entry" | $_sha_check || {
             print_error "Checksum verification failed for $_name"
             return 1
         }
