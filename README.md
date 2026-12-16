@@ -105,7 +105,12 @@ Swaps every real IP on screen for a fake one. Record a demo or share your screen
 Both light and dark themes ship in the app (switch from the sidebar), along with built-in **English / Simplified Chinese (`zh-CN`)** language switching in Settings.
 
 ### Optional encrypted cloud config sync
-Disabled by default. Sync non-secret host, snippet, and app config across machines using a **Local folder** or **WebDAV** backend (HTTPS required for remote endpoints). Payloads are sealed client-side as opaque AES-256-GCM envelopes before leaving your machine — vault secrets and master passwords are never synced — and incoming changes show a preview/confirmation step in Settings before applying.
+Disabled by default. Sync selected manually added host records (passwords excluded), UI/confirmation preferences, and vault reference names across machines using a **Local folder** or **WebDAV** backend (HTTPS required for remote endpoints). **Snippets, vault secrets, and master passwords are not synced.** Payloads are sealed client-side as opaque AES-256-GCM envelopes before leaving your machine. Choose which entry categories to sync in Settings; optional background sync only pushes selected entries, while pulls always remain preview-and-confirm.
+
+Successful pushes can also create locally encrypted restore points. Review a generation's contents before restoring; overwrites and removals require explicit confirmation.
+
+### Connection diagnostics
+Use **Test connection** on a host to run user-triggered DNS, TCP, SSH handshake, host-key, and authentication checks with actionable failure hints. The TUI also supports `valkyriessh --diagnose HOST` for a redacted one-shot report. Diagnostics do not run continuously or send telemetry.
 
 ### Small
 Around 130 MB of RAM with several sessions open, on a 20 MB download. Termius on the same machine, doing nothing, sat at 649 MB across nine processes. Full numbers in the [comparison](#comparison).
