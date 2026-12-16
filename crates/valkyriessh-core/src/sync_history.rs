@@ -27,9 +27,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config::vault;
+use crate::sync::{atomic_write_file, decrypt_blob, encrypt_blob, is_sealed_blob};
+use crate::user_sync::{ENTRY_HOSTS, ENTRY_SETTINGS, ENTRY_VAULT_REFS};
 
 /// Sibling of the staging folder (`…/sync/history`) that holds restore points.
 pub const HISTORY_DIR_NAME: &str = "history";
@@ -55,8 +58,10 @@ pub enum HistoryError {
     Incomplete(String),
     /// The sealed restore blob could not be opened: the session sync key is
     /// wrong or the stored generation is corrupted. The key is never on disk.
-    #[error("restore data could not be opened — the sync key is wrong or the \
-            stored generation is corrupted; re-enter this session's sync key")]
+    #[error(
+        "restore data could not be opened — the sync key is wrong or the \
+            stored generation is corrupted; re-enter this session's sync key"
+    )]
     DecryptFailed,
     /// Sealing a new generation failed (local crypto/engine problem).
     #[error("sealed restore blob could not be created")]
@@ -66,8 +71,10 @@ pub enum HistoryError {
     Corrupted,
     /// Apply was refused: the previewed plan would remove or overwrite local
     /// entries and `confirmed` was not set. Nothing was written.
-    #[error("restore blocked: this plan would remove or overwrite local \
-            entries — review the preview and confirm to proceed")]
+    #[error(
+        "restore blocked: this plan would remove or overwrite local \
+            entries — review the preview and confirm to proceed"
+    )]
     NotConfirmed,
     /// The import transaction engine itself failed mid-apply (disk, config).
     #[error("restoring the generation failed: {0}")]
@@ -182,4 +189,171 @@ fn decode_payloads(bytes: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
         out.insert(id, data.to_vec());
     }
     Some(out)
+}
+
+/// Wall-clock millis for sidecar stamps.
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+        .try_into()
+        .unwrap_or(i64::MAX)
+}
+
+/// Count entries per allowlisted category from the plaintext payloads — best
+/// effort and purely informational: a payload that fails to parse yields `None`
+/// for its category rather than an error, because recording must never be
+/// blocked by counting.
+fn category_counts(payloads: &BTreeMap<String, Vec<u8>>) -> CategoryCounts {
+    let hosts = payloads
+        .get(ENTRY_HOSTS)
+        .and_then(|p| std::str::from_utf8(p).ok())
+        .and_then(|text| toml::from_str::<toml::Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("hosts")
+                .and_then(toml::Value::as_array)
+                .map(Vec::len)
+        });
+    let settings = payloads.contains_key(ENTRY_SETTINGS).then_some(1);
+    let vault_refs = payloads
+        .get(ENTRY_VAULT_REFS)
+        .and_then(|p| std::str::from_utf8(p).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("hosts_with_secret")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+        });
+    CategoryCounts {
+        hosts,
+        settings,
+        vault_refs,
+    }
+}
+
+/// Platform default history directory: `<app config>/sync/history` — the
+/// sibling of the sync staging folder ([`crate::sync::staging_dir`]).
+pub fn sync_history_dir() -> Option<PathBuf> {
+    crate::utils::platform::app_config_dir().map(|d| d.join("sync").join(HISTORY_DIR_NAME))
+}
+
+/// Seal one generation and persist it under `dir`: blob first, completion
+/// sidecar second, both atomic (temp + fsync + rename). A crash anywhere leaves
+/// either nothing or a blob without a sidecar — which [`list_history`] and
+/// [`verify_generation`] both reject, so interrupted writes are never
+/// restorable. Pruning of older generations happens only after this record is
+/// durably on disk (see [`prune_history`], wired in with retention).
+pub fn record_generation(
+    dir: &Path,
+    master_key: &str,
+    payloads: &BTreeMap<String, Vec<u8>>,
+) -> Result<GenerationMeta> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating sync history dir {}", dir.display()))?;
+    let generation_id = new_generation_id();
+    let sealed = encrypt_blob(&encode_payloads(payloads), master_key)
+        .map_err(|_| HistoryError::SealFailed)?;
+    atomic_write_file(&blob_path(dir, &generation_id), &sealed)
+        .with_context(|| format!("writing sealed restore blob {}", generation_id))?;
+    let meta = GenerationMeta {
+        schema_version: SCHEMA_VERSION,
+        generation_id: generation_id.clone(),
+        created_at_ms: now_ms(),
+        counts: category_counts(payloads),
+        sealed_bytes: sealed.len(),
+    };
+    // The sidecar is the completion marker and is written last: an interrupted
+    // record leaves a blob with no sidecar, which listing rejects.
+    let text = serde_json::to_string_pretty(&meta).context("serializing generation metadata")?;
+    atomic_write_file(&meta_path(dir, &generation_id), text.as_bytes())
+        .with_context(|| format!("writing generation sidecar {}", generation_id))?;
+    Ok(meta)
+}
+
+/// Load and validate the sidecar of one generation. Missing or malformed
+/// sidecars surface as [`HistoryError::GenerationNotFound`] /
+/// [`HistoryError::Incomplete`]; ids with anything but `[A-Za-z0-9-]` are
+/// rejected outright so a caller-supplied id can never escape `dir`.
+fn load_meta_checked(dir: &Path, generation_id: &str) -> HistoryResult<GenerationMeta> {
+    if generation_id.is_empty()
+        || !generation_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(HistoryError::GenerationNotFound(generation_id.to_string()));
+    }
+    let path = meta_path(dir, generation_id);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| HistoryError::GenerationNotFound(generation_id.to_string()))?;
+    let meta: GenerationMeta = serde_json::from_str(&text)
+        .map_err(|_| HistoryError::Incomplete(generation_id.to_string()))?;
+    if meta.schema_version != SCHEMA_VERSION || meta.generation_id != generation_id {
+        return Err(HistoryError::Incomplete(generation_id.to_string()));
+    }
+    Ok(meta)
+}
+
+/// Enumerate every *complete* generation under `dir`, newest first. A candidate
+/// counts as complete only when its sidecar parses, its id matches the file
+/// stem, and its blob exists at exactly the recorded size with a valid `VSC1`
+/// envelope header — corrupt, truncated, or half-written candidates are skipped,
+/// never listed (issue 106 acceptance). No key material is involved: this is a
+/// structural check only.
+fn completed_generations(dir: &Path) -> Vec<GenerationMeta> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(id) = stem.strip_suffix(META_SUFFIX) else {
+            continue;
+        };
+        let Ok(meta) = load_meta_checked(dir, id) else {
+            continue; // corrupt or mismatched sidecar: skip silently
+        };
+        let Ok(blob) = std::fs::read(blob_path(dir, id)) else {
+            continue; // blob missing — interrupted write
+        };
+        if blob.len() != meta.sealed_bytes || !is_sealed_blob(&blob) {
+            continue; // size mismatch or not a sealed envelope
+        }
+        out.push(meta);
+    }
+    out.sort_by(|a, b| {
+        (b.created_at_ms, &b.generation_id).cmp(&(a.created_at_ms, &a.generation_id))
+    });
+    out
+}
+
+/// List every restorable generation under `dir`, newest first. Corrupt or
+/// interrupted candidates are skipped; the rest still list (issue 106: listing
+/// tolerates corruption).
+pub fn list_history(dir: &Path) -> Vec<GenerationMeta> {
+    completed_generations(dir)
+}
+
+/// Open one generation with the session sync key and return its decrypted
+/// payload map. Wrong key or corrupted blob → [`HistoryError::DecryptFailed`];
+/// missing/incomplete files → [`HistoryError::GenerationNotFound`] /
+/// [`HistoryError::Incomplete`]. The key is only borrowed, never stored.
+pub fn verify_generation(
+    dir: &Path,
+    generation_id: &str,
+    master_key: &str,
+) -> HistoryResult<BTreeMap<String, Vec<u8>>> {
+    let meta = load_meta_checked(dir, generation_id)?;
+    let blob = std::fs::read(blob_path(dir, &meta.generation_id))
+        .map_err(|_| HistoryError::Incomplete(generation_id.to_string()))?;
+    if blob.len() != meta.sealed_bytes || !is_sealed_blob(&blob) {
+        return Err(HistoryError::Incomplete(generation_id.to_string()));
+    }
+    let plaintext = decrypt_blob(&blob, master_key).map_err(|_| HistoryError::DecryptFailed)?;
+    decode_payloads(&plaintext).ok_or(HistoryError::Corrupted)
 }
