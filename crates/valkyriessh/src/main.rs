@@ -226,10 +226,13 @@ async fn print_diagnosis(name: &str) -> anyhow::Result<()> {
             )
         })?;
 
-    let mut opts = DiagnosticOptions::default();
-    opts.depth = Depth::Full;
-    // Explicit user action: echo the RTT sample into the report.
-    opts.record_latency = true;
+    // record_latency is explicit here: a one-shot `--diagnose` run echoes the
+    // RTT sample into the report because that IS the user asking for it now.
+    let opts = DiagnosticOptions {
+        depth: Depth::Full,
+        record_latency: true,
+        ..Default::default()
+    };
 
     let report = valkyriessh_core::diagnostics::diagnose(&host, &opts).await;
     print!("{}", report.redacted_text());
