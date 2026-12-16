@@ -13,7 +13,10 @@
 //! * a generation is restorable only when its blob **and** its sidecar both
 //!   exist and agree on size — an interrupted write can therefore never be
 //!   listed or restored;
-//! * listing verifies each candidate structurally and skips anything broken.
+//! * listing verifies each candidate structurally and skips anything broken;
+//! * retention is bounded: [`RetentionPolicy`] caps the number of generations
+//!   and their total bytes, pruned oldest-first only after a new generation is
+//!   durably on disk.
 //!
 //! Rollback reuses the import planner, never a fork: [`preview_restore`] runs
 //! [`crate::user_sync::plan_import`] against current local state without writing
@@ -251,6 +254,17 @@ pub fn record_generation(
     master_key: &str,
     payloads: &BTreeMap<String, Vec<u8>>,
 ) -> Result<GenerationMeta> {
+    record_with_retention(dir, master_key, payloads, &RetentionPolicy::default())
+}
+
+/// Record a generation with an explicit [`RetentionPolicy`] (the count/byte cap
+/// knob), pruning oldest generations *after* the new one is durably written.
+pub fn record_with_retention(
+    dir: &Path,
+    master_key: &str,
+    payloads: &BTreeMap<String, Vec<u8>>,
+    policy: &RetentionPolicy,
+) -> Result<GenerationMeta> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating sync history dir {}", dir.display()))?;
     let generation_id = new_generation_id();
@@ -270,6 +284,9 @@ pub fn record_generation(
     let text = serde_json::to_string_pretty(&meta).context("serializing generation metadata")?;
     atomic_write_file(&meta_path(dir, &generation_id), text.as_bytes())
         .with_context(|| format!("writing generation sidecar {}", generation_id))?;
+    // Retention only runs once the new generation is durably on disk — a failed
+    // record can never have already pruned the history it was meant to extend.
+    prune_history(dir, policy);
     Ok(meta)
 }
 
@@ -356,4 +373,83 @@ pub fn verify_generation(
     }
     let plaintext = decrypt_blob(&blob, master_key).map_err(|_| HistoryError::DecryptFailed)?;
     decode_payloads(&plaintext).ok_or(HistoryError::Corrupted)
+}
+
+/// How much sync history one machine keeps. Small caps on purpose: restore
+/// points are snapshots of config exports, not a backup archive.
+#[derive(Debug, Clone)]
+pub struct RetentionPolicy {
+    /// Maximum number of complete generations kept; oldest beyond the cap are
+    /// pruned after each successful record. `0` disables history entirely.
+    pub max_generations: usize,
+    /// Upper bound on the combined size of the sealed blob files; oldest
+    /// generations are pruned until the total fits (the newest generation is
+    /// never pruned by this guard).
+    pub max_total_bytes: u64,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_generations: 10,
+            max_total_bytes: 50 * 1024 * 1024, // 50 MiB
+        }
+    }
+}
+
+/// Best-effort removal of crash debris inside the history directory only:
+/// atomic-write temp leftovers (`*.tmp`) and half-finished generations (a blob
+/// with no sidecar, or a sidecar whose blob never landed). Never touches whole
+/// completed generations.
+fn sweep_interrupted_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_orphan = if name.ends_with(".tmp") {
+            true // deterministic leftover of an interrupted atomic write
+        } else if let Some(stem) = name.strip_suffix(BLOB_SUFFIX) {
+            !meta_path(dir, stem).exists() // blob without a completion marker
+        } else if let Some(stem) = name.strip_suffix(META_SUFFIX) {
+            !blob_path(dir, stem).exists() // sidecar whose blob never landed
+        } else {
+            false
+        };
+        if is_orphan {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Enforce the retention policy: prune whole completed generations oldest-first
+/// until the count fits [`RetentionPolicy::max_generations`], then until the
+/// combined blob size fits `max_total_bytes` (the newest generation always
+/// survives). Returns how many complete generations were removed. Incomplete
+/// candidates and crash debris are swept separately and never counted — cap
+/// pruning only ever removes whole completed generations (issue 106).
+pub fn prune_history(dir: &Path, policy: &RetentionPolicy) -> usize {
+    sweep_interrupted_leftovers(dir);
+    let mut gens = completed_generations(dir); // newest first ⇒ pop() is oldest
+    let mut removed = 0usize;
+    while gens.len() > policy.max_generations {
+        if let Some(oldest) = gens.pop() {
+            let _ = std::fs::remove_file(blob_path(dir, &oldest.generation_id));
+            let _ = std::fs::remove_file(meta_path(dir, &oldest.generation_id));
+            removed += 1;
+        }
+    }
+    let mut total: u64 = gens.iter().map(|m| m.sealed_bytes as u64).sum();
+    while gens.len() > 1 && total > policy.max_total_bytes {
+        if let Some(oldest) = gens.pop() {
+            total = total.saturating_sub(oldest.sealed_bytes as u64);
+            let _ = std::fs::remove_file(blob_path(dir, &oldest.generation_id));
+            let _ = std::fs::remove_file(meta_path(dir, &oldest.generation_id));
+            removed += 1;
+        }
+    }
+    removed
 }
