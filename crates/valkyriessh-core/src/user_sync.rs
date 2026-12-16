@@ -857,12 +857,10 @@ mod tests {
             std::fs::read(&paths.config_toml).expect("config must survive"),
             original_config
         );
-        std::fs::remove_dir_all(
-            std::env::temp_dir().join(format!(
-                "vsk-user-sync-vault-refs-tombstone-{}",
-                std::process::id()
-            )),
-        )
+        std::fs::remove_dir_all(std::env::temp_dir().join(format!(
+            "vsk-user-sync-vault-refs-tombstone-{}",
+            std::process::id()
+        )))
         .ok();
     }
 
