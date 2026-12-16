@@ -147,6 +147,8 @@ impl OpenAiCompatibleProvider {
         if config.model.trim().is_empty() {
             return Err(AiError::NotConfigured);
         }
+        validate_endpoint_url(&config.endpoint_url)
+            .map_err(|reason| AiError::Transport(format!("invalid endpoint URL: {reason}")))?;
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(config.timeout_secs))
             .build()
@@ -271,17 +273,58 @@ pub fn endpoint_is_loopback(url: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Validate a configured assistant endpoint before it can be saved or contacted.
+///
+/// Plain HTTP is permitted only for this machine's loopback interface. Remote
+/// endpoints must use HTTPS, and URLs may not embed credentials or query/fragment
+/// values that could persist tokens in the ordinary config file.
+pub fn validate_endpoint_url(url: &str) -> Result<(), &'static str> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "must be a valid absolute URL")?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("must use HTTP or HTTPS");
+    }
+    if parsed.host().is_none() {
+        return Err("must include a hostname or IP address");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("must not contain a username or password");
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("must not contain query parameters or a fragment");
+    }
+    if parsed.scheme() == "http" && !endpoint_is_loopback(url) {
+        return Err("remote endpoints must use HTTPS; HTTP is allowed only for localhost or a loopback IP");
+    }
+    Ok(())
+}
+
+/// Remove any URL userinfo before displaying a configured endpoint. Invalid URLs
+/// are represented generically so malformed values cannot leak credentials.
+fn endpoint_for_display(url: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(url.trim()) else {
+        return "[invalid endpoint]".to_string();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.to_string()
+}
+
 /// The privacy warning the UI layer shows for a non-loopback endpoint: prompts (and
 /// anything redacted diagnostics riding along) would leave the machine. `None` when
 /// the configured endpoint is loopback-only — the default.
 pub fn privacy_warning(config: &AiConfig) -> Option<String> {
+    if let Err(reason) = validate_endpoint_url(&config.endpoint_url) {
+        return Some(format!(
+            "AI endpoint is invalid or insecure ({reason}); it will not be contacted."
+        ));
+    }
     if endpoint_is_loopback(&config.endpoint_url) {
         return None;
     }
     Some(format!(
         "Endpoint {} is not loopback: prompts and any diagnostics sent to it leave this \
 machine. Enable the assistant only for an endpoint you trust.",
-        config.endpoint_url
+        endpoint_for_display(&config.endpoint_url)
     ))
 }
 
@@ -712,6 +755,31 @@ api-key=key-value"#,
         assert!(!endpoint_is_loopback("https://example.com/v1"));
         assert!(!endpoint_is_loopback("http://10.0.0.5:8080/v1"));
         assert!(!endpoint_is_loopback(""));
+    }
+
+    #[test]
+    fn endpoint_validation_requires_https_for_remote_and_rejects_embedded_secrets() {
+        assert!(validate_endpoint_url("http://127.0.0.1:8080/v1").is_ok());
+        assert!(validate_endpoint_url("http://localhost:11434/v1").is_ok());
+        assert!(validate_endpoint_url("http://[::1]:8080/v1").is_ok());
+        assert!(validate_endpoint_url("https://example.com/v1").is_ok());
+        assert!(validate_endpoint_url("http://10.0.0.5:8080/v1").is_err());
+        assert!(validate_endpoint_url("http://example.com/v1").is_err());
+        assert!(validate_endpoint_url("https://user:pass@example.com/v1").is_err());
+        assert!(validate_endpoint_url("https://example.com/v1?api_key=secret").is_err());
+        assert!(validate_endpoint_url("ftp://example.com/v1").is_err());
+    }
+
+    #[test]
+    fn privacy_warning_never_echoes_endpoint_userinfo() {
+        let config = AiConfig {
+            endpoint_url: "https://user:secret@example.com/v1".to_string(),
+            ..AiConfig::default()
+        };
+        let warning = privacy_warning(&config).expect("invalid endpoint must warn");
+        assert!(warning.contains("invalid or insecure"));
+        assert!(!warning.contains("secret"));
+        assert!(!warning.contains("user"));
     }
 
     #[test]
