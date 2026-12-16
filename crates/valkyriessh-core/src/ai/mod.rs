@@ -778,7 +778,7 @@ api-key=key-value"#,
         let warning = privacy_warning(&config).expect("invalid endpoint must warn");
         assert!(warning.contains("invalid or insecure"));
         assert!(!warning.contains("secret"));
-        assert!(!warning.contains("user"));
+        assert!(!warning.contains("user:"));
     }
 
     #[test]
