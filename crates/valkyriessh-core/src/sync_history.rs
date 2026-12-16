@@ -32,6 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::config::vault;
 use crate::sync::{
@@ -108,6 +109,10 @@ pub struct GenerationMeta {
     /// Exact size of the sealed blob file; a mismatch means an interrupted or
     /// tampered write and disqualifies the generation from listing.
     pub sealed_bytes: usize,
+    /// Hex sha256 of the sealed blob bytes — lets listing and verify catch any
+    /// byte flip or truncation *without* the sync key (the GCM tag alone only
+    /// helps once a key is in play).
+    pub sealed_sha256: String,
 }
 
 /// How many allowlisted entries each category contributed to the generation.
@@ -209,6 +214,18 @@ fn now_ms() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+/// Lowercase hex sha256 — same digest vocabulary as the sync manifest.
+fn hex_sha256(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        // `write!` on a String is infallible.
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 /// Count entries per allowlisted category from the plaintext payloads — best
 /// effort and purely informational: a payload that fails to parse yields `None`
 /// for its category rather than an error, because recording must never be
@@ -275,6 +292,7 @@ pub fn record_with_retention(
     let generation_id = new_generation_id();
     let sealed = encrypt_blob(&encode_payloads(payloads), master_key)
         .map_err(|_| HistoryError::SealFailed)?;
+    let sealed_sha256 = hex_sha256(&sealed);
     atomic_write_file(&blob_path(dir, &generation_id), &sealed)
         .with_context(|| format!("writing sealed restore blob {}", generation_id))?;
     let meta = GenerationMeta {
@@ -283,6 +301,7 @@ pub fn record_with_retention(
         created_at_ms: now_ms(),
         counts: category_counts(payloads),
         sealed_bytes: sealed.len(),
+        sealed_sha256,
     };
     // The sidecar is the completion marker and is written last: an interrupted
     // record leaves a blob with no sidecar, which listing rejects.
@@ -343,7 +362,10 @@ fn completed_generations(dir: &Path) -> Vec<GenerationMeta> {
         let Ok(blob) = std::fs::read(blob_path(dir, id)) else {
             continue; // blob missing — interrupted write
         };
-        if blob.len() != meta.sealed_bytes || !is_sealed_blob(&blob) {
+        if blob.len() != meta.sealed_bytes
+            || hex_sha256(&blob) != meta.sealed_sha256
+            || !is_sealed_blob(&blob)
+        {
             continue; // size mismatch or not a sealed envelope
         }
         out.push(meta);
@@ -373,7 +395,7 @@ pub fn verify_generation(
     let meta = load_meta_checked(dir, generation_id)?;
     let blob = std::fs::read(blob_path(dir, &meta.generation_id))
         .map_err(|_| HistoryError::Incomplete(generation_id.to_string()))?;
-    if blob.len() != meta.sealed_bytes || !is_sealed_blob(&blob) {
+    if blob.len() != meta.sealed_bytes || hex_sha256(&blob) != meta.sealed_sha256 {
         return Err(HistoryError::Incomplete(generation_id.to_string()));
     }
     let plaintext = decrypt_blob(&blob, master_key).map_err(|_| HistoryError::DecryptFailed)?;
@@ -442,6 +464,230 @@ pub fn record_after_push(
     let staging = engine.staging_dir();
     let base = staging.parent().unwrap_or(staging);
     record_generation(&base.join(HISTORY_DIR_NAME), master_key, payloads)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::{LocalDirBackend, SyncEngine};
+    use crate::user_sync::push_allowlisted;
+
+    const KEY: &str = "session-sync-key";
+    const WRONG_KEY: &str = "another-session-key";
+
+    /// One host + settings + vault-refs payload bundle with parseable counts.
+    fn sample_payloads() -> BTreeMap<String, Vec<u8>> {
+        let mut payloads = BTreeMap::new();
+        payloads.insert(
+            ENTRY_HOSTS.to_string(),
+            b"[[hosts]]\nname = \"alpha\"\n".to_vec(),
+        );
+        payloads.insert(
+            ENTRY_SETTINGS.to_string(),
+            b"confirm_before_delete = true\n".to_vec(),
+        );
+        payloads.insert(
+            ENTRY_VAULT_REFS.to_string(),
+            br#"{"hosts_with_secret": ["alpha"]}"#.to_vec(),
+        );
+        payloads
+    }
+
+    fn hosts_only(payload: &[u8]) -> BTreeMap<String, Vec<u8>> {
+        BTreeMap::from([(ENTRY_HOSTS.to_string(), payload.to_vec())])
+    }
+
+    fn test_paths(root: &Path) -> ImportPaths {
+        ImportPaths {
+            hosts_toml: root.join("hosts.toml"),
+            config_toml: root.join("config.toml"),
+        }
+    }
+
+    #[test]
+    fn record_then_list_round_trip_with_non_secret_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let meta = record_generation(dir.path(), KEY, &sample_payloads()).expect("record");
+        assert_eq!(meta.counts.hosts, Some(1));
+        assert_eq!(meta.counts.settings, Some(1));
+        assert_eq!(meta.counts.vault_refs, Some(1));
+
+        let listed = list_history(dir.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0], meta);
+
+        // The sidecar carries counts/ids/timestamps only — no payload content.
+        let sidecar = std::fs::read_to_string(meta_path(dir.path(), &meta.generation_id))
+            .expect("sidecar readable");
+        assert!(!sidecar.contains("alpha"));
+        assert!(!sidecar.contains("confirm_before_delete"));
+    }
+
+    #[test]
+    fn retention_prunes_to_the_generation_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let policy = RetentionPolicy {
+            max_generations: 3,
+            max_total_bytes: u64::MAX,
+        };
+        for _ in 0..5 {
+            record_with_retention(dir.path(), KEY, &sample_payloads(), &policy).expect("record");
+        }
+        assert_eq!(list_history(dir.path()).len(), 3);
+    }
+
+    #[test]
+    fn retention_byte_guard_keeps_the_newest_generation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for _ in 0..4 {
+            record_generation(dir.path(), KEY, &sample_payloads()).expect("record");
+        }
+        // A byte cap smaller than any single blob still leaves exactly one —
+        // the newest generation is never pruned.
+        let removed = prune_history(
+            dir.path(),
+            &RetentionPolicy {
+                max_generations: usize::MAX,
+                max_total_bytes: 0,
+            },
+        );
+        assert!(removed >= 3);
+        assert_eq!(list_history(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn interrupted_writes_are_never_listed_or_restorable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Crash between the blob write and the sidecar write: blob, no marker.
+        std::fs::write(dir.path().join("gen-broken.blob.enc"), b"VSC1garbage").expect("plant blob");
+        // Leftover temp file of an interrupted atomic write.
+        std::fs::write(dir.path().join("gen-half.meta.json.tmp"), b"{").expect("plant tmp");
+        assert!(list_history(dir.path()).is_empty());
+        assert!(matches!(
+            verify_generation(dir.path(), "gen-broken", KEY),
+            Err(HistoryError::GenerationNotFound(_))
+        ));
+
+        // Recording a real generation sweeps the debris and lists only itself.
+        record_generation(dir.path(), KEY, &sample_payloads()).expect("record");
+        assert_eq!(list_history(dir.path()).len(), 1);
+        assert!(!dir.path().join("gen-broken.blob.enc").exists());
+        assert!(!dir.path().join("gen-half.meta.json.tmp").exists());
+    }
+
+    #[test]
+    fn wrong_key_fails_with_the_typed_decrypt_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let meta = record_generation(dir.path(), KEY, &sample_payloads()).expect("record");
+        match verify_generation(dir.path(), &meta.generation_id, WRONG_KEY) {
+            Err(HistoryError::DecryptFailed) => {}
+            other => panic!("expected typed DecryptFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn corruption_is_skipped_on_list_and_others_still_list() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let intact = record_generation(dir.path(), KEY, &sample_payloads()).expect("record");
+        let doomed = record_generation(dir.path(), KEY, &sample_payloads()).expect("record");
+        assert_eq!(list_history(dir.path()).len(), 2);
+
+        // Flip a byte inside the sealed blob: same length and valid envelope
+        // header, so only the recorded digest catches it — listing must skip,
+        // not crash, and verify must surface a typed error rather than panic.
+        let blob_file = blob_path(dir.path(), &doomed.generation_id);
+        let mut blob = std::fs::read(&blob_file).expect("blob readable");
+        let last = blob.len() - 1;
+        blob[last] ^= 0x01;
+        std::fs::write(&blob_file, blob).expect("corrupt blob");
+
+        let listed = list_history(dir.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].generation_id, intact.generation_id);
+        assert!(matches!(
+            verify_generation(dir.path(), &doomed.generation_id, KEY),
+            Err(HistoryError::Incomplete(_))
+        ));
+    }
+
+    #[test]
+    fn preview_makes_zero_modifications() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(local.path());
+        std::fs::write(&paths.hosts_toml, b"local drift").expect("plant local");
+
+        let meta =
+            record_generation(dir.path(), KEY, &hosts_only(b"remote snapshot")).expect("record");
+        let plan = preview_restore(dir.path(), &meta.generation_id, KEY, &paths).expect("preview");
+        assert_eq!(plan.changes.len(), 1);
+        assert!(matches!(
+            plan.changes[0].action,
+            ImportAction::Conflict { .. }
+        ));
+        // Nothing was written: local state is byte-identical, config untouched.
+        assert_eq!(
+            std::fs::read(&paths.hosts_toml).expect("hosts"),
+            b"local drift"
+        );
+        assert!(!paths.config_toml.exists());
+    }
+
+    #[test]
+    fn apply_refuses_destructive_plans_without_confirmation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(local.path());
+        std::fs::write(&paths.hosts_toml, b"local drift").expect("plant local");
+        let meta =
+            record_generation(dir.path(), KEY, &hosts_only(b"remote snapshot")).expect("record");
+
+        match apply_restore(dir.path(), &meta.generation_id, KEY, &paths, false) {
+            Err(HistoryError::NotConfirmed) => {}
+            other => panic!("expected typed NotConfirmed, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read(&paths.hosts_toml).expect("hosts"),
+            b"local drift"
+        );
+    }
+
+    #[test]
+    fn round_trip_record_preview_apply_restores_prior_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = tempfile::tempdir().expect("tempdir");
+        let paths = test_paths(local.path());
+        // Prior state, sealed as a restore point, then drifted locally.
+        std::fs::write(&paths.hosts_toml, b"state-A").expect("plant prior");
+        let meta = record_generation(dir.path(), KEY, &hosts_only(b"state-A")).expect("record");
+        std::fs::write(&paths.hosts_toml, b"state-B").expect("drift local");
+
+        let plan = preview_restore(dir.path(), &meta.generation_id, KEY, &paths).expect("preview");
+        assert_eq!(plan.conflicts().len(), 1);
+        assert_eq!(std::fs::read(&paths.hosts_toml).expect("hosts"), b"state-B");
+
+        let report =
+            apply_restore(dir.path(), &meta.generation_id, KEY, &paths, true).expect("apply");
+        assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
+        assert_eq!(std::fs::read(&paths.hosts_toml).expect("hosts"), b"state-A");
+    }
+
+    #[tokio::test]
+    async fn push_hook_seals_a_restore_point_after_success() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let engine = SyncEngine::new(tmp.path().join("sync").join("staging"));
+        let backend = LocalDirBackend::new(tmp.path().join("remote"));
+        let payloads = hosts_only(b"[[hosts]]\nname = \"alpha\"\n");
+
+        let pushed = push_allowlisted(&engine, &backend, KEY, &payloads)
+            .await
+            .expect("push");
+        assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
+
+        let listed = list_history(&tmp.path().join("sync").join(HISTORY_DIR_NAME));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].counts.hosts, Some(1));
+    }
 }
 
 /// How much sync history one machine keeps. Small caps on purpose: restore
