@@ -37,6 +37,8 @@ curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh
 
 The script detects your OS and architecture and installs the latest desktop build — into `/Applications` on macOS, your app menu on Linux. Want the terminal app instead, or both? `curl … | sh -s -- --tui` (or `--both`). Prefer clicking? Grab the file for your platform from [**Releases**](https://github.com/mwbreur/ValkyrieSSH/releases/latest).
 
+**macOS signing note:** Current DMGs are ad-hoc signed and are not notarized with Apple. Gatekeeper may warn or block the first launch. Only proceed with the official release after verifying its published checksum; if macOS blocks it, use the system's **Open Anyway** flow under **System Settings → Privacy & Security**.
+
 | Platform | File |
 |----------|------|
 | macOS Apple Silicon | `ValkyrieSSH-aarch64-apple-darwin.dmg` |
