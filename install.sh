@@ -94,6 +94,29 @@ detect_platform() {
     print_info "Detected platform: $TARGET"
 }
 
+# Release workflows publish a separate checksum manifest for Apple assets.
+checksum_manifest() {
+    if [ "$OS" = "Darwin" ]; then
+        printf '%s\n' "SHA256SUMS-macos"
+    else
+        printf '%s\n' "SHA256SUMS"
+    fi
+}
+
+# Download the selected checksum manifest using the same curl/wget fallback
+# as the release assets. Fail closed if it cannot be retrieved.
+download_checksum_manifest() {
+    _checksum_file="$1"
+    _checksum_url="https://github.com/$REPO/releases/download/$VERSION/$_checksum_file"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$_checksum_url" -o "$TMP_DIR/$_checksum_file"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$TMP_DIR/$_checksum_file" "$_checksum_url"
+    else
+        return 1
+    fi
+}
+
 # Get latest release version
 get_latest_release() {
     print_info "Fetching latest release version..."
@@ -151,7 +174,7 @@ download_and_install() {
     fi
 
     # Verify download integrity
-    SHA_URL="https://github.com/$REPO/releases/download/$VERSION/SHA256SUMS"
+    CHECKSUM_FILE="$(checksum_manifest)"
     echo "Verifying checksum..."
     # Pick whichever checksum tool is present: sha256sum on Linux, shasum on macOS.
     if command -v sha256sum >/dev/null 2>&1; then
@@ -162,16 +185,20 @@ download_and_install() {
         SHA_CHECK=""
     fi
     if [ -z "$SHA_CHECK" ]; then
-        echo "WARNING: no sha256 tool found — skipping verification"
-    elif curl -fsSL "$SHA_URL" -o "$TMP_DIR/SHA256SUMS" 2>/dev/null; then
-        (cd "$TMP_DIR" && grep "${ARCHIVE_NAME}.${ARCHIVE_EXT}" SHA256SUMS | $SHA_CHECK) || {
+        echo "ERROR: no SHA-256 tool found; refusing to install an unverified archive"
+        rm -rf "$TMP_DIR"
+        exit 1
+    elif ! download_checksum_manifest "$CHECKSUM_FILE"; then
+        echo "ERROR: Could not download $CHECKSUM_FILE; refusing to install an unverified archive"
+        rm -rf "$TMP_DIR"
+        exit 1
+    else
+        (cd "$TMP_DIR" && grep -F "  ${ARCHIVE_NAME}.${ARCHIVE_EXT}" "$CHECKSUM_FILE" | $SHA_CHECK) || {
             echo "ERROR: Checksum verification failed!"
             rm -rf "$TMP_DIR"
             exit 1
         }
         echo "Checksum verified ✓"
-    else
-        echo "WARNING: Could not download SHA256SUMS — skipping verification"
     fi
 
     print_info "Extracting archive..."
@@ -311,16 +338,19 @@ download_release_asset() {
     else
         _sha_check=""
     fi
+    _checksum_file="$(checksum_manifest)"
     if [ -z "$_sha_check" ]; then
-        print_warning "no sha256 tool found — skipping verification"
-    elif curl -fsSL "https://github.com/$REPO/releases/download/$VERSION/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS" 2>/dev/null; then
-        (cd "$TMP_DIR" && grep " ${_name}\$" SHA256SUMS | $_sha_check) || {
+        print_error "no SHA-256 tool found; refusing to install an unverified asset"
+        return 1
+    elif ! download_checksum_manifest "$_checksum_file"; then
+        print_error "Could not download $_checksum_file; refusing to install an unverified asset"
+        return 1
+    else
+        (cd "$TMP_DIR" && grep " ${_name}\$" "$_checksum_file" | $_sha_check) || {
             print_error "Checksum verification failed for $_name"
             return 1
         }
         print_success "Checksum verified"
-    else
-        print_warning "Could not download SHA256SUMS — skipping verification"
     fi
 }
 
