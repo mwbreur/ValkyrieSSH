@@ -1575,7 +1575,10 @@ mod tests {
             .get(&format!("{MANIFEST_ENTRY}.vsc1"))
             .cloned()
             .expect("manifest object");
-        assert!(stored.starts_with(&MAGIC), "mirror must be a sealed envelope");
+        assert!(
+            stored.starts_with(&MAGIC),
+            "mirror must be a sealed envelope"
+        );
         let text = String::from_utf8_lossy(&stored);
         assert!(!text.contains("hosts"), "plaintext entry ids must not leak");
 
