@@ -850,7 +850,10 @@ mod tests {
         };
 
         let plan = plan_import(&manifest, &BTreeMap::new(), &paths);
-        assert!(plan.changes.iter().all(|change| change.entry_id != ENTRY_VAULT_REFS));
+        assert!(plan
+            .changes
+            .iter()
+            .all(|change| change.entry_id != ENTRY_VAULT_REFS));
         apply_import(&plan, &BTreeMap::new(), &paths, false).expect("apply");
 
         assert_eq!(
