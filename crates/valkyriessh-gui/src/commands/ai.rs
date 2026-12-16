@@ -367,7 +367,7 @@ mod tests {
         ] {
             let err = provider_settings(true, bad, "llama3", 30, 512)
                 .expect_err("an unusable endpoint must be rejected");
-            assert!(err.message.contains("http://"), "{}", err.message);
+            assert!(err.message.contains("HTTPS"), "{}", err.message);
         }
     }
 
