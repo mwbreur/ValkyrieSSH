@@ -1906,7 +1906,17 @@ conflictCount: number;
 /**
  * True when at least one change would modify local state.
  */
-hasLocalChanges: boolean }
+hasLocalChanges: boolean; 
+/**
+ * Allowlisted categories this operation carries — the `[cloud-sync]
+ * sync_entries` preference narrowed by the hard allowlist (issue #151).
+ */
+selectedEntries: string[]; 
+/**
+ * Allowlisted categories deselected on this machine: never pulled,
+ * decrypted or applied; their remote copies are retained.
+ */
+skippedEntries: string[] }
 /**
  * What one manual push achieved, split so the UI can show a clean success, a
  * partial success with warnings, or an error — and whether a local restore

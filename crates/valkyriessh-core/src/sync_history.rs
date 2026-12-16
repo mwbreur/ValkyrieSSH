@@ -39,8 +39,8 @@ use crate::sync::{
     atomic_write_file, decrypt_blob, encrypt_blob, is_sealed_blob, Manifest, SyncEngine,
 };
 use crate::user_sync::{
-    apply_import, plan_import, ImportAction, ImportPaths, ImportReport, SyncPlan, ENTRY_HOSTS,
-    ENTRY_SETTINGS, ENTRY_VAULT_REFS,
+    apply_import, plan_import, ImportAction, ImportPaths, ImportReport, SyncPlan, SyncSelection,
+    ENTRY_HOSTS, ENTRY_SETTINGS, ENTRY_VAULT_REFS,
 };
 
 /// Sibling of the staging folder (`…/sync/history`) that holds restore points.
@@ -419,7 +419,14 @@ pub fn preview_restore(
     paths: &ImportPaths,
 ) -> HistoryResult<SyncPlan> {
     let payloads = verify_generation(dir, generation_id, master_key)?;
-    Ok(plan_import(&Manifest::default(), &payloads, paths))
+    // A restore previews the whole sealed generation: selective sync narrows
+    // steady-state pull/push (issue #151), not what a generation carries.
+    Ok(plan_import(
+        &Manifest::default(),
+        &payloads,
+        paths,
+        &SyncSelection::all(),
+    ))
 }
 
 /// Restore a generation through the *same* transaction engine path as an import:

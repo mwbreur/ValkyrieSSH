@@ -147,6 +147,12 @@ pub struct GuiState {
     /// can seal rounds without asking again (§1 invariant 2). Never written to config,
     /// disk, or logs; gone when the process exits. `None` until first entered.
     sync_key: Arc<Mutex<Option<String>>>,
+    /// Fingerprint of the import plan the user last confirmed through Preview
+    /// (issue #150): memory only, per run. `sync_apply` recomputes the effective
+    /// plan and proceeds only while it matches this fingerprint — a changed plan
+    /// demands a fresh preview instead of silently applying something else.
+    /// Cleared after a successful apply; gone when the process exits.
+    preview_fingerprint: Arc<Mutex<Option<String>>>,
     /// Shared engine channel the bridge drains; cloned to `PollManager`/`PtyManager`.
     engine_tx: mpsc::Sender<CoreEvent>,
 }
@@ -177,6 +183,7 @@ impl GuiState {
             )),
             vault_declined: AtomicBool::new(false),
             sync_key: Arc::new(Mutex::new(None)),
+            preview_fingerprint: Arc::new(Mutex::new(None)),
             engine_tx,
         }
     }
@@ -206,6 +213,32 @@ impl GuiState {
             .lock()
             .expect("sync-key lock poisoned")
             .clone()
+    }
+
+    /// Record the fingerprint of the plan just previewed (issue #150). Memory
+    /// only — never persisted; `sync_apply` binds its confirmation to it.
+    pub fn set_preview_fingerprint(&self, fingerprint: &str) {
+        *self
+            .preview_fingerprint
+            .lock()
+            .expect("preview-fingerprint lock poisoned") = Some(fingerprint.to_string());
+    }
+
+    /// Snapshot of the previewed-plan fingerprint, if a preview ran this run.
+    pub fn preview_fingerprint(&self) -> Option<String> {
+        self.preview_fingerprint
+            .lock()
+            .expect("preview-fingerprint lock poisoned")
+            .clone()
+    }
+
+    /// Drop the fingerprint after a successful apply: a second apply needs a
+    /// fresh preview, because local state just moved.
+    pub fn clear_preview_fingerprint(&self) {
+        *self
+            .preview_fingerprint
+            .lock()
+            .expect("preview-fingerprint lock poisoned") = None;
     }
 
     /// Snapshot the cached hosts as wire DTOs (secret fields dropped by the map).

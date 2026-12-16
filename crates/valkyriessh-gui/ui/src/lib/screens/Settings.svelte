@@ -1196,6 +1196,12 @@ async function saveGeneral() {
                   </li>
                 {/each}
               </ul>
+              {#if syncPreviewResult.skippedEntries.length > 0}
+                <p class="text-xs text-muted">
+                  Syncing {syncPreviewResult.selectedEntries.join(', ')} — skipped per your
+                  selective-sync settings: {syncPreviewResult.skippedEntries.join(', ')} (kept remote-only).
+                </p>
+              {/if}
               {#if syncPreviewResult.conflictCount > 0}
                 <p class="text-xs text-status-warn">
                   {syncPreviewResult.conflictCount} conflict(s) — local copies were edited since the last

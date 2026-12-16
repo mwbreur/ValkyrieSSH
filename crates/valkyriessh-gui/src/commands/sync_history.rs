@@ -73,6 +73,13 @@ fn preview_dto(plan: &valkyriessh_core::user_sync::SyncPlan) -> SyncPreviewDto {
             .collect(),
         conflict_count: plan.conflicts().len(),
         has_local_changes: plan.has_local_changes(),
+        // A restore previews the whole sealed generation; selective sync narrows
+        // steady-state pull/push (issue #151), not what a generation carries.
+        selected_entries: valkyriessh_core::user_sync::allowed_entry_ids()
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect(),
+        skipped_entries: Vec::new(),
     }
 }
 

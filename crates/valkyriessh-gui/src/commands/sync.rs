@@ -16,12 +16,10 @@ use valkyriessh_core::config::app_config::{
     load_app_config, save_cloud_sync_config, CloudSyncConfig,
 };
 use valkyriessh_core::event::CoreEvent;
-use valkyriessh_core::sync::{
-    backend_from_config, load_manifest, staging_dir, Manifest, SyncBackend, SyncEngine,
-};
+use valkyriessh_core::sync::{backend_from_config, staging_dir, SyncBackend, SyncEngine};
 use valkyriessh_core::user_sync::{
-    apply_import, build_export_bundle, plan_import, pull_payloads, push_selected, ImportAction,
-    ImportPaths, SyncedSettings,
+    apply_import, build_export_bundle, build_import_snapshot, push_selected,
+    require_matching_preview, ImportAction, ImportPaths, SyncSelection, SyncedSettings,
 };
 
 /// The current `[cloud-sync]` configuration for the settings screen. The sync key
@@ -74,6 +72,12 @@ pub struct SyncPreviewDto {
     pub conflict_count: usize,
     /// True when at least one change would modify local state.
     pub has_local_changes: bool,
+    /// Allowlisted categories this operation carries — the `[cloud-sync]
+    /// sync_entries` preference narrowed by the hard allowlist (issue #151).
+    pub selected_entries: Vec<String>,
+    /// Allowlisted categories deselected on this machine: never pulled,
+    /// decrypted or applied; their remote copies are retained.
+    pub skipped_entries: Vec<String>,
 }
 
 /// Outcome of an applied import — reported to the user verbatim.
@@ -293,25 +297,24 @@ pub async fn sync_preview(
     // task can seal rounds without asking again — never persisted (§1 invariant 2).
     state.set_sync_key(&master_key);
     let (engine, backend) = sync_engine()?;
-    // Issue #97: plan against the *merged* state — local staging plus whatever
-    // the remote manifest mirror says other devices did. The fetch degrades to
-    // None on a wrong key or corruption, so preview still works offline.
-    let remote = engine
-        .fetch_remote_manifest(backend.as_ref(), &master_key)
-        .await
-        .map_err(|e| e.to_string())?;
-    let local = load_manifest(engine.staging_dir()).map_err(|e| e.to_string())?;
-    let manifest = match remote {
-        Some(remote) => Manifest::merge(&local, &remote),
-        None => local,
-    };
-    let payloads = pull_payloads(&engine, backend.as_ref(), &master_key)
-        .await
-        .map_err(|e| e.to_string())?;
+    // Issue #151: the sanitized selection is loaded once per operation and rides
+    // through fetch, pull, planning and apply alike — a deselected category is
+    // never downloaded or decrypted and stays remote-only.
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    let selection = SyncSelection::from_sync_entries(&app.cloud_sync.sync_entries);
     let paths = ImportPaths::from_platform().map_err(|e| e.to_string())?;
-    let plan = plan_import(&manifest, &payloads, &paths);
+    // Issue #150: preview and apply build their view through the *same* snapshot —
+    // remote manifest merged newest-wins with local staging (issue #97), selected
+    // payloads pulled against it, and the plan derived from both. The fingerprint
+    // recorded here binds apply to exactly this plan.
+    let snapshot =
+        build_import_snapshot(&engine, backend.as_ref(), &master_key, &selection, &paths)
+            .await
+            .map_err(|e| e.to_string())?;
+    state.set_preview_fingerprint(&snapshot.fingerprint);
     Ok(SyncPreviewDto {
-        changes: plan
+        changes: snapshot
+            .plan
             .changes
             .iter()
             .map(|change| SyncChangeDto {
@@ -320,8 +323,10 @@ pub async fn sync_preview(
                 is_conflict: matches!(change.action, ImportAction::Conflict { .. }),
             })
             .collect(),
-        conflict_count: plan.conflicts().len(),
-        has_local_changes: plan.has_local_changes(),
+        conflict_count: snapshot.plan.conflicts().len(),
+        has_local_changes: snapshot.plan.has_local_changes(),
+        selected_entries: selection.selected.clone(),
+        skipped_entries: selection.skipped.clone(),
     })
 }
 
@@ -338,17 +343,30 @@ pub async fn sync_apply(
 ) -> Result<SyncImportReportDto, String> {
     state.set_sync_key(&master_key); // session memory only (issue #99)
     let (engine, backend) = sync_engine()?;
-    let payloads = pull_payloads(&engine, backend.as_ref(), &master_key)
-        .await
+    // Issue #151: the same selection preview used — apply can never import a
+    // deselected category even if remote state carries it.
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    let selection = SyncSelection::from_sync_entries(&app.cloud_sync.sync_entries);
+    let paths = ImportPaths::from_platform().map_err(|e| e.to_string())?;
+    // Issue #150: recompute the effective snapshot through the exact path preview
+    // used and refuse to apply anything whose fingerprint differs from the one the
+    // user confirmed — no silent drift between preview and apply, nothing written.
+    let snapshot =
+        build_import_snapshot(&engine, backend.as_ref(), &master_key, &selection, &paths)
+            .await
+            .map_err(|e| e.to_string())?;
+    require_matching_preview(state.preview_fingerprint().as_deref(), &snapshot)
         .map_err(|e| e.to_string())?;
     // Planning and applying touch the disk (atomic writes + the config
     // transaction lock) — blocking work on a blocking task (§3.4).
     let report = tauri::async_runtime::spawn_blocking(move || {
-        let manifest = load_manifest(engine.staging_dir()).map_err(|e| e.to_string())?;
-        let paths = ImportPaths::from_platform().map_err(|e| e.to_string())?;
-        let plan = plan_import(&manifest, &payloads, &paths);
-        let report =
-            apply_import(&plan, &payloads, &paths, confirm_conflicts).map_err(|e| e.to_string())?;
+        let report = apply_import(
+            &snapshot.plan,
+            &snapshot.payloads,
+            &paths,
+            confirm_conflicts,
+        )
+        .map_err(|e| e.to_string())?;
         Ok::<SyncImportReportDto, String>(SyncImportReportDto {
             applied: report.applied,
             skipped: report.skipped,
@@ -356,6 +374,9 @@ pub async fn sync_apply(
     })
     .await
     .map_err(|e| format!("sync apply task failed: {e}"))??;
+    // The fingerprint dies with the applied plan: local state just moved, so a
+    // second apply demands a fresh preview.
+    state.clear_preview_fingerprint();
     Ok(report)
 }
 

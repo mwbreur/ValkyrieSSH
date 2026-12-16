@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::app_config::{persist_config_at, ConfirmationsConfig, UiConfig};
 use crate::config::vault::SecretStore;
 use crate::ssh::client::{Host, HostSource};
-use crate::sync::{atomic_write_file, decrypt_blob, Manifest, SyncEngine};
+use crate::sync::{atomic_write_file, decrypt_blob, load_manifest, Manifest, SyncEngine};
 
 /// The complete set of entry ids that may ever sync (design doc §1). Any id
 /// outside this list is rejected by [`push_allowlisted`] and ignored on import.
@@ -43,6 +43,59 @@ pub const ENTRY_VAULT_REFS: &str = "vault-refs";
 /// Every allowlisted entry id, in a stable order.
 pub fn allowed_entry_ids() -> &'static [&'static str] {
     &[ENTRY_HOSTS, ENTRY_SETTINGS, ENTRY_VAULT_REFS]
+}
+
+/// The sanitized selective-sync selection for ONE operation (issues #98/#151):
+/// the allowlist narrowed to what this machine chose to sync. Built once per
+/// preview/apply/pull and passed through every stage, so pull, conflict
+/// planning and apply can never disagree about what the operation carries.
+/// Deselected categories stay remote-only: their payloads are never downloaded
+/// or decrypted, no tombstones are generated for them, and neither local nor
+/// remote data is deleted just because a category is unchecked. The allowlist
+/// stays the hard security boundary — [`Self::from_sync_entries`] can only ever
+/// narrow it, never widen it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncSelection {
+    /// Allowlisted ids this operation carries, in canonical order.
+    pub selected: Vec<String>,
+    /// Allowlisted ids the user deselected — skipped by pull, preview and apply.
+    pub skipped: Vec<String>,
+}
+
+impl SyncSelection {
+    /// Every allowlisted category selected (the pre-#98 behavior; restore
+    /// previews and selection-insensitive tests use this).
+    pub fn all() -> Self {
+        Self {
+            selected: allowed_entry_ids()
+                .iter()
+                .map(|id| (*id).to_string())
+                .collect(),
+            skipped: Vec::new(),
+        }
+    }
+
+    /// Build from the raw `[cloud-sync] sync_entries` preference. Ids outside
+    /// the allowlist are ignored (they can never ride); duplicates and empties
+    /// collapse; the result is always a subset of [`allowed_entry_ids`].
+    pub fn from_sync_entries(sync_entries: &[String]) -> Self {
+        let selected: Vec<String> = allowed_entry_ids()
+            .iter()
+            .filter(|id| sync_entries.iter().any(|e| e.trim() == **id))
+            .map(|id| (*id).to_string())
+            .collect();
+        let skipped: Vec<String> = allowed_entry_ids()
+            .iter()
+            .filter(|id| !selected.iter().any(|s| s == *id))
+            .map(|id| (*id).to_string())
+            .collect();
+        Self { selected, skipped }
+    }
+
+    /// Whether `entry_id` rides this operation (allowlisted AND selected).
+    pub fn is_selected(&self, entry_id: &str) -> bool {
+        self.selected.iter().any(|id| id == entry_id)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -471,8 +524,11 @@ impl ImportPaths {
     }
 }
 
-/// Decide, per allowlisted entry, what an import would do locally. Pure — no
+/// Decide, per *selected* entry, what an import would do locally. Pure — no
 /// writes happen here, which is exactly what makes the preview trustworthy.
+/// Issue #151: only ids in `selection` are planned — a deselected category
+/// never reaches local state, not even via a remote tombstone (deselection
+/// retains remote data; it never deletes anything).
 ///
 /// `payloads` are the decrypted incoming payloads (allowlisted ids only; other
 /// ids are ignored). Tombstoned ids in `manifest` (merged newest-wins) become
@@ -482,10 +538,10 @@ pub fn plan_import(
     manifest: &Manifest,
     payloads: &BTreeMap<String, Vec<u8>>,
     paths: &ImportPaths,
+    selection: &SyncSelection,
 ) -> SyncPlan {
     let mut plan = SyncPlan::default();
-    for id in allowed_entry_ids().iter() {
-        let entry_id = *id;
+    for entry_id in selection.selected.iter().map(|id| id.as_str()) {
         // Vault references are informational only: they never map to a local
         // file, even when a remote manifest contains a tombstone for them.
         // Handle them before tombstones so they can never resolve to config.toml.
@@ -630,21 +686,128 @@ fn write_local(entry_id: &str, payload: &[u8], paths: &ImportPaths) -> Result<()
 // Convenience: pull + plan in one call (used by the Tauri/TUI surfaces)
 // ---------------------------------------------------------------------------
 
-/// Pull every allowlisted entry through `engine`/`backend` and return the
-/// decrypted payloads. The per-session sync key is only borrowed here; absent
-/// blobs are simply skipped; wrong keys surface as pull_entry's decrypt error.
+/// Pull every *selected* entry through `engine`/`backend` and return the
+/// decrypted payloads (issue #151). A deselected category is never downloaded
+/// — and therefore never decrypted either. The per-session sync key is only
+/// borrowed here; absent blobs are simply skipped; wrong keys surface as
+/// pull_entry's decrypt error.
 pub async fn pull_payloads(
     engine: &SyncEngine,
     backend: &dyn crate::sync::SyncBackend,
     master_key: &str,
+    selection: &SyncSelection,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut payloads = BTreeMap::new();
     for id in allowed_entry_ids() {
+        if !selection.is_selected(id) {
+            continue; // deselected: never downloaded, never decrypted (#151)
+        }
         if let Some(plaintext) = engine.pull_entry(backend, id, master_key).await? {
             payloads.insert((*id).to_string(), plaintext);
         }
     }
     Ok(payloads)
+}
+
+/// The effective import at one moment in time (issue #150): the canonical
+/// merged manifest, the selected payloads pulled against it, the plan derived
+/// from both — and a fingerprint binding all three. `sync_preview` and
+/// `sync_apply` build their view through [`build_import_snapshot`] alone, so
+/// the plan applied is always exactly the plan that was previewed.
+#[derive(Debug, Clone)]
+pub struct ImportSnapshot {
+    /// Local staging merged newest-wins with the remote manifest mirror.
+    pub manifest: Manifest,
+    /// Decrypted payloads for the selected entries only.
+    pub payloads: BTreeMap<String, Vec<u8>>,
+    /// What an import would do locally against `manifest` + `payloads`.
+    pub plan: SyncPlan,
+    /// Stable fingerprint of selection + merged-manifest versions + planned
+    /// actions (conflict entries carry their local digest).
+    pub fingerprint: String,
+}
+
+/// Build the canonical import snapshot (issues #150/#97): fetch the remote
+/// manifest mirror (degrading to local-only on a wrong key or corruption),
+/// merge it newest-wins with local staging, pull ONLY the selected entries'
+/// payloads, and plan against the merged state. Both preview and apply ride
+/// this single path so they can never diverge.
+pub async fn build_import_snapshot(
+    engine: &SyncEngine,
+    backend: &dyn crate::sync::SyncBackend,
+    master_key: &str,
+    selection: &SyncSelection,
+    paths: &ImportPaths,
+) -> Result<ImportSnapshot> {
+    let remote = engine.fetch_remote_manifest(backend, master_key).await?;
+    let local = load_manifest(engine.staging_dir())?;
+    let manifest = match remote {
+        Some(remote) => Manifest::merge(&local, &remote),
+        None => local,
+    };
+    let payloads = pull_payloads(engine, backend, master_key, selection).await?;
+    let plan = plan_import(&manifest, &payloads, paths, selection);
+    let fingerprint = snapshot_fingerprint(selection, &manifest, &plan);
+    Ok(ImportSnapshot {
+        manifest,
+        payloads,
+        plan,
+        fingerprint,
+    })
+}
+
+/// Stable fingerprint binding a confirmed preview to the exact effective plan
+/// (issue #150): the selection, every merged-manifest entry version (id,
+/// version_ms, digest, tombstone flag) and every planned action — conflict
+/// entries carry their local digest, so confirmation is bound to the exact
+/// entries + versions the preview showed. Deterministic: identical state
+/// always yields the same fingerprint.
+fn snapshot_fingerprint(selection: &SyncSelection, manifest: &Manifest, plan: &SyncPlan) -> String {
+    let mut canonical = format!(
+        "selected={};skipped={}",
+        selection.selected.join(","),
+        selection.skipped.join(",")
+    );
+    for entry in &manifest.entries {
+        // merge sorts by id, so iteration order is deterministic.
+        canonical.push_str(&format!(
+            "|{}:{}:{}:{}",
+            entry.id, entry.version_ms, entry.sha256, entry.deleted
+        ));
+    }
+    for change in &plan.changes {
+        let tag = match &change.action {
+            ImportAction::Create => "create".to_string(),
+            ImportAction::Unchanged => "unchanged".to_string(),
+            ImportAction::Overwrite => "overwrite".to_string(),
+            ImportAction::Conflict { local_digest } => format!("conflict:{local_digest}"),
+            ImportAction::Delete => "delete".to_string(),
+            ImportAction::ReferenceOnly => "reference".to_string(),
+        };
+        canonical.push_str(&format!("|{}:{}", change.entry_id, tag));
+    }
+    hex_sha256(canonical.as_bytes())
+}
+
+/// Issue #150 gate: apply proceeds only against a recomputed snapshot whose
+/// fingerprint equals the one captured when the user confirmed the preview.
+/// A changed plan (remote moved, local drifted, selection retuned) means the
+/// user never saw what would happen — demand a fresh preview instead of
+/// silently applying a different plan. Nothing is written on rejection.
+pub fn require_matching_preview(
+    previewed_fingerprint: Option<&str>,
+    snapshot: &ImportSnapshot,
+) -> Result<()> {
+    match previewed_fingerprint {
+        None => anyhow::bail!(
+            "sync apply requires a Preview first — no previewed plan is on record for this run"
+        ),
+        Some(previewed) if previewed == snapshot.fingerprint => Ok(()),
+        Some(_) => anyhow::bail!(
+            "the effective import plan changed since the preview (remote or local state moved) \
+             — run Preview again and confirm the new plan; nothing was applied"
+        ),
+    }
 }
 
 /// Record a deletion so other devices see it: tombstone under the engine's
@@ -1098,7 +1261,7 @@ mod tests {
 
         // No manifest entry → the local file counts as drifted → conflict.
         let empty = Manifest::default();
-        let plan = plan_import(&empty, &payloads, &paths);
+        let plan = plan_import(&empty, &payloads, &paths, &SyncSelection::all());
         let hosts_change = plan
             .changes
             .iter()
@@ -1125,7 +1288,7 @@ mod tests {
                 1_700_000_000_000,
             )],
         };
-        let plan2 = plan_import(&manifest, &payloads, &paths);
+        let plan2 = plan_import(&manifest, &payloads, &paths, &SyncSelection::all());
         assert!(matches!(
             plan2
                 .changes
@@ -1151,7 +1314,7 @@ mod tests {
                 1_700_000_000_000,
             )],
         };
-        let plan = plan_import(&manifest, &BTreeMap::new(), &paths);
+        let plan = plan_import(&manifest, &BTreeMap::new(), &paths, &SyncSelection::all());
         assert!(matches!(
             plan.changes
                 .iter()
@@ -1181,7 +1344,7 @@ mod tests {
             )],
         };
 
-        let plan = plan_import(&manifest, &BTreeMap::new(), &paths);
+        let plan = plan_import(&manifest, &BTreeMap::new(), &paths, &SyncSelection::all());
         assert!(plan
             .changes
             .iter()
@@ -1229,7 +1392,7 @@ mod tests {
             .into_iter()
             .collect();
         let manifest = Manifest::default();
-        let plan = plan_import(&manifest, &plan_payloads, &paths);
+        let plan = plan_import(&manifest, &plan_payloads, &paths, &SyncSelection::all());
         assert!(matches!(
             plan.changes
                 .iter()
@@ -1260,5 +1423,480 @@ mod tests {
             !msg.contains("right-key") && !msg.contains("payload"),
             "error must not carry secrets: {msg}"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Issue #151 — selective-sync selection enforced on pull/preview/apply
+    // -----------------------------------------------------------------------
+
+    /// Test double (issue #151): records every entry id a pull touches, so a
+    /// test can prove a deselected payload was never downloaded at all.
+    struct RecordingBackend {
+        inner: crate::sync::LocalDirBackend,
+        pulled: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl RecordingBackend {
+        fn new(root: impl Into<PathBuf>) -> Self {
+            Self {
+                inner: crate::sync::LocalDirBackend::new(root),
+                pulled: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+
+        fn pulled_ids(&self) -> Vec<String> {
+            self.pulled.lock().expect("recorder lock").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SyncBackend for RecordingBackend {
+        async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()> {
+            self.inner.push(entry_id, blob).await
+        }
+
+        async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>> {
+            self.pulled
+                .lock()
+                .expect("recorder lock")
+                .push(entry_id.to_string());
+            self.inner.pull(entry_id).await
+        }
+
+        async fn pull_versioned(&self, entry_id: &str) -> Result<Option<crate::sync::StoredBlob>> {
+            self.pulled
+                .lock()
+                .expect("recorder lock")
+                .push(entry_id.to_string());
+            self.inner.pull_versioned(entry_id).await
+        }
+
+        async fn push_conditional(
+            &self,
+            entry_id: &str,
+            blob: &[u8],
+            expected: Option<&str>,
+        ) -> Result<bool> {
+            self.inner.push_conditional(entry_id, blob, expected).await
+        }
+    }
+
+    /// Table-driven (issue #151): for each allowlisted category — hosts,
+    /// settings, vault-refs — deselecting it removes it from push, pull,
+    /// preview and apply alike, while the remote copy is retained: no
+    /// tombstone is generated and nothing local or remote is deleted.
+    #[tokio::test]
+    async fn deselected_categories_never_reach_push_pull_preview_or_apply() {
+        for deselected in [ENTRY_HOSTS, ENTRY_SETTINGS, ENTRY_VAULT_REFS] {
+            let dir = std::env::temp_dir()
+                .join(format!("vsk-selective-{deselected}-{}", std::process::id()));
+            std::fs::create_dir_all(dir.join("staging-a")).expect("staging a");
+            std::fs::create_dir_all(dir.join("staging-b")).expect("staging b");
+            let backend_root = dir.join("backend");
+            let backend = crate::sync::LocalDirBackend::new(&backend_root);
+
+            // Device A pushes all three categories and mirrors the manifest.
+            let remote_engine = SyncEngine::new(dir.join("staging-a"));
+            let all = SyncSelection::all();
+            push_selected(
+                &remote_engine,
+                &backend,
+                "session-key",
+                &all.selected,
+                &three_entry_bundle(),
+            )
+            .await
+            .expect("device A push");
+            remote_engine
+                .push_manifest_mirror(&backend, "session-key")
+                .await
+                .expect("mirror");
+
+            // This machine B deselects one category; local files exist for the
+            // file-backed categories so we can prove they stay untouched.
+            // The seeds carry exactly what is already synced, so plan_import
+            // classifies them Unchanged and apply writes nothing — no drift
+            // means no confirmation needed (#150 keeps drifted locals behind
+            // an explicit confirm; that path has its own regression tests).
+            let local_engine = SyncEngine::new(dir.join("staging-b"));
+            let paths = temp_paths(&format!("selective-{deselected}-{}", std::process::id()));
+            let bundle = three_entry_bundle();
+            std::fs::write(&paths.hosts_toml, &bundle[ENTRY_HOSTS]).expect("seed hosts");
+            std::fs::write(&paths.config_toml, &bundle[ENTRY_SETTINGS]).expect("seed config");
+            let selection = SyncSelection::from_sync_entries(
+                &all.selected
+                    .iter()
+                    .filter(|id| *id != deselected)
+                    .cloned()
+                    .collect::<Vec<String>>(),
+            );
+            assert!(selection.skipped.iter().any(|id| id == deselected));
+
+            // Push surface: the deselected id never rides.
+            let outcome = push_selected(
+                &local_engine,
+                &backend,
+                "session-key",
+                &selection.selected,
+                &three_entry_bundle(),
+            )
+            .await
+            .expect("selective push");
+            assert!(
+                !outcome.pushed.iter().any(|id| id == deselected),
+                "{deselected} must not push when deselected: {:?}",
+                outcome.pushed
+            );
+
+            // Pull surface: never downloaded — and therefore never decrypted.
+            let recorder = RecordingBackend::new(backend_root.clone());
+            let payloads = pull_payloads(&local_engine, &recorder, "session-key", &selection)
+                .await
+                .expect("pull");
+            assert!(
+                !payloads.contains_key(deselected),
+                "{deselected} must not be pulled when deselected"
+            );
+            for pulled in recorder.pulled_ids() {
+                if allowed_entry_ids().contains(&pulled.as_str()) {
+                    assert!(
+                        selection.is_selected(&pulled),
+                        "unselected {pulled} was downloaded"
+                    );
+                }
+            }
+
+            // Preview surface: the canonical snapshot plans nothing for it.
+            let snapshot =
+                build_import_snapshot(&local_engine, &recorder, "session-key", &selection, &paths)
+                    .await
+                    .expect("snapshot");
+            assert!(
+                snapshot
+                    .plan
+                    .changes
+                    .iter()
+                    .all(|change| change.entry_id != deselected),
+                "{deselected} must not be planned when deselected"
+            );
+
+            // Apply surface: nothing applied for it; local state untouched.
+            let report =
+                apply_import(&snapshot.plan, &snapshot.payloads, &paths, false).expect("apply");
+            assert!(
+                !report.applied.iter().any(|id| id == deselected),
+                "{deselected} must not apply when deselected"
+            );
+            assert_eq!(
+                std::fs::read(&paths.hosts_toml).unwrap(),
+                bundle[ENTRY_HOSTS]
+            );
+            assert_eq!(
+                std::fs::read(&paths.config_toml).unwrap(),
+                bundle[ENTRY_SETTINGS]
+            );
+
+            // Deselection semantics: remote data retained — the blob is still
+            // stored and the mirror entry is present, NOT tombstoned.
+            let mirror = local_engine
+                .fetch_remote_manifest(&backend, "session-key")
+                .await
+                .expect("fetch mirror")
+                .expect("mirror present");
+            let entry = mirror
+                .entries
+                .iter()
+                .find(|e| e.id == deselected)
+                .expect("remote entry retained");
+            assert!(
+                !entry.deleted,
+                "deselection must never generate a tombstone"
+            );
+            let stored: Vec<String> = std::fs::read_dir(&backend_root)
+                .expect("backend readable")
+                .map(|e| e.expect("entry").file_name().to_string_lossy().to_string())
+                .collect();
+            assert!(
+                stored.iter().any(|f| f.contains(deselected)),
+                "remote blob must be retained: {stored:?}"
+            );
+
+            std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Issue #150 — apply against the same merged manifest shown in preview
+    // -----------------------------------------------------------------------
+
+    /// Fixture: two devices sharing one backend. `remote_engine` stands in for
+    /// whatever another device pushed; `local_engine` is this machine's staging.
+    fn import_fixture(
+        tag: &str,
+    ) -> (
+        std::path::PathBuf,
+        SyncEngine,
+        SyncEngine,
+        crate::sync::LocalDirBackend,
+    ) {
+        let dir = std::env::temp_dir().join(format!("vsk-150-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("staging-a")).expect("staging a");
+        std::fs::create_dir_all(dir.join("staging-b")).expect("staging b");
+        let backend = crate::sync::LocalDirBackend::new(dir.join("backend"));
+        let remote_engine = SyncEngine::new(dir.join("staging-a"));
+        let local_engine = SyncEngine::new(dir.join("staging-b"));
+        (dir, remote_engine, local_engine, backend)
+    }
+
+    /// Issue #150 — preview and apply agree: a remote-only entry is planned as
+    /// Create by the canonical snapshot, applying that same snapshot writes
+    /// exactly what the preview showed, and a fresh preview then sees Unchanged.
+    #[tokio::test]
+    async fn remote_only_entry_is_planned_and_applied_identically() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("agree");
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"remote hosts v2", "session-key")
+            .await
+            .expect("push");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror");
+
+        let paths = temp_paths(&format!("150-agree-{}", std::process::id()));
+        let selection = SyncSelection::all();
+        let snapshot =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot");
+        let change = snapshot
+            .plan
+            .changes
+            .iter()
+            .find(|c| c.entry_id == ENTRY_HOSTS)
+            .expect("hosts planned");
+        assert!(matches!(change.action, ImportAction::Create));
+        // The merged manifest carries the remote version — preview saw remote state.
+        assert!(snapshot
+            .manifest
+            .entries
+            .iter()
+            .any(|e| e.id == ENTRY_HOSTS && !e.deleted));
+
+        require_matching_preview(Some(&snapshot.fingerprint), &snapshot).expect("binding holds");
+        let report =
+            apply_import(&snapshot.plan, &snapshot.payloads, &paths, false).expect("apply");
+        assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
+        assert_eq!(
+            std::fs::read(&paths.hosts_toml).unwrap(),
+            b"remote hosts v2"
+        );
+
+        // A fresh preview of the same state now classifies it Unchanged — the
+        // applied result is exactly what was confirmed, no drift.
+        let after =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot after apply");
+        assert!(matches!(
+            after
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Unchanged
+        ));
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Issue #150 — a remote tombstone surfaces as Delete in the preview and is
+    /// applied ONLY when the recomputed plan matches the confirmed fingerprint;
+    /// with any mismatch nothing is touched, and the remote blob stays put.
+    #[tokio::test]
+    async fn remote_tombstone_applies_only_after_matching_confirmation() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("tombstone");
+        // Device A syncs hosts, then tombstones it and mirrors the tombstone.
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"remote copy", "session-key")
+            .await
+            .expect("push");
+        remote_engine
+            .push_tombstone(ENTRY_HOSTS)
+            .await
+            .expect("tombstone");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror");
+
+        let paths = temp_paths(&format!("150-tombstone-{}", std::process::id()));
+        std::fs::write(&paths.hosts_toml, b"local copy").expect("seed local");
+        let selection = SyncSelection::all();
+        let snapshot =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot");
+        assert!(matches!(
+            snapshot
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Delete
+        ));
+
+        // No preview on record, or a fingerprint from any other plan: refuse.
+        let err = require_matching_preview(None, &snapshot).expect_err("must require a preview");
+        assert!(err.to_string().contains("Preview"), "{err}");
+        let err = require_matching_preview(Some("stale-fingerprint"), &snapshot)
+            .expect_err("must not apply a different plan");
+        assert!(err.to_string().contains("Preview"), "{err}");
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"local copy"); // untouched
+
+        // Matching confirmation: the tombstone applies; the remote blob stays.
+        require_matching_preview(Some(&snapshot.fingerprint), &snapshot).expect("binding holds");
+        let report =
+            apply_import(&snapshot.plan, &snapshot.payloads, &paths, false).expect("apply");
+        assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
+        assert!(!paths.hosts_toml.exists());
+        let stored: Vec<String> = std::fs::read_dir(dir.join("backend"))
+            .expect("backend readable")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            stored.iter().any(|f| f.contains(ENTRY_HOSTS)),
+            "tombstone keeps the remote blob: {stored:?}"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Issue #150 — the remote manifest moves between preview and apply: the
+    /// recomputed fingerprint differs (and the classification changes too), so
+    /// apply demands a fresh preview instead of silently drifting.
+    #[tokio::test]
+    async fn remote_change_between_preview_and_apply_forces_repreview() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("drift");
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"remote hosts v1", "session-key")
+            .await
+            .expect("push v1");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror v1");
+
+        let paths = temp_paths(&format!("150-drift-{}", std::process::id()));
+        let selection = SyncSelection::all();
+        let before =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot");
+        assert!(matches!(
+            before
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Create
+        ));
+
+        // The user edits locally AND another device publishes a newer version
+        // after the preview — both moves must invalidate the confirmation.
+        std::fs::write(&paths.hosts_toml, b"local edit").expect("local drift");
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"remote hosts v2", "session-key")
+            .await
+            .expect("push v2");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror v2");
+
+        let after =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot after");
+        assert_ne!(before.fingerprint, after.fingerprint);
+        // Classification changed too: Create -> Conflict (drifted local vs newer remote).
+        assert!(matches!(
+            after
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Conflict { .. }
+        ));
+        let err = require_matching_preview(Some(&before.fingerprint), &after)
+            .expect_err("must reject silent drift");
+        assert!(err.to_string().contains("Preview"), "{err}");
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"local edit"); // untouched
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Issue #150 — the pre-existing local-drift/conflict gate still fires under
+    /// the new binding: an unconfirmed conflict apply is refused outright;
+    /// confirming the previewed plan overwrites atomically.
+    #[tokio::test]
+    async fn local_drift_conflict_protection_still_fires() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("conflict");
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"remote v2", "session-key")
+            .await
+            .expect("push");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror");
+
+        let paths = temp_paths(&format!("150-conflict-{}", std::process::id()));
+        // Local copy drifted: differs from the payload and from the manifest digest.
+        std::fs::write(&paths.hosts_toml, b"local edited").expect("seed drift");
+        let selection = SyncSelection::all();
+        let snapshot =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot");
+        assert!(matches!(
+            snapshot
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Conflict { .. }
+        ));
+        // Nothing moved between preview and apply — the binding holds.
+        require_matching_preview(Some(&snapshot.fingerprint), &snapshot).expect("binding holds");
+
+        // Un-confirmed apply is refused outright; the local copy survives.
+        let err = apply_import(&snapshot.plan, &snapshot.payloads, &paths, false)
+            .expect_err("must block");
+        assert!(err.to_string().contains("confirm"), "{err}");
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"local edited");
+
+        // Confirmed apply overwrites atomically — the conflict the preview showed.
+        let report = apply_import(&snapshot.plan, &snapshot.payloads, &paths, true)
+            .expect("confirmed apply");
+        assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"remote v2");
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
     }
 }
