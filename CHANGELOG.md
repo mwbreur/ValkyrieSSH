@@ -9,6 +9,23 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Added
+- **Encrypted sync history with restore points & rollback (#106):** Every push records a sealed snapshot of the sync payload; the GUI gains a restore-history panel to list generations, preview a restore (zero writes until applied), and apply it behind an explicit confirmation. Retention is bounded by generation-count and byte caps with oldest-first pruning, interrupted writes are swept before the next replacement, and restores replay through the same import planner as pulls — a bad device-side change can be rolled back from an earlier generation.
+- **Connection health-check diagnostics (#105):** A per-host **Test connection** action in the GUI opens a diagnostics modal with a verdict headline, one row per stage (DNS, TCP against each configured address, handshake and auth) showing outcome icon, plain-language label, elapsed milliseconds and redacted detail, plus Copy-report; the TUI gains `valkyriessh --diagnose HOST` for a one-shot redacted report. Failures are classified into actionable failure classes supplied by the backend (no re-derived remediation text), every probe is bounded, and TCP checks mirror the connection pool's per-address honesty including bastion skips.
+- **AI assistant provider controls & deterministic help (#107):** The Assistant screen gains a provider settings panel — enable toggle, endpoint/model inputs, timeout and token bounds clamped through the core's sanitization — with a bounded read-only Test connection probe against `GET /models` (no credential accepted or echoed on the keyless surface) and a data-retention disclosure; when no model is configured the screen shows deterministic model-free troubleshooting help instead of a bare error.
+- **Opt-in background periodic sync (#99):** New cloud-sync settings (`background_sync`, `sync_interval_mins`, 5–10080, clamped) push this device's selected entries on a cadence with no prompt — exactly what "Push this device" would push; the pull side stays interactive by design (preview→confirm invariant), background sync stays dormant and silent until the session sync key has been entered this run, successes are quiet and failures surface in the existing error banner.
+- **Selective per-entry cloud sync (#98):** Per-entry toggles in Cloud Sync settings choose which hosts, settings and vault references take part: pushes seal only the selected entries and pulls merge the selected sections (hosts by id, settings replace, vault-refs union), with the manifest recording the pushed entry set. A new vault listing shows which host names have a stored secret without any secret data leaving the vault; a poisoned vault lock reads as Locked rather than an empty list on doubt.
+- **Cross-device sync preview via remote manifest mirror (#97):** Sync previews now fetch a sealed manifest mirror over WebDAV first and merge it newest-wins into local staging before planning, so the preview reflects what other devices actually did; a wrong key or corruption degrades to a local-only preview instead of blocking, and the reserved `manifest` entry id can never be used as a payload entry.
+
+### Changed
+
+### Fixed
+- **Updater no longer recommends upgrade commands that do not exist (#103):** The update popup stopped printing `brew upgrade omnyssh` (no Homebrew formula or cask exists under that name — the release page is offered instead until one ships) and nix commands that could never match: Nix detection now splits TUI vs GUI via the store-path package name (`valkyriessh` / `valkyruessh-gui`) and prints the upgrade command that actually exists. String-locking tests keep stale names out.
+- **Identity-file load failures surface instead of "no key accepted" (#167):** An explicitly configured `IdentityFile` that cannot be loaded (bad path, unreadable file, unsupported key type) no longer ends in a password-shaped "NoPassword" failure — login now reports the load error naming the path and reason, a local setup problem no password can fix. Default keys keep ssh(1)'s silent-skip behaviour.
+- **ETag-conditional WebDAV sync writes & manifest-mirror hardening (#102):** Remote pushes send `If-Match` so a concurrent writer is detected instead of silently clobbered (two-writer races never lose entries), entry ids are validated to reject path-hostile names before any remote write, malformed remote JSON degrades safely instead of erroring, and a failed mirror push never clobbers an unreadable remote manifest.
+
+### Security
+
 ---
 
 ## 2.7.0 (2026-12-16)
