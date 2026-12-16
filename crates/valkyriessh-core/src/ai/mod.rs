@@ -151,6 +151,8 @@ impl OpenAiCompatibleProvider {
             .map_err(|reason| AiError::Transport(format!("invalid endpoint URL: {reason}")))?;
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(config.timeout_secs))
+            // Do not forward prompts or diagnostics to an unconfigured redirect target.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| AiError::Transport(format!("failed to build HTTP client: {e}")))?;
         Ok(Self {
