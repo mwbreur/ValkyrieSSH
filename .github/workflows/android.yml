@@ -122,6 +122,21 @@ jobs:
         working-directory: crates/valkyriessh-gui
         run: cargo tauri android init
 
+      # JNI-boundary gate: KeystoreBridge.kt becomes part of the app source set,
+      # so Gradle compiles it during `tauri android build`. Two edits against the
+      # generated (gitignored) scaffold: drop the JNI helper into the app source
+      # set, and add the androidx security-crypto dependency it imports. If the
+      # Kotlin helper stops compiling — or is dropped from the tree — this job
+      # fails here instead of on a device months later.
+      - name: Install KeystoreBridge.kt into scaffold (Gradle compiles it)
+        run: |
+          mkdir -p crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile
+          cp mobile/android/keystore/KeystoreBridge.kt \
+             crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/KeystoreBridge.kt
+          BUILD=crates/valkyriessh-gui/gen/android/app/build.gradle.kts
+          grep -qF 'androidx.security:security-crypto' "$BUILD" || \
+            sed -i '/^dependencies {/a\    implementation("androidx.security:security-crypto:1.1.0")' "$BUILD"
+
       # Unsigned release APKs are not installable; Tauri 2.13's gradle plugin also
       # refuses standalone `gradlew assembleDebug` (it needs the CLI options server).
       # `tauri android build --debug` produces a debug-signed APK adb accepts.
