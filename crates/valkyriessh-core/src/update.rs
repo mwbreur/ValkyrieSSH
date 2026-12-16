@@ -179,7 +179,7 @@ async fn fetch_latest_tag() -> Result<String> {
 // ---------------------------------------------------------------------------
 
 /// Downloads the release archive for [`BUILD_TARGET`], verifies its SHA-256
-/// against the release `SHA256SUMS`, and replaces the running executable.
+/// against the platform-specific release checksum manifest, and replaces the running executable.
 ///
 /// Only valid when [`UpdateInfo::can_self_update`] is `true`.
 pub async fn perform_update(info: &UpdateInfo) -> Result<()> {
