@@ -10,7 +10,7 @@ use tauri::State;
 use crate::error::CommandError;
 use crate::state::GuiState;
 use valkyriessh_core::diagnostics::{
-    AddressProbe, DiagnosticOptions, DiagnosticReport, Stage, StageOutcome,
+    DiagnosticOptions, DiagnosticReport, Stage, StageOutcome,
 };
 use valkyriessh_core::ssh::client::Host;
 
@@ -142,8 +142,10 @@ pub async fn test_connection(
     let host = lookup_host(&state, &host_name)?;
     // Depth::Full is the default; interactive stays false so a shell or CI run
     // can never park on a passphrase prompt.
-    let mut opts = DiagnosticOptions::default();
-    opts.record_latency = true;
+    let opts = DiagnosticOptions {
+        record_latency: true,
+        ..Default::default()
+    };
     let report = valkyriessh_core::diagnostics::diagnose(&host, &opts).await;
     Ok(report_dto(&report))
 }
