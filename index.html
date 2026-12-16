@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ValkyrieSSH — Native Rust SSH Client, Dashboard, SFTP &amp; GPU Telemetry</title>
+  <meta name="description" content="Every server you manage, in one window. Fast, zero-telemetry Rust + Tauri desktop GUI, terminal TUI, and Android preview APK with live GPU/VRAM telemetry, split-pane terminals, dual-pane SFTP, encrypted vault, and SOCKS5 tunnels." />
+  <link rel="icon" type="image/png" href="assets/valkyriessh-icon.png" />
+  <style>
+    :root {
+      --bg: #070b12;
+      --bg-elev: #0f1624;
+      --bg-card: rgba(17, 24, 39, 0.72);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(56, 189, 248, 0.35);
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --faint: #64748b;
+      --cyan: #38bdf8;
+      --violet: #a78bfa;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --radius: 16px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 520px at 15% -10%, rgba(56, 189, 248, 0.14), transparent 60%),
+        radial-gradient(800px 520px at 88% 0%, rgba(167, 139, 250, 0.14), transparent 60%),
+        var(--bg);
+      color: var(--fg);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(7, 11, 18, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: 0.04em;
+      color: var(--fg);
+    }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 30px; height: 30px; border-radius: 8px; }
+    .brand-grad {
+      background: linear-gradient(90deg, var(--cyan), var(--violet));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 0.92rem; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--fg); text-decoration: none; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      background: rgba(52, 211, 153, 0.1);
+      color: var(--emerald);
+      font-family: var(--mono);
+    }
+    .pill .dot {
+      width: 7px; height: 7px; border-radius: 50%; background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+    }
+
+    /* Hero */
+    .hero { padding: 64px 0 48px; text-align: center; }
+    .hero-badges {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-bottom: 22px;
+    }
+    .hero h1 {
+      font-size: clamp(2.2rem, 4.8vw, 3.6rem);
+      line-height: 1.1;
+      margin: 0 auto 18px;
+      max-width: 820px;
+      letter-spacing: -0.02em;
+    }
+    .hero p.lead {
+      font-size: 1.12rem;
+      color: var(--muted);
+      max-width: 720px;
+      margin: 0 auto 30px;
+    }
+    .cta-row {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 26px;
+    }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 12px 22px; border-radius: 12px; font-weight: 600; font-size: 0.95rem;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+      cursor: pointer; border: 1px solid transparent;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, #0ea5e9, #7c3aed);
+      color: #fff;
+      box-shadow: 0 10px 30px rgba(56, 189, 248, 0.22);
+    }
+    .btn-secondary {
+      background: var(--bg-card);
+      border-color: var(--border);
+      color: var(--fg);
+    }
+    .btn-secondary:hover { border-color: var(--border-strong); }
+
+    /* One-liner copy box */
+    .install-bar {
+      display: inline-flex; align-items: center; gap: 12px; max-width: 100%;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      color: #e2e8f0;
+      margin-bottom: 40px;
+    }
+    .install-bar code { overflow-x: auto; white-space: nowrap; }
+    .copy-btn {
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--cyan);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .copy-btn:hover { background: rgba(56, 189, 248, 0.24); }
+
+    /* Preview switcher */
+    .preview-shell {
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      padding: 14px;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+    }
+    .preview-tabs {
+      display: flex; justify-content: center; gap: 8px; margin-bottom: 14px;
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 16px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: var(--border-strong);
+      color: var(--fg);
+    }
+    .preview-img {
+      width: 100%;
+      border-radius: 12px;
+      display: block;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    /* Sections */
+    section { padding: 64px 0; }
+    .section-head { text-align: center; max-width: 720px; margin: 0 auto 40px; }
+    .section-head h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); margin: 0 0 10px; letter-spacing: -0.01em; }
+    .section-head p { color: var(--muted); margin: 0; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+    .card-icon {
+      font-size: 1.4rem;
+      margin-bottom: 10px;
+      display: inline-flex;
+      width: 40px; height: 40px; align-items: center; justify-content: center;
+      border-radius: 10px;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+    }
+    .card h3 { margin: 0 0 8px; font-size: 1.08rem; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.93rem; }
+
+    /* Downloads */
+    .dl-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 16px;
+    }
+    .dl-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .dl-card h3 { margin: 0 0 4px; font-size: 1.05rem; }
+    .dl-card .meta { color: var(--muted); font-size: 0.85rem; }
+    .dl-card code {
+      display: block;
+      margin-top: 8px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: #cbd5e1;
+      overflow-x: auto;
+    }
+
+    /* Comparison Table */
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.94rem; }
+    th, td { padding: 14px 18px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; background: rgba(15, 23, 42, 0.6); }
+    tr:last-child td { border-bottom: 0; }
+    td.highlight { color: var(--emerald); font-weight: 600; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 40px 0 56px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .footer-inner {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;
+    }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; }
+
+    @media (max-width: 720px) {
+      .nav-links { display: none; }
+      .hero { padding-top: 40px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <img src="assets/valkyriessh-icon.png" alt="ValkyrieSSH logo" />
+        <span class="brand-grad">VALKYRIESSH</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#download">Download</a>
+        <a href="#security">Security</a>
+        <a href="#comparison">Compare</a>
+        <a href="https://github.com/mwbreur/ValkyrieSSH/wiki">Wiki</a>
+        <a href="https://github.com/mwbreur/ValkyrieSSH/discussions">Discussions</a>
+        <a href="https://github.com/mwbreur/ValkyrieSSH">GitHub</a>
+      </nav>
+      <a id="release-pill" class="pill" href="https://github.com/mwbreur/ValkyrieSSH/releases/latest">
+        <span class="dot"></span>
+        <span id="release-version">v2.7.2</span>
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-badges">
+          <span class="pill"><span class="dot"></span>Zero Accounts · Zero Telemetry</span>
+          <span class="pill" style="border-color:rgba(167,139,250,.35);background:rgba(167,139,250,.1);color:var(--violet);">Rust + Tauri GUI · TUI · Android APK</span>
+        </div>
+        <h1>Every server you manage, in <span class="brand-grad">one native window</span>.</h1>
+        <p class="lead">
+          Fast, open-source Rust SSH client &amp; fleet manager. Live CPU, RAM, disk &amp; NVIDIA GPU/VRAM telemetry,
+          split-pane WebGL terminals, dual-pane SFTP with recursive sync, Docker &amp; systemd controls,
+          encrypted credential vault, and SOCKS5 port forwarding.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#download">⬇ Download Latest</a>
+          <a class="btn btn-secondary" href="https://github.com/mwbreur/ValkyrieSSH/wiki/Getting-Started">📚 Starting Guide</a>
+          <a class="btn btn-secondary" href="https://github.com/mwbreur/ValkyrieSSH">⭐ View on GitHub</a>
+        </div>
+
+        <div class="install-bar">
+          <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh</code>
+          <button class="copy-btn" type="button" onclick="copyInstall()">Copy</button>
+        </div>
+
+        <div class="preview-shell">
+          <div class="preview-tabs">
+            <button class="tab-btn active" type="button" onclick="showPreview('gui', this)">Desktop GUI (Tauri)</button>
+            <button class="tab-btn" type="button" onclick="showPreview('tui', this)">Terminal TUI</button>
+          </div>
+          <img id="preview-img" class="preview-img" src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard Preview" />
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <h2>Built for homelabs, AI rigs, and production fleets</h2>
+          <p>Shared Rust engine (<code>valkyriessh-core</code>) powering both the native desktop GUI and the lightweight terminal TUI.</p>
+        </div>
+
+        <div class="grid">
+          <div class="card">
+            <div class="card-icon">📊</div>
+            <h3>Live Dashboard &amp; NVIDIA GPU Telemetry</h3>
+            <p>CPU, RAM, disk, and live NVIDIA GPU/VRAM bars with per-host custom alert thresholds, Ignore toggles for ML servers, 1h/24h/7d metric charts, tag filter chips, and multi-address IP failover.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">🖥️</div>
+            <h3>Split-Pane Terminals &amp; <code>tmux</code> Reconnect</h3>
+            <p>WebGL-accelerated 1×1, 1×2, 2×1, and 2×2 split workspaces with draggable dividers, opt-in broadcast input, one-click <code>tmux</code> reattachment, custom Nerd Font typography, and OSC 52 clipboard.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">📁</div>
+            <h3>Dual-Pane SFTP &amp; Recursive Sync</h3>
+            <p>Drag-and-drop file transfers backed by a global transfer queue with bounded retries, external editor integration, and previewable recursive one-way directory sync with SHA-256 hash comparison.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">🐳</div>
+            <h3>Docker / Podman &amp; systemd Manager</h3>
+            <p>Agentless server management over SSH: inspect and filter containers or systemd units, confirm Start/Stop/Restart actions, and stream searchable bounded logs and <code>journalctl</code> output.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">🔀</div>
+            <h3>Local &amp; Dynamic (SOCKS5) Tunnels</h3>
+            <p>Imports <code>~/.ssh/config</code> (including wildcards and <code>ProxyJump</code>) on Windows, macOS, and Linux. Supports both <code>LocalForward</code> (<code>-L</code>) and built-in <code>DynamicForward</code> SOCKS5 proxies (<code>-D</code>).</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">⚡</div>
+            <h3>Live Streaming Snippets &amp; Safeguards</h3>
+            <p>Run parameterized command templates across your fleet with live streaming output and a Stop control. Production &amp; Read-only host badges enforce confirmation gates in both UI and Rust backend.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">☁️</div>
+            <h3>Encrypted Cloud Sync &amp; Portable Mode</h3>
+            <p>Optional client-side AES-256-GCM config sync over Local folder or HTTPS WebDAV with preview/confirm import. Drop <code>Portable.dat</code> beside the binary for self-contained USB installs.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">🤖</div>
+            <h3>Opt-In Local AI Assistant</h3>
+            <p>Disabled by default. Connect your own OpenAI-compatible endpoint with optional Vault-stored API key, automatic secret redaction before every request, and per-change approval.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">🔑</div>
+            <h3>One-Click Keys, Certs &amp; PuTTY Import</h3>
+            <p>Generate Ed25519 keys, deploy to <code>authorized_keys</code>, verify login, and harden <code>sshd_config</code> with automatic rollback. Supports OpenSSH certificates, 2FA, Windows OpenSSH Agent, Pageant, and PuTTY <code>.ppk</code>/<code>.reg</code> import.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="security" style="padding-top:24px;">
+      <div class="container">
+        <div class="section-head">
+          <h2>Fail-closed security, zero telemetry</h2>
+          <p>No cloud account required. Secrets never touch disk in plaintext and never leave your machine.</p>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <h3>🛡️ Explicit Host-Key Verification</h3>
+            <p>Unknown host keys pause before auth and display algorithm + SHA-256 fingerprint (Trust &amp; Save, Trust Once, or Cancel). Changed keys are always a hard failure.</p>
+          </div>
+          <div class="card">
+            <h3>🔐 AES-256-GCM Credential Vault</h3>
+            <p>Host passwords and optional AI API keys live in a local Argon2id + AES-256-GCM encrypted vault (with Android Keystore integration on mobile) — never in <code>hosts.toml</code>.</p>
+          </div>
+          <div class="card">
+            <h3>🔒 Hardened Local I/O &amp; CSP</h3>
+            <p>Atomic owner-only config writes (<code>0700</code>/<code>0600</code>, <code>O_NOFOLLOW</code>), symlink-safe SFTP downloads, and a strict desktop webview Content Security Policy.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="download">
+      <div class="container">
+        <div class="section-head">
+          <h2>Download ValkyrieSSH</h2>
+          <p>Prebuilt installers and binaries published automatically on GitHub Releases.</p>
+        </div>
+        <div class="dl-grid">
+          <div class="dl-card">
+            <div>
+              <h3>🪟 Windows (x86_64)</h3>
+              <div class="meta">NSIS Desktop Installer &amp; TUI zip</div>
+              <code>winget install mwbreur.ValkyrieSSH</code>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/mwbreur/ValkyrieSSH/releases/latest">Download .exe</a>
+          </div>
+          <div class="dl-card">
+            <div>
+              <h3>🐧 Linux (x86_64 / ARM64)</h3>
+              <div class="meta">AppImage, .deb, .rpm, Nix flake &amp; Fedora COPR</div>
+              <code>nix build github:mwbreur/ValkyrieSSH/packaging</code>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/mwbreur/ValkyrieSSH/releases/latest">Download Linux</a>
+          </div>
+          <div class="dl-card">
+            <div>
+              <h3>🍎 macOS (Apple Silicon &amp; Intel)</h3>
+              <div class="meta">Native .dmg bundles &amp; TUI tarball</div>
+              <code>curl -fsSL …/install.sh | sh</code>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/mwbreur/ValkyrieSSH/releases/latest">Download .dmg</a>
+          </div>
+          <div class="dl-card">
+            <div>
+              <h3>📱 Android (Preview APK)</h3>
+              <div class="meta">Sideloadable Tauri mobile APK with Android Keystore</div>
+              <code>Valkyriessh(2.7.3).apk (coming in v2.7.3)</code>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/mwbreur/ValkyrieSSH/releases/latest">View Releases</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="comparison" style="padding-top:24px;">
+      <div class="container">
+        <div class="section-head">
+          <h2>Lightweight by design</h2>
+          <p>Measured idle on Apple Silicon with multiple sessions open.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>ValkyrieSSH</th>
+                <th>Termius</th>
+                <th>tmux + ssh</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>RAM at idle</td><td class="highlight">~130 MB</td><td>~649 MB</td><td>Tiny</td></tr>
+              <tr><td>Processes</td><td class="highlight">4</td><td>9</td><td>1</td></tr>
+              <tr><td>Live metrics &amp; GPU dashboard</td><td class="highlight">✅ Yes</td><td>✅ Yes</td><td>❌ No</td></tr>
+              <tr><td>Dual-pane SFTP &amp; recursive sync</td><td class="highlight">✅ Yes</td><td>✅ Yes</td><td>❌ No</td></tr>
+              <tr><td>One-click SSH key setup</td><td class="highlight">✅ Yes</td><td>❌ No</td><td>❌ No</td></tr>
+              <tr><td>Account / Telemetry</td><td class="highlight">❌ None</td><td>✅ Required</td><td>❌ None</td></tr>
+              <tr><td>License &amp; Price</td><td class="highlight">Apache-2.0 · Free</td><td>Proprietary · Paid</td><td>Open Source · Free</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>⚔️ ValkyrieSSH</strong> · Apache-2.0 · Derived from <a href="https://github.com/timhartmann7/omnyssh">OmnySSH</a> by Tim Hartmann.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/mwbreur/ValkyrieSSH/wiki">Wiki</a>
+        <a href="https://github.com/mwbreur/ValkyrieSSH/releases">Releases</a>
+        <a href="https://github.com/mwbreur/ValkyrieSSH/discussions">Discussions</a>
+        <a href="https://github.com/mwbreur/ValkyrieSSH/issues">Issues</a>
+        <a href="https://github.com/mwbreur">mwbreur</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    function showPreview(kind, btn) {
+      const img = document.getElementById('preview-img');
+      img.src = kind === 'tui' ? 'assets/valkyriessh-tui-preview.jpg' : 'assets/valkyriessh-gui-preview.jpg';
+      img.alt = kind === 'tui' ? 'ValkyrieSSH Terminal TUI Preview' : 'ValkyrieSSH Desktop Dashboard Preview';
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+    }
+
+    function copyInstall() {
+      const cmd = document.getElementById('install-cmd').textContent;
+      navigator.clipboard?.writeText(cmd);
+      const btn = document.querySelector('.copy-btn');
+      btn.textContent = 'Copied!';
+      setTimeout(() => (btn.textContent = 'Copy'), 1800);
+    }
+
+    fetch('https://api.github.com/repos/mwbreur/ValkyrieSSH/releases/latest')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && data.tag_name) {
+          document.getElementById('release-version').textContent = data.tag_name;
+          document.getElementById('release-pill').href = data.html_url || 'https://github.com/mwbreur/ValkyrieSSH/releases/latest';
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
