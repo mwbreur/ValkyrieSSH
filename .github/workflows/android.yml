@@ -122,6 +122,18 @@ jobs:
         working-directory: crates/valkyriessh-gui
         run: cargo tauri android init
 
+      # Gradle/AGP creates the default debug keystore below the Android user
+      # config directory. On hosted runners the inherited XDG path can resolve
+      # to a non-writable /home/runner/.config/.android. Give this job an isolated,
+      # writable Android config directory so debug signing is deterministic.
+      - name: Prepare writable Android user config
+        run: |
+          ANDROID_CONFIG="$RUNNER_TEMP/android-user-config"
+          mkdir -p "$ANDROID_CONFIG/.android"
+          chmod -R u+rwX "$ANDROID_CONFIG"
+          echo "XDG_CONFIG_HOME=$ANDROID_CONFIG" >> "$GITHUB_ENV"
+          echo "ANDROID_USER_HOME=$ANDROID_CONFIG/.android" >> "$GITHUB_ENV"
+
       # Unsigned release APKs are not installable; Tauri 2.13's gradle plugin also
       # refuses standalone `gradlew assembleDebug` (it needs the CLI options server).
       # `tauri android build --debug` produces a debug-signed APK adb accepts.
