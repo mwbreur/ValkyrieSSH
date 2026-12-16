@@ -419,16 +419,10 @@ mod tests {
             b"[[hosts]]\nname = \"gui\"".to_vec(),
         );
         let selected = vec![ENTRY_HOSTS.to_string()];
-        let pushed = push_selected(
-            &engine,
-            &backend,
-            "gui-session-key",
-            &selected,
-            &bundle,
-        )
-        .await
-        .map_err(|e| e.to_string())
-        .expect("selective GUI push");
+        let pushed = push_selected(&engine, &backend, "gui-session-key", &selected, &bundle)
+            .await
+            .map_err(|e| e.to_string())
+            .expect("selective GUI push");
         assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
 
         // The mirror is published and openable with the session key — other
