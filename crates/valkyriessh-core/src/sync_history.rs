@@ -34,8 +34,13 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config::vault;
-use crate::sync::{atomic_write_file, decrypt_blob, encrypt_blob, is_sealed_blob};
-use crate::user_sync::{ENTRY_HOSTS, ENTRY_SETTINGS, ENTRY_VAULT_REFS};
+use crate::sync::{
+    atomic_write_file, decrypt_blob, encrypt_blob, is_sealed_blob, Manifest, SyncEngine,
+};
+use crate::user_sync::{
+    apply_import, plan_import, ImportAction, ImportPaths, ImportReport, SyncPlan, ENTRY_HOSTS,
+    ENTRY_SETTINGS, ENTRY_VAULT_REFS,
+};
 
 /// Sibling of the staging folder (`…/sync/history`) that holds restore points.
 pub const HISTORY_DIR_NAME: &str = "history";
@@ -373,6 +378,70 @@ pub fn verify_generation(
     }
     let plaintext = decrypt_blob(&blob, master_key).map_err(|_| HistoryError::DecryptFailed)?;
     decode_payloads(&plaintext).ok_or(HistoryError::Corrupted)
+}
+
+/// Preview what restoring `generation_id` would do to current local state: the
+/// generation's payloads are decrypted and run through the *same* planner as a
+/// normal import ([`plan_import`] → [`SyncPlan`]), so additions, replacements,
+/// removals, and conflicts render with the exact [`ImportAction`] summaries the
+/// import preview already shows. Pure — nothing is written, and cancelling the
+/// preview afterwards leaves local state untouched (issue 106 acceptance).
+///
+/// The plan deliberately runs against an *empty* manifest: any local file that
+/// differs from the snapshot becomes [`ImportAction::Conflict`], so restoring
+/// older state can never silently clobber drifted local files.
+pub fn preview_restore(
+    dir: &Path,
+    generation_id: &str,
+    master_key: &str,
+    paths: &ImportPaths,
+) -> HistoryResult<SyncPlan> {
+    let payloads = verify_generation(dir, generation_id, master_key)?;
+    Ok(plan_import(&Manifest::default(), &payloads, paths))
+}
+
+/// Restore a generation through the *same* transaction engine path as an import:
+/// [`plan_import`] decides the changes and [`apply_import`] performs them (atomic
+/// temp+rename writes per file, config transaction lock for settings). Refuses
+/// with [`HistoryError::NotConfirmed`] when the plan would remove or overwrite
+/// local entries (`Overwrite`/`Conflict`/`Delete`) and `confirmed` is false —
+/// nothing is written in that case. Restore requires the same session sync key
+/// that sealed the generation; a wrong key fails as [`HistoryError::DecryptFailed`]
+/// before any write happens.
+pub fn apply_restore(
+    dir: &Path,
+    generation_id: &str,
+    master_key: &str,
+    paths: &ImportPaths,
+    confirmed: bool,
+) -> HistoryResult<ImportReport> {
+    let payloads = verify_generation(dir, generation_id, master_key)?;
+    let plan = preview_restore(dir, generation_id, master_key, paths)?;
+    let destructive = plan.changes.iter().any(|c| {
+        matches!(
+            c.action,
+            ImportAction::Overwrite | ImportAction::Conflict { .. } | ImportAction::Delete
+        )
+    });
+    if !confirmed && destructive {
+        return Err(HistoryError::NotConfirmed);
+    }
+    apply_import(&plan, &payloads, paths, confirmed).map_err(HistoryError::Apply)
+}
+
+/// The push-path hook (issue 106): called once after a remote push succeeded,
+/// seals the pushed payloads as a restore point in the history directory that is
+/// the *sibling of the engine's staging root* (`…/sync/history`). Returns the
+/// new generation's metadata; retention pruning runs inside [`record_generation`]
+/// only after this record is durable.
+pub fn record_after_push(
+    engine: &SyncEngine,
+    master_key: &str,
+    payloads: &BTreeMap<String, Vec<u8>>,
+) -> Result<GenerationMeta> {
+    let staging = engine.staging_dir();
+    let base = staging.parent().unwrap_or(staging);
+    record_generation(&base.join(HISTORY_DIR_NAME), master_key, payloads)
 }
 
 /// How much sync history one machine keeps. Small caps on purpose: restore
