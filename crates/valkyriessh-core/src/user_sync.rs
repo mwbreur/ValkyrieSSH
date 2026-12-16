@@ -213,7 +213,9 @@ pub async fn push_selected(
     // Use the shared fetch → merge → push → conditional-mirror round trip.
     // Calling push_entry directly updates only this machine's local manifest;
     // it leaves the encrypted remote mirror stale for every other device.
-    engine.sync_with_backend(backend, master_key, &recorded).await?;
+    engine
+        .sync_with_backend(backend, master_key, &recorded)
+        .await?;
 
     // Issue 106: seal a restore point of exactly what went remote. Deselecting
     // an entry keeps it out of both the backend and this local history snapshot.
