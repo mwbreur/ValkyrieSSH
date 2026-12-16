@@ -57,13 +57,13 @@ jobs:
         run: cargo build -p valkyriessh-core --target aarch64-linux-android --example mobile_spike
 
   android-apk:
-    name: Android debug APK (aarch64, sideloadable)
-    # Issue #96 phase 3: produce an installable debug APK for the arm64-v8a
-    # proof-on-device step. The CLI runs cargo (frontend via beforeBuildCommand)
-    # then Gradle; the artifact is a plain debug-signed APK — no Play Store,
-    # no release signing. See docs/design/mobile-companion.md §3.2.
+    name: Android release APK (aarch64, sideloadable)
+    # Issue #96 phase 3: installable APK for the arm64-v8a proof-on-device step.
+    # Builds the RELEASE variant (opt-level 3, thin LTO, stripped .so per
+    # [profile.release]) signed with the stable sideload key below — not a
+    # debug-signed 300 MB artifact. See docs/design/mobile-companion.md §3.2.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -158,26 +158,77 @@ jobs:
           grep -qF 'androidx.security:security-crypto' "$BUILD" || \
             sed -i '/^dependencies {/a\    implementation("androidx.security:security-crypto:1.1.0")' "$BUILD"
 
-      # Unsigned release APKs are not installable; Tauri 2.13's gradle plugin also
-      # refuses standalone `gradlew assembleDebug` (it needs the CLI options server).
-      # `tauri android build --debug` produces a debug-signed APK adb accepts.
-      - name: Build debug APK (aarch64)
+      # Release signing: an unsigned release APK is not installable. Decode the
+      # STABLE sideload key from the repo secret into RUNNER_TEMP and wire it
+      # into the generated scaffold by appending an additive android{} block
+      # (Kotlin DSL merges repeated extension configuration). Paths and
+      # credentials are baked in as literals — NOT via env — because Gradle's
+      # daemon may already be running (tauri android init) and System.getenv
+      # inside a build script reads the DAEMON's environment. The .jks bytes
+      # stay in the secret; a backup lives on the maintainer box
+      # (~/vsk-release.jks): losing it breaks upgrade installs for existing
+      # users. Sideload-grade credentials, not Play Store grade.
+      - name: Wire release signing into scaffold
+        env:
+          KEYSTORE_B64: ${{ secrets.VSK_ANDROID_RELEASE_KEYSTORE }}
+        run: |
+          KS="$RUNNER_TEMP/vsk-release.jks"
+          base64 -d <<<"$KEYSTORE_B64" > "$KS"
+          test -s "$KS" || { echo "keystore secret empty"; exit 1; }
+          B=crates/valkyriessh-gui/gen/android/app/build.gradle.kts
+          cat >>"$B" <<EOF
+
+          android {
+              signingConfigs {
+                  create("release") {
+                      storeFile = File("$KS")
+                      storePassword = "android"
+                      keyAlias = "valkyriessh"
+                      keyPassword = "android"
+                  }
+              }
+              buildTypes {
+                  named("release") {
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+          }
+          EOF
+          tail -20 "$B"
+
+      # Tauri 2.13's gradle plugin refuses standalone `gradlew assembleRelease`
+      # (it needs the CLI options server), so the tauri CLI drives the build;
+      # the release flag name is probed from --help so one command spans 2.x.
+      - name: Build RELEASE APK (aarch64, signed)
         working-directory: crates/valkyriessh-gui
-        run: cargo tauri android build --debug --target aarch64
+        run: |
+          if cargo tauri android build --help 2>&1 | grep -q -- '--release'; then
+            REL="--release"
+          else
+            REL=""
+          fi
+          cargo tauri android build $REL --target aarch64
+          find gen/android/app/build/outputs -name '*.apk' -exec ls -la {} \;
 
       # Ship it under a human name: Valkyriessh(<workspace version>).apk — the
       # version comes from Cargo.toml so every bump renames automatically.
-      - name: Rename APK to Valkyriessh(version).apk
+      # Release output ONLY: a debug APK here would silently masquerade as the
+      # release build, so fail loudly instead of falling back.
+      - name: Package Valkyriessh(version).apk (release)
         run: |
           VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           mkdir -p apk-out
-          for f in crates/valkyriessh-gui/gen/android/app/build/outputs/apk/universal/debug/*.apk; do
-            cp "$f" "apk-out/Valkyriessh(${VER}).apk"
-          done
+          SRC=$(ls crates/valkyriessh-gui/gen/android/app/build/outputs/apk/universal/release/*.apk 2>/dev/null | head -1)
+          if [ -z "$SRC" ]; then
+            echo "NO RELEASE APK produced — all outputs:"
+            find crates/valkyriessh-gui/gen/android/app/build/outputs -type f || true
+            exit 1
+          fi
+          cp "$SRC" "apk-out/Valkyriessh(${VER}).apk"
           ls -la apk-out
 
-      - name: Upload debug APK
+      - name: Upload release APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: valkyriessh-debug-apk-aarch64
+          name: valkyriessh-release-apk-aarch64
           path: apk-out/*.apk
