@@ -107,7 +107,7 @@ Both light and dark themes ship in the app (switch from the sidebar), along with
 ### Optional encrypted cloud config sync
 Disabled by default. Sync selected manually added host records (passwords excluded), UI/confirmation preferences, and vault reference names across machines using a **Local folder** or **WebDAV** backend (HTTPS required for remote endpoints). **Snippets, vault secrets, and master passwords are not synced.** Payloads are sealed client-side as opaque AES-256-GCM envelopes before leaving your machine. Choose which entry categories to sync in Settings; optional background sync only pushes selected entries, while pulls always remain preview-and-confirm.
 
-Successful pushes can also create locally encrypted restore points. Review a generation's contents before restoring; overwrites and removals require explicit confirmation.
+The desktop app's Settings also exposes locally encrypted restore points created after successful pushes. Review a generation's contents before restoring; overwrites and removals require explicit confirmation.
 
 ### Connection diagnostics
 Use **Test connection** on a host to run user-triggered DNS, TCP, SSH handshake, host-key, and authentication checks with actionable failure hints. The TUI also supports `valkyriessh --diagnose HOST` for a redacted one-shot report. Diagnostics do not run continuously or send telemetry.
