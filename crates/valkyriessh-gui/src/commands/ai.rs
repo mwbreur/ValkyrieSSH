@@ -27,10 +27,11 @@ use crate::error::CommandError;
 /// without a Tauri runtime. Deterministic: no socket is read and nothing is spawned.
 pub fn health_dto(config: &AiConfig) -> AiHealthDto {
     let sanitized = config.sanitized();
-    let configured = config.enabled && !config.model.trim().is_empty();
+    let endpoint_valid = valkyriessh_core::ai::validate_endpoint_url(&config.endpoint_url).is_ok();
+    let configured = config.enabled && !config.model.trim().is_empty() && endpoint_valid;
     AiHealthDto {
         enabled: config.enabled,
-        endpoint_loopback: endpoint_is_loopback(&config.endpoint_url),
+        endpoint_loopback: endpoint_valid && endpoint_is_loopback(&config.endpoint_url),
         privacy_warning: privacy_warning(config),
         capabilities: configured.then_some(AiCapabilitiesDto {
             chat: true,
@@ -106,21 +107,15 @@ pub async fn ai_chat(message: String) -> Result<AiChatDto, AiCommandError> {
     chat_with_config(&config.ai, &message).await
 }
 
-/// Whether a settings-panel endpoint is acceptable: non-empty after trimming and an
-/// explicit `http://`/`https://` scheme. Deterministic string check — no URL crate,
-/// matching the core's deliberately conservative posture; anything it cannot
-/// confidently accept is rejected here rather than guessed at later.
+/// Accept only endpoints that pass the core URL, credential and transport policy.
+/// This is shared by save and probe paths so the UI cannot persist or contact a URL
+/// that the provider would reject.
 fn valid_endpoint(endpoint: &str) -> Option<&str> {
     let trimmed = endpoint.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || valkyriessh_core::ai::validate_endpoint_url(trimmed).is_err() {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        Some(trimmed)
-    } else {
-        None
-    }
+    Some(trimmed)
 }
 
 /// Validate the panel input and clamp it into [`AiConfig::sanitized`]'s bounds, so an
@@ -136,8 +131,8 @@ pub fn provider_settings(
 ) -> Result<AiConfig, CommandError> {
     let endpoint = valid_endpoint(endpoint).ok_or_else(|| CommandError {
         message: String::from(
-            "Endpoint must be a non-empty http:// or https:// URL (a loopback default like \
-             http://127.0.0.1:8080/v1 keeps everything local).",
+            "Endpoint must be a valid HTTP(S) URL without embedded credentials or query values. \
+             Plain HTTP is allowed only for localhost or a loopback IP; remote endpoints need HTTPS.",
         ),
     })?;
     Ok(AiConfig {
@@ -162,7 +157,7 @@ pub fn probe_config(
     let endpoint = valid_endpoint(endpoint).ok_or_else(|| {
         AiCommandError::new(
             AiErrorKindDto::InvalidInput,
-            "Enter an http:// or https:// endpoint URL before testing.",
+            "Enter a valid endpoint URL: local HTTP is allowed only on loopback; remote endpoints require HTTPS and must not embed credentials.",
         )
     })?;
     if model.trim().is_empty() {
@@ -346,11 +341,33 @@ mod tests {
     /// message locks the guidance the settings panel shows.
     #[test]
     fn provider_settings_reject_empty_and_non_http_endpoints() {
-        for bad in ["", "   ", "ftp://127.0.0.1:21", "127.0.0.1:8080/v1"] {
+        for bad in [
+            "",
+            "   ",
+            "ftp://127.0.0.1:21",
+            "127.0.0.1:8080/v1",
+            "http://example.com/v1",
+            "http://10.0.0.5:8080/v1",
+            "https://user:pass@example.com/v1",
+            "https://example.com/v1?api_key=secret",
+        ] {
             let err = provider_settings(true, bad, "llama3", 30, 512)
                 .expect_err("an unusable endpoint must be rejected");
             assert!(err.message.contains("http://"), "{}", err.message);
         }
+    }
+
+    #[test]
+    fn provider_settings_accepts_remote_https_endpoints() {
+        let config = provider_settings(
+            true,
+            "https://llm.example.com/v1",
+            "model",
+            30,
+            512,
+        )
+        .expect("remote HTTPS endpoint is valid");
+        assert_eq!(config.endpoint_url, "https://llm.example.com/v1");
     }
 
     /// The probe config carries `enabled = true` purely as a read-only carrier (the
