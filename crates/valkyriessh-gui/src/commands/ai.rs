@@ -9,12 +9,12 @@
 //! This surface is keyless by design — there is no API-key parameter anywhere and
 //! none is ever echoed back; keyless local-only is the supported shape (issue 107).
 
+use valkyriessh_core::ai::proposals::{
+    check_reply, current_display, section_for, set_field, validate_proposal, ProposalSection,
+};
 use valkyriessh_core::ai::{
     collect_diagnostics, endpoint_is_loopback, privacy_warning, provider_for, redact,
     CHAT_SYSTEM_PROMPT,
-};
-use valkyriessh_core::ai::proposals::{
-    check_reply, current_display, section_for, set_field, validate_proposal, ProposalSection,
 };
 use valkyriessh_core::config::app_config::{
     load_app_config, save_ai_config as core_save_ai_config, save_confirmations_config,
@@ -321,9 +321,8 @@ pub fn approved_change(
             format!("the proposed value is not valid JSON: {e}"),
         )
     })?;
-    validate_proposal(path, &value, config).map_err(|e| {
-        AiCommandError::new(AiErrorKindDto::InvalidInput, e.to_string())
-    })?;
+    validate_proposal(path, &value, config)
+        .map_err(|e| AiCommandError::new(AiErrorKindDto::InvalidInput, e.to_string()))?;
     if let Some(expected) = expected_current {
         let current = current_display(config, path).unwrap_or_default();
         if current != expected {
@@ -336,13 +335,14 @@ pub fn approved_change(
             ));
         }
     }
-    section_for(path).ok_or_else(|| {
-        AiCommandError::new(
-            AiErrorKindDto::InvalidInput,
-            format!("'{path}' is not a setting the assistant may change"),
-        )
-    })
-    .map(|section| (section, value))
+    section_for(path)
+        .ok_or_else(|| {
+            AiCommandError::new(
+                AiErrorKindDto::InvalidInput,
+                format!("'{path}' is not a setting the assistant may change"),
+            )
+        })
+        .map(|section| (section, value))
 }
 
 /// Persist ONE approved proposal (issue 107). Never batch: one path per call. The
@@ -364,18 +364,15 @@ pub async fn ai_apply_approved(
                 format!("config load task failed: {e}"),
             )
         })?
-        .map_err(|e| {
-            AiCommandError::new(AiErrorKindDto::InvalidInput, e.to_string())
-        })?;
+        .map_err(|e| AiCommandError::new(AiErrorKindDto::InvalidInput, e.to_string()))?;
     let (section, value) =
         approved_change(&path, &proposed_json, expected_current.as_deref(), &config)?;
 
     // Re-validate into a fresh in-memory config, then persist through the section's
     // existing save path — no new persistence route is invented here.
     let mut next = config.clone();
-    set_field(&mut next, &path, &value).map_err(|e| {
-        AiCommandError::new(AiErrorKindDto::InvalidInput, e.to_string())
-    })?;
+    set_field(&mut next, &path, &value)
+        .map_err(|e| AiCommandError::new(AiErrorKindDto::InvalidInput, e.to_string()))?;
     let persisted = match section {
         ProposalSection::General => save_general_config(&next.general),
         ProposalSection::Thresholds => save_threshold_config(&next.thresholds),
@@ -383,7 +380,10 @@ pub async fn ai_apply_approved(
         ProposalSection::Theme => save_theme_to_config(next.ui.theme.as_str()),
     };
     persisted.map_err(|e| {
-        AiCommandError::new(AiErrorKindDto::Provider, format!("could not save '{path}': {e}"))
+        AiCommandError::new(
+            AiErrorKindDto::Provider,
+            format!("could not save '{path}': {e}"),
+        )
     })?;
     Ok(AiProposalApplyDto { path, saved: true })
 }
@@ -574,9 +574,15 @@ mod tests {
         assert!(!vault.valid);
         assert!(vault.proposed_value.is_none());
         assert!(vault.rejection.is_some());
-        assert!(vault.current_value.is_empty(), "no current value leaks for non-allowlisted paths");
+        assert!(
+            vault.current_value.is_empty(),
+            "no current value leaks for non-allowlisted paths"
+        );
 
-        assert_eq!(config.ui.theme, "default", "checking must never apply anything");
+        assert_eq!(
+            config.ui.theme, "default",
+            "checking must never apply anything"
+        );
     }
 
     /// Tool-call lookalikes and injected instructions stay inert data: only real
@@ -599,9 +605,8 @@ mod tests {
     fn approved_change_refuses_drift_unknown_paths_and_invalid_values() {
         let config = AppConfig::default();
 
-        let (section, value) =
-            approved_change("ui.theme", "\"nord\"", Some("default"), &config)
-                .expect("an unreviewed-but-current theme apply passes the gate");
+        let (section, value) = approved_change("ui.theme", "\"nord\"", Some("default"), &config)
+            .expect("an unreviewed-but-current theme apply passes the gate");
         assert_eq!(section, ProposalSection::Theme);
         assert_eq!(value, serde_json::json!("nord"));
 
