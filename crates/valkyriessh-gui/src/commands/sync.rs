@@ -389,7 +389,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use valkyriessh_core::sync::{LocalDirBackend, SyncBackend};
-    use valkyriessh_core::user_sync::{push_allowlisted, ENTRY_HOSTS};
+    use valkyriessh_core::user_sync::{push_selected, ENTRY_HOSTS};
 
     /// Issue #102 — `sync_push` delegates its entire backend interaction to
     /// [`push_allowlisted`], so exercising that exit proves the command path:
@@ -418,10 +418,17 @@ mod tests {
             ENTRY_HOSTS.to_string(),
             b"[[hosts]]\nname = \"gui\"".to_vec(),
         );
-        let pushed = push_allowlisted(&engine, &backend, "gui-session-key", &bundle)
-            .await
-            .map_err(|e| e.to_string())
-            .expect("allowlisted push");
+        let selected = vec![ENTRY_HOSTS.to_string()];
+        let pushed = push_selected(
+            &engine,
+            &backend,
+            "gui-session-key",
+            &selected,
+            &bundle,
+        )
+        .await
+        .map_err(|e| e.to_string())
+        .expect("selective GUI push");
         assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
 
         // The mirror is published and openable with the session key — other
