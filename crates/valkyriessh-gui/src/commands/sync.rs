@@ -246,6 +246,6 @@ pub async fn sync_push(
         &app.cloud_sync.sync_entries,
         &bundle,
     )
-        .await
-        .map_err(|e| e.to_string())
+    .await
+    .map_err(|e| e.to_string())
 }
