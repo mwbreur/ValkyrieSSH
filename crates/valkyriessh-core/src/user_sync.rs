@@ -647,9 +647,18 @@ mod tests {
             .expect("backend readable")
             .map(|e| e.expect("entry").file_name().to_string_lossy().to_string())
             .collect();
-        assert!(stored.iter().any(|f| f.contains(ENTRY_HOSTS)), "hosts blob missing: {stored:?}");
-        assert!(!stored.iter().any(|f| f.contains(ENTRY_SETTINGS)), "settings must not sync when deselected: {stored:?}");
-        assert!(!stored.iter().any(|f| f.contains(ENTRY_VAULT_REFS)), "vault-refs must not sync when deselected: {stored:?}");
+        assert!(
+            stored.iter().any(|f| f.contains(ENTRY_HOSTS)),
+            "hosts blob missing: {stored:?}"
+        );
+        assert!(
+            !stored.iter().any(|f| f.contains(ENTRY_SETTINGS)),
+            "settings must not sync when deselected: {stored:?}"
+        );
+        assert!(
+            !stored.iter().any(|f| f.contains(ENTRY_VAULT_REFS)),
+            "vault-refs must not sync when deselected: {stored:?}"
+        );
 
         // The manifest records only the pushed entry.
         let manifest = crate::sync::load_manifest(&staging).expect("manifest loads");

@@ -202,7 +202,10 @@ impl GuiState {
 
     /// Snapshot of this run's session sync key, if one was entered (issue #99).
     pub fn sync_key_snapshot(&self) -> Option<String> {
-        self.sync_key.lock().expect("sync-key lock poisoned").clone()
+        self.sync_key
+            .lock()
+            .expect("sync-key lock poisoned")
+            .clone()
     }
 
     /// Snapshot the cached hosts as wire DTOs (secret fields dropped by the map).
