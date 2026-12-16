@@ -174,7 +174,9 @@ pub async fn background_sync_loop(handle: tauri::AppHandle) {
         // The bridge forwards CoreEvent to the frontend as `background-sync-done`;
         // a dropped receiver just means no UI is listening — nothing else to do.
         let sender = handle.state::<GuiState>().engine_sender();
-        let _ = sender.send(CoreEvent::BackgroundSyncDone { pushed, error }).await;
+        let _ = sender
+            .send(CoreEvent::BackgroundSyncDone { pushed, error })
+            .await;
     }
 }
 
@@ -199,9 +201,15 @@ async fn run_background_round(handle: &tauri::AppHandle) -> Result<Vec<String>, 
         .map_err(|e| format!("building the sync export bundle: {e}"))?;
 
     let (engine, backend) = sync_engine()?;
-    push_selected(&engine, backend.as_ref(), &key, &app.cloud_sync.sync_entries, &bundle)
-        .await
-        .map_err(|e| format!("background sync could not reach the backend: {e}"))
+    push_selected(
+        &engine,
+        backend.as_ref(),
+        &key,
+        &app.cloud_sync.sync_entries,
+        &bundle,
+    )
+    .await
+    .map_err(|e| format!("background sync could not reach the backend: {e}"))
 }
 
 /// Current cloud-sync configuration. Safe to call at any time; never touches the
