@@ -818,6 +818,44 @@ api-key=key-value"#,
         );
     }
 
+    #[tokio::test]
+    async fn openai_provider_does_not_follow_endpoint_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock endpoint");
+        let address = listener.local_addr().expect("mock address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept request");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/models\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("send redirect");
+        });
+
+        let config = AiConfig {
+            enabled: true,
+            endpoint_url: format!("http://{address}/v1"),
+            model: "llama3".to_string(),
+            ..AiConfig::default()
+        };
+        let provider = OpenAiCompatibleProvider::new(&config).expect("loopback provider");
+        let err = provider
+            .health()
+            .await
+            .expect_err("redirect responses must not be followed");
+        assert!(
+            err.to_string().contains("HTTP 302"),
+            "expected the redirect response itself, got {err}"
+        );
+        server.await.expect("mock server task");
+    }
+
     #[test]
     fn openai_provider_rejects_insecure_persisted_endpoint_configs() {
         let config = AiConfig {
