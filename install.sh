@@ -323,7 +323,7 @@ install_man_page() {
     fi
 }
 
-# Download a release asset into $TMP_DIR and verify it against SHA256SUMS.
+# Download a release asset into $TMP_DIR and verify it against the platform checksum manifest.
 # Args: <asset-name>. On success sets $ASSET_PATH to the file; returns 1 on failure.
 download_release_asset() {
     _name="$1"
