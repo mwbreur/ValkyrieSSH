@@ -525,6 +525,13 @@ pub async fn pull_payloads(
 /// Record a deletion so other devices see it: tombstone under the engine's
 /// transaction lock, then drop the local copy (design doc §5, phase 3).
 pub async fn delete_entry(engine: &SyncEngine, paths: &ImportPaths, entry_id: &str) -> Result<()> {
+    // Only entries backed by local files can be deleted here. In particular,
+    // vault-refs is informational and must never fall through local_target's
+    // config.toml fallback.
+    anyhow::ensure!(
+        entry_id == ENTRY_HOSTS || entry_id == ENTRY_SETTINGS,
+        "sync entry {entry_id:?} has no deletable local file"
+    );
     engine.push_tombstone(entry_id).await?;
     let target = local_target(entry_id, paths);
     if target.exists() {
@@ -857,6 +864,25 @@ mod tests {
             )),
         )
         .ok();
+    }
+
+    #[tokio::test]
+    async fn delete_entry_rejects_vault_refs_without_touching_config() {
+        let paths = temp_paths("delete-vault-refs");
+        let original_config = b"[ui]\ntheme = \"dark\"\n".to_vec();
+        std::fs::write(&paths.config_toml, &original_config).expect("seed config");
+        let staging = paths.config_toml.parent().unwrap().join("staging");
+        let engine = SyncEngine::new(staging);
+
+        let err = delete_entry(&engine, &paths, ENTRY_VAULT_REFS)
+            .await
+            .expect_err("vault-refs has no local file to delete");
+        assert!(err.to_string().contains("no deletable local file"));
+        assert_eq!(
+            std::fs::read(&paths.config_toml).expect("config must survive"),
+            original_config
+        );
+        std::fs::remove_dir_all(paths.config_toml.parent().unwrap()).ok();
     }
 
     #[test]
