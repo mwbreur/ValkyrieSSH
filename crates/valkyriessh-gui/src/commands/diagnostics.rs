@@ -9,9 +9,7 @@ use tauri::State;
 
 use crate::error::CommandError;
 use crate::state::GuiState;
-use valkyriessh_core::diagnostics::{
-    DiagnosticOptions, DiagnosticReport, Stage, StageOutcome,
-};
+use valkyriessh_core::diagnostics::{DiagnosticOptions, DiagnosticReport, Stage, StageOutcome};
 use valkyriessh_core::ssh::client::Host;
 
 /// One probe's outcome as the UI wants it: a boolean verdict plus the two extra
