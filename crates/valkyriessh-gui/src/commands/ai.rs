@@ -297,6 +297,20 @@ mod tests {
         assert_eq!(caps.max_output_tokens, 2048);
     }
 
+    #[test]
+    fn health_dto_disables_capabilities_for_insecure_persisted_endpoint() {
+        let config = AiConfig {
+            enabled: true,
+            endpoint_url: "http://example.com/v1".to_string(),
+            model: "llama3".to_string(),
+            ..AiConfig::default()
+        };
+        let dto = health_dto(&config);
+        assert!(dto.capabilities.is_none());
+        assert!(!dto.endpoint_loopback);
+        assert!(dto.privacy_warning.is_some());
+    }
+
     /// #17's core obligation: `ai_chat` while disabled returns a typed error and never
     /// silently succeeds (same harness style as the state.rs unit tests — no Tauri app).
     #[tokio::test]
