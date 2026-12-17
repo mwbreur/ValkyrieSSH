@@ -1781,22 +1781,24 @@ async function uploadExternalEdit(): Promise<void> {
         </p>
       {/if}
 
-	<button
-	  type="button"
-	  class="rounded-md border border-default px-3 py-1.5 text-sm hover:bg-surface-hover"
-	  onclick={cancelDelete}
-	>
-	  Cancel
-	</button>
+      <div class="mt-5 flex flex-wrap justify-end gap-2">
+        <button
+          type="button"
+          class="rounded-md border border-default px-3 py-1.5 text-sm hover:bg-surface-hover"
+          onclick={cancelDelete}
+        >
+          Cancel
+        </button>
 
-	<button
-	  type="button"
-	  class="rounded-md px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90"
-	  style="background: var(--status-crit);"
-	  onclick={confirmDelete}
-	>
-	  Delete
-	</button>
+        <button
+          type="button"
+          class="rounded-md px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90"
+          style="background: var(--status-crit);"
+          onclick={confirmDelete}
+        >
+          Delete
+        </button>
+      </div>
       </div>
     </div>
 {/if}
@@ -1852,7 +1854,7 @@ async function uploadExternalEdit(): Promise<void> {
         />
       </div>
 
-      <div class="mt-5 flex justify-end gap-2">
+      <div class="mt-5 flex flex-wrap justify-end gap-2">
         <button
           type="button"
           class="rounded-md border border-default px-3 py-1.5 text-sm hover:bg-surface-inset"
@@ -1889,7 +1891,7 @@ async function uploadExternalEdit(): Promise<void> {
         />
       </div>
 
-      <div class="mt-5 flex justify-end gap-2">
+      <div class="mt-5 flex flex-wrap justify-end gap-2">
         <button
           type="button"
           class="rounded-md border border-default px-3 py-1.5 text-sm hover:bg-surface-inset"
