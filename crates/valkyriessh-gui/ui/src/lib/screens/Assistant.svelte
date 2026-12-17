@@ -95,7 +95,8 @@
     disabled: 'Assistant is disabled',
     notConfigured: 'No model configured',
     invalidInput: 'Message rejected',
-    provider: 'Provider request failed'
+    provider: 'Provider request failed',
+    vaultLocked: 'Vault is locked'
   };
 
   /** Why the composer is disabled, derived from the health snapshot. */
