@@ -1748,7 +1748,7 @@ async function uploadExternalEdit(): Promise<void> {
 
 {#if deleteDialog}
   <div class="absolute inset-0 z-50 flex items-center justify-center bg-black/60">
-    <div class="w-[420px] rounded-xl border border-default bg-surface p-5 shadow-xl">
+    <div class="w-[min(26.25rem,calc(100vw-2rem))] rounded-xl border border-default bg-surface p-5 shadow-xl">
       <h2 class="text-lg font-semibold text-fg">
         Confirm deletion
       </h2>
@@ -1837,7 +1837,7 @@ async function uploadExternalEdit(): Promise<void> {
 
 {#if mkdirDialog}
   <div class="absolute inset-0 z-50 flex items-center justify-center bg-black/60">
-    <div class="w-[400px] rounded-xl border border-default bg-surface p-5 shadow-xl">
+    <div class="w-[min(25rem,calc(100vw-2rem))] rounded-xl border border-default bg-surface p-5 shadow-xl">
       <h2 class="text-lg font-semibold text-fg">New Folder</h2>
 
       <div class="mt-4">
@@ -1875,7 +1875,7 @@ async function uploadExternalEdit(): Promise<void> {
 
 {#if renameDialog}
   <div class="absolute inset-0 z-50 flex items-center justify-center bg-black/60">
-    <div class="w-[400px] rounded-xl border border-default bg-surface p-5 shadow-xl">
+    <div class="w-[min(25rem,calc(100vw-2rem))] rounded-xl border border-default bg-surface p-5 shadow-xl">
       <h2 class="text-lg font-semibold text-fg">Rename</h2>
 
       <div class="mt-4">
