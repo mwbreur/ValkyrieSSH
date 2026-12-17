@@ -117,7 +117,7 @@
   const nameImmutable = $derived(mode === 'edit' && imported);
 
   const label = 'block space-y-1 text-xs font-medium text-muted';
-  const forwardGrid = 'grid grid-cols-[8.5rem,1fr,4.5rem,1.75rem] items-center gap-2';
+  const forwardGrid = 'grid grid-cols-2 sm:grid-cols-[8.5rem,1fr,4.5rem,1.75rem] items-center gap-2';
   const smallBtn =
     'inline-flex items-center gap-1 rounded-full border border-default px-2 py-0.5 text-xs text-muted transition ' +
     'hover:border-strong hover:bg-accent hover:text-accent-fg ' +
