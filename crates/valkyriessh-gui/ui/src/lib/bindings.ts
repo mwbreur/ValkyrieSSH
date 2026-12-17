@@ -1182,10 +1182,11 @@ async aiDiagnostics() : Promise<Result<AiDiagnosticsDto, CommandError>> {
 }
 },
 /**
- * Store the optional endpoint API key (#149). The value goes straight to the core key
- * store (owner-only file beside `config.toml`); it is never written into the config,
- * never logged, and no command returns it. Validation rejects empty values and any
- * whitespace/control characters so a key can never smuggle extra header lines.
+ * Store the optional endpoint API key (#149) into the SESSION encrypted vault: the value
+ * goes straight into the `ai.api_key` vault entry — never into the config, never into a
+ * plaintext file, never logged, and no command returns it. Any legacy plaintext key file
+ * is migrated into the vault and deleted here, so no secret survives outside the blob.
+ * A locked or absent session vault is a typed refusal — never a silent fallback.
  */
 async aiSetApiKey(apiKey: string) : Promise<Result<null, CommandError>> {
     try {
@@ -1196,8 +1197,10 @@ async aiSetApiKey(apiKey: string) : Promise<Result<null, CommandError>> {
 }
 },
 /**
- * Clear the stored optional API key (#149). Idempotent — clearing an unset key
- * succeeds. Nothing secret crosses this boundary in either direction.
+ * Clear the stored optional API key (#149) from the SESSION vault entry, scrub any
+ * legacy plaintext file, and drop the non-secret marker. Idempotent — clearing an unset
+ * key succeeds; a locked initialized vault is a typed refusal, never a silent half-clear
+ * that would leave the encrypted entry behind. Nothing secret crosses this boundary.
  */
 async aiClearApiKey() : Promise<Result<null, CommandError>> {
     try {
@@ -1399,7 +1402,12 @@ export type AiErrorKindDto =
 /**
  * The provider or endpoint failed (transport, HTTP status, timeout).
  */
-"provider"
+"provider" | 
+/**
+ * A key IS configured but its encrypted vault is locked (#149) — the UI prompts to
+ * unlock and retry; a request never degrades into a silent keyless one.
+ */
+"vaultLocked"
 /**
  * Snapshot returned by `ai_health` (#17, Phase-2a): whether the assistant is enabled,
  * whether its endpoint is loopback-only, the privacy warning for a non-loopback

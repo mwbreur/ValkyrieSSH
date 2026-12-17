@@ -949,6 +949,9 @@ pub enum AiErrorKindDto {
     InvalidInput,
     /// The provider or endpoint failed (transport, HTTP status, timeout).
     Provider,
+    /// A key IS configured but its encrypted vault is locked (#149) — the UI prompts to
+    /// unlock and retry; a request never degrades into a silent keyless one.
+    VaultLocked,
 }
 
 /// Typed error crossing the `ai_chat` IPC boundary. Unlike the generic `CommandError`,
@@ -975,6 +978,7 @@ impl From<AiError> for AiCommandError {
             AiError::Disabled => AiErrorKindDto::Disabled,
             AiError::NotConfigured => AiErrorKindDto::NotConfigured,
             AiError::Transport(_) | AiError::Timeout(_) => AiErrorKindDto::Provider,
+            AiError::VaultLocked => AiErrorKindDto::VaultLocked,
         };
         Self::new(kind, error.to_string())
     }

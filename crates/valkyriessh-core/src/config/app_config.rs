@@ -331,6 +331,13 @@ pub struct AiConfig {
     pub timeout_secs: u64,
     /// Upper bound on generated tokens per reply.
     pub max_output_tokens: u32,
+    /// Non-secret marker (#149): whether an API key is configured in the encrypted
+    /// vault. The key VALUE never lives here — only this yes/no flag, so a locked
+    /// vault can still tell "configured but locked" from "never configured" and
+    /// refuse keyless requests with a typed error instead of silently dropping
+    /// authentication. Hand-edited plaintext keys (e.g. an `api_key` entry under
+    /// `[ai]`) are ignored on load and scrubbed by the typed round-trip on save.
+    pub api_key_stored: bool,
 }
 
 impl AiConfig {
@@ -356,6 +363,7 @@ impl AiConfig {
             max_output_tokens: self
                 .max_output_tokens
                 .clamp(Self::MIN_OUTPUT_TOKENS, Self::MAX_OUTPUT_TOKENS),
+            api_key_stored: self.api_key_stored,
         }
     }
 }
@@ -368,6 +376,7 @@ impl Default for AiConfig {
             model: String::new(),
             timeout_secs: 30,
             max_output_tokens: 2048,
+            api_key_stored: false,
         }
     }
 }
@@ -627,6 +636,14 @@ pub fn save_update_config(update: &UpdateConfig) -> anyhow::Result<()> {
 pub fn save_ai_config(ai: &AiConfig) -> anyhow::Result<()> {
     let ai = ai.clone();
     persist_config(move |config| config.ai = ai)
+}
+
+/// Flips the non-secret "an API key is configured" marker (#149). The key value
+/// itself lives only in the encrypted vault; this flag lets a locked vault still
+/// distinguish "configured but locked" (typed refusal, never a silent keyless
+/// request) from "never configured".
+pub fn set_ai_api_key_marker(stored: bool) -> anyhow::Result<()> {
+    persist_config(move |config| config.ai.api_key_stored = stored)
 }
 
 /// Saves the confirmation preferences to the config file's `[confirmations]`

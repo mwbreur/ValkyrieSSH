@@ -21,7 +21,8 @@ pub mod proposals;
 
 use async_trait::async_trait;
 
-use crate::config::app_config::{load_app_config, AiConfig};
+use crate::config::app_config::{load_app_config, set_ai_api_key_marker, AiConfig};
+use crate::config::vault::{FileVault, SecretStore};
 
 /// System prompt for troubleshooting chats. It instructs the model to treat all
 /// user-provided content (host names, config snippets, error output) as untrusted
@@ -53,6 +54,11 @@ pub enum AiError {
     /// The per-request wall-clock bound fired. Timeout is the only cancellation.
     #[error("AI request timed out after {0}s")]
     Timeout(u64),
+    /// A configured API key sits behind a locked vault (#149). Surfaced instead of
+    /// a silent keyless request: unlock the vault and retry. The message never
+    /// carries the key value itself.
+    #[error("the encrypted vault is locked — unlock it before using the configured AI API key")]
+    VaultLocked,
 }
 
 /// What a provider can do right now. The bounded fields echo the config ceilings
@@ -127,27 +133,91 @@ struct ChatChoiceMessage {
     content: Option<String>,
 }
 
+/// What the core knows about the optional API key at construction time (#149).
+///
+/// The request path stays vault-agnostic on purpose: callers (the GUI) resolve the key
+/// from their session vault and hand the result here, so provider construction never
+/// performs vault I/O itself. The storage helpers below operate on a caller-held vault
+/// (or the default-location blob). The production store is deliberately the existing
+/// encrypted vault (`crate::config::vault`: VSK1 blob, AES-256-GCM + argon2id master
+/// password) under entry [`AI_API_KEY_ENTRY`] — NOT `crate::secrets`, whose platform-neutral
+/// interface has no production consumer yet and whose Android Keystore adapter is
+/// deliberately not wired into this path. The key value never enters `config.toml`;
+/// only the non-secret marker [`AiConfig::api_key_stored`] rides along.
+#[derive(Debug, Clone)]
+pub enum ApiKeyState {
+    /// No key configured — requests go out unauthenticated (keyless endpoints).
+    Absent,
+    /// Key available and usable — `Authorization: Bearer <key>` is injected at
+    /// request time and nowhere else.
+    Ready(String),
+    /// A key IS configured but its vault is locked — requests fail with
+    /// [`AiError::VaultLocked`] instead of silently going keyless.
+    Locked,
+}
+
+/// Vault entry name holding the optional endpoint API key (#149). The vault map is
+/// host-scoped by convention; this dotted name keeps the AI key namespaced apart
+/// from host passwords while riding the same encrypted blob. Cloud-sync reference
+/// lists stay host-scoped and never carry it (see `GuiState::vault_reference_names`).
+pub const AI_API_KEY_ENTRY: &str = "ai.api_key";
+
 /// OpenAI-compatible `/chat/completions` client for a user-configured endpoint.
 /// Only ever constructed from an explicitly enabled config with a model set; the
 /// reqwest client carries the sanitized per-request timeout, so cancellation is
 /// bounded by [`AiError::Timeout`] and nothing runs in the background.
-#[derive(Debug)]
 pub struct OpenAiCompatibleProvider {
     client: reqwest::Client,
     endpoint_url: String,
     model: String,
     timeout_secs: u64,
     max_output_tokens: u32,
-    /// Optional bearer key (#149), loaded from the secure store at construction.
-    /// Never logged, never echoed to the UI, never part of the URL.
-    api_key: Option<String>,
+    /// Optional bearer-key state (#149), resolved by the caller from its secret
+    /// store at construction — core performs no vault I/O itself. Never logged,
+    /// never echoed to the UI, never part of the URL; a configured key behind a
+    /// locked vault surfaces [`AiError::VaultLocked`] instead of a silent keyless
+    /// request.
+    key_state: ApiKeyState,
+}
+
+/// Custom `Debug` (#149 reopen): the derived impl would print every field, including
+/// the plaintext key. This redacts it — a regression test below asserts the formatted
+/// output never contains the key, so the derive can never creep back in.
+impl std::fmt::Debug for OpenAiCompatibleProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiCompatibleProvider")
+            .field("endpoint_url", &self.endpoint_url)
+            .field("model", &self.model)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_output_tokens", &self.max_output_tokens)
+            .field(
+                "api_key",
+                &match &self.key_state {
+                    ApiKeyState::Ready(_) => "[redacted]",
+                    ApiKeyState::Locked => "locked (vault)",
+                    ApiKeyState::Absent => "none",
+                },
+            )
+            .finish()
+    }
 }
 
 impl OpenAiCompatibleProvider {
-    /// Builds the provider from config. Returns [`AiError::Disabled`] when the
-    /// assistant is off and [`AiError::NotConfigured`] when no model is set; both
-    /// bounds are clamped via [`AiConfig::sanitized`] before use.
+    /// Builds the provider from config with NO API key attached — for callers that
+    /// have no secret store to resolve one (and for tests). GUI request paths use
+    /// [`Self::with_api_key`] / [`provider_for`] with the vault-resolved state (#149).
+    /// Returns [`AiError::Disabled`] when the assistant is off and
+    /// [`AiError::NotConfigured`] when no model is set; both bounds are clamped via
+    /// [`AiConfig::sanitized`] before use.
     pub fn new(config: &AiConfig) -> Result<Self, AiError> {
+        Self::with_api_key(config, ApiKeyState::Absent)
+    }
+
+    /// Full constructor (#149): `key_state` is resolved by the caller from its secret
+    /// store (the GUI resolves the encrypted [`crate::config::vault::FileVault`]);
+    /// core never touches the vault itself. Same validation and clamping as
+    /// [`Self::new`].
+    pub fn with_api_key(config: &AiConfig, key_state: ApiKeyState) -> Result<Self, AiError> {
         if !config.enabled {
             return Err(AiError::Disabled);
         }
@@ -169,9 +239,7 @@ impl OpenAiCompatibleProvider {
             model: config.model.clone(),
             timeout_secs: config.timeout_secs,
             max_output_tokens: config.max_output_tokens,
-            // #149: pick the optional key up at request-build time so every call
-            // site (chat, health probe, proposals) authenticates when one is set.
-            api_key: load_api_key(),
+            key_state,
         })
     }
 
@@ -179,24 +247,34 @@ impl OpenAiCompatibleProvider {
         format!("{}/{}", self.endpoint_url, path)
     }
 
-    /// Optional `Authorization: Bearer <key>` headers (#149) — present only when an
-    /// API key is configured in the secure store. The key never travels in the URL
-    /// (endpoint validation still rejects userinfo), and this is its only use: the
-    /// value is never logged or returned anywhere.
+    /// Optional `Authorization: Bearer <key>` headers (#149) — present only when a
+    /// key is [`ApiKeyState::Ready`]. The key never travels in the URL (endpoint
+    /// validation still rejects userinfo), and this is its only use: the value is
+    /// never logged or returned anywhere.
     fn auth_headers(&self) -> Option<reqwest::header::HeaderMap> {
         let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(key) = self.api_key.as_ref() {
+        if let ApiKeyState::Ready(key) = &self.key_state {
             if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")) {
                 headers.insert(reqwest::header::AUTHORIZATION, value);
             }
         }
         (!headers.is_empty()).then_some(headers)
     }
+
+    /// Typed gate for every outbound request (#149): a configured key behind a locked
+    /// vault must never degrade into a silent keyless request.
+    fn require_key_state(&self) -> Result<(), AiError> {
+        match self.key_state {
+            ApiKeyState::Locked => Err(AiError::VaultLocked),
+            ApiKeyState::Absent | ApiKeyState::Ready(_) => Ok(()),
+        }
+    }
 }
 
 #[async_trait]
 impl AiProvider for OpenAiCompatibleProvider {
     async fn chat(&self, system: &str, user: &str) -> Result<String, AiError> {
+        self.require_key_state()?;
         let body = ChatRequest {
             model: &self.model,
             messages: vec![
@@ -239,6 +317,8 @@ impl AiProvider for OpenAiCompatibleProvider {
     }
 
     async fn health(&self) -> Result<Capabilities, AiError> {
+        // A configured key behind a locked vault refuses the probe too (#149).
+        self.require_key_state()?;
         // Lightweight probe: ask the endpoint to list models. One bounded GET, no
         // payload, never retried or polled in the background.
         let response = self
@@ -264,12 +344,19 @@ impl AiProvider for OpenAiCompatibleProvider {
 
 /// Which provider the config selects. Disabled (the default) yields the inert
 /// [`DisabledProvider`]; enabled yields the OpenAI-compatible client, or a typed
-/// [`AiError::NotConfigured`] when no model is set.
-pub fn provider_for(config: &AiConfig) -> Result<Box<dyn AiProvider>, AiError> {
+/// [`AiError::NotConfigured`] when no model is set. `key_state` (#149) is resolved by
+/// the caller from its secret store; a [`ApiKeyState::Locked`] state rides into the
+/// provider so every request refuses with [`AiError::VaultLocked`] while locked.
+pub fn provider_for(
+    config: &AiConfig,
+    key_state: ApiKeyState,
+) -> Result<Box<dyn AiProvider>, AiError> {
     if !config.enabled {
         return Ok(Box::new(DisabledProvider));
     }
-    Ok(Box::new(OpenAiCompatibleProvider::new(config)?))
+    Ok(Box::new(OpenAiCompatibleProvider::with_api_key(
+        config, key_state,
+    )?))
 }
 
 // ---------------------------------------------------------------------------
@@ -346,13 +433,23 @@ pub fn endpoint_for_display(url: &str) -> String {
 // Optional API key store (#149)
 // ---------------------------------------------------------------------------
 
-/// Location of the optional assistant API-key store (#149): its own file beside
-/// `config.toml` in the app config directory. The vault (`vault.bin`) is deliberately
-/// NOT reused here — it is master-password gated and host-scoped, and its name refs
-/// ride cloud sync; an optional endpoint key should need no unlock and must not
-/// appear on any synced surface. `None` when the config directory cannot be located.
+/// Location of the LEGACY plaintext API-key file (#149 migration/scrub only). Earlier
+/// builds stored the optional assistant key in its own owner-only file beside
+/// `config.toml`; that violated the vault-only acceptance criteria, so the file is now
+/// read exactly once to migrate its key into the encrypted vault (under
+/// [`AI_API_KEY_ENTRY`]) and then deleted. Nothing ever writes it again. `None` when
+/// the config directory cannot be located.
 pub fn ai_api_key_path() -> Option<PathBuf> {
     crate::utils::platform::ai_api_key_path()
+}
+
+/// Whether a legacy plaintext key file is still on disk (#149). Pre-vault installs may
+/// carry one; until it is migrated into the encrypted blob, status surfaces must still
+/// answer "yes" so a locked session refuses typed instead of silently going keyless.
+pub fn legacy_api_key_present() -> bool {
+    ai_api_key_path()
+        .map(|path| read_api_key_at(&path).is_some())
+        .unwrap_or(false)
 }
 
 /// Validation gate for user-entered keys (#149): non-empty after trimming and free of
@@ -366,10 +463,10 @@ pub fn valid_api_key(key: &str) -> Option<&str> {
     Some(trimmed)
 }
 
-/// Reads the key file at `path` (#149). A missing, empty, or unreadable store simply
-/// means "no key configured" — never an error. The value is only ever handed to the
-/// request builder; it is never logged and never returned to the UI (status surfaces
-/// answer yes/no via [`api_key_configured`]).
+/// Reads a LEGACY plaintext key file at `path` (#149 migration only). A missing, empty,
+/// or unreadable file simply means "nothing to migrate" — never an error. The value is
+/// only ever handed to the vault entry; it is never logged and never returned to the UI
+/// (status surfaces answer yes/no via [`api_key_configured`]).
 pub fn read_api_key_at(path: &Path) -> Option<String> {
     std::fs::read_to_string(path)
         .ok()
@@ -377,43 +474,174 @@ pub fn read_api_key_at(path: &Path) -> Option<String> {
         .filter(|key| !key.is_empty())
 }
 
-/// Writes `key` to `path` (#149) through the shared private-file writer: owner-only
-/// permissions from creation and an atomic rename, so no window exists where the key
-/// is world-readable. Never pass log-derived or user-visible text here — only the
-/// trimmed value that passed [`valid_api_key`].
-pub fn write_api_key_at(path: &Path, key: &str) -> anyhow::Result<()> {
-    crate::config::write_private_file(path, key.as_bytes())
+/// Stores `key` under [`AI_API_KEY_ENTRY`] in an initialized, UNLOCKED vault (#149).
+/// The value passes [`valid_api_key`] first, so a key can never smuggle extra header
+/// lines or blank out the credential. Errors mention only the vault's own failure —
+/// never the key value itself. Callers hold their session vault; this performs no
+/// config-file writes (flipping the non-secret marker is the caller's follow-up).
+pub fn store_api_key_in(vault: &mut FileVault, key: &str) -> anyhow::Result<()> {
+    let trimmed = valid_api_key(key)
+        .ok_or_else(|| anyhow::anyhow!("API key must be a non-empty value without whitespace"))?;
+    if !vault.is_initialized() {
+        return Err(anyhow::anyhow!(
+            "the encrypted vault is not initialized — create it before storing an API key"
+        ));
+    }
+    vault
+        .store(AI_API_KEY_ENTRY, trimmed)
+        .map_err(|e| anyhow::anyhow!("could not write the API key to the vault: {e}"))
 }
 
-/// Stores the optional API key (#149) at the default location. Errors mention only
-/// the I/O failure — never the key value itself.
-pub fn store_api_key(key: &str) -> anyhow::Result<()> {
-    let path = ai_api_key_path()
-        .ok_or_else(|| anyhow::anyhow!("cannot locate the app config directory"))?;
-    write_api_key_at(&path, key)
+/// Loads the key entry from an initialized-and-unlocked vault (#149). `None` when the
+/// vault is locked, uninitialized, or holds no entry — a locked vault is never silently
+/// reported as "no key": request paths surface [`AiError::VaultLocked`] via the resolved
+/// [`ApiKeyState::Locked`] instead. The value is only ever handed to the request builder;
+/// it is never logged and never returned to the UI.
+pub fn load_api_key_in(vault: &FileVault) -> Option<String> {
+    if !vault.is_unlocked() {
+        return None;
+    }
+    vault
+        .lookup(AI_API_KEY_ENTRY)
+        .ok()
+        .flatten()
+        .filter(|key| !key.trim().is_empty())
 }
 
-/// Removes the stored API key (#149). Idempotent: no store on disk counts as success.
-pub fn clear_api_key() -> anyhow::Result<()> {
+/// Removes the key entry from an unlocked vault (#149); `Ok(false)` when no entry existed
+/// or the vault was never initialized. A LOCKED vault is a typed error — never a silent
+/// no-op that would leave the encrypted entry (and the config marker) behind while the UI
+/// reports the key as cleared.
+pub fn clear_api_key_in(vault: &mut FileVault) -> anyhow::Result<bool> {
+    if !vault.is_initialized() {
+        return Ok(false);
+    }
+    if !vault.is_unlocked() {
+        return Err(anyhow::anyhow!(
+            "the encrypted vault is locked — unlock it before removing the stored API key"
+        ));
+    }
+    vault
+        .remove(AI_API_KEY_ENTRY)
+        .map_err(|e| anyhow::anyhow!("could not remove the API key from the vault: {e}"))
+}
+
+/// Legacy migration (#149): folds a plaintext key file into the vault under
+/// [`AI_API_KEY_ENTRY`] and deletes the file, so no secret survives outside the
+/// encrypted blob. Only works while `vault` is unlocked; returns the migrated (trimmed,
+/// validated) key. An unusable legacy value or a locked vault leaves the file untouched
+/// for a later attempt — nothing is ever written back to the plaintext file.
+pub fn migrate_legacy_api_key_file(vault: &mut FileVault, legacy_path: &Path) -> Option<String> {
+    let raw = read_api_key_at(legacy_path)?;
+    let trimmed = valid_api_key(&raw)?;
+    vault.store(AI_API_KEY_ENTRY, trimmed).ok()?;
+    // The key is safely sealed in the blob now; a failed delete is retried on the next
+    // store/load rather than rolled back (the vault entry already supersedes the file).
+    let _ = std::fs::remove_file(legacy_path);
+    Some(trimmed.to_string())
+}
+
+/// Removes the legacy plaintext key file at the default location if present (#149 scrub).
+/// Idempotent: a missing file counts as success. Used after every store so the pre-vault
+/// file never survives alongside its vault entry.
+pub fn discard_legacy_api_key_file() -> anyhow::Result<()> {
     match ai_api_key_path() {
+        None => Ok(()),
         Some(path) => match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err.into()),
         },
-        None => Ok(()),
     }
 }
 
-/// Loads the stored optional key (#149) from the default location; `None` when unset.
-pub fn load_api_key() -> Option<String> {
-    ai_api_key_path().and_then(|path| read_api_key_at(&path))
+/// Pure state resolution for request paths (#149): a vault entry wins; a key that is
+/// configured but unreadable (non-secret marker or an unmigrated legacy file behind a
+/// locked/unavailable vault) resolves to [`ApiKeyState::Locked`] — never a silent keyless
+/// request; otherwise [`ApiKeyState::Absent`].
+pub fn resolve_api_key_state(
+    vault_entry: Option<String>,
+    configured_but_unreadable: bool,
+) -> ApiKeyState {
+    match vault_entry.filter(|key| !key.trim().is_empty()) {
+        Some(key) => ApiKeyState::Ready(key),
+        None if configured_but_unreadable => ApiKeyState::Locked,
+        None => ApiKeyState::Absent,
+    }
 }
 
-/// Whether an API key is configured (#149). The UI status surface may report only this
-/// yes/no — the value itself is never serialized, logged, or sent to the frontend.
+// -- Default-location convenience wrappers ----------------------------------
+// For callers without a live session vault. A freshly loaded [`FileVault`] starts LOCKED
+// (the master password is never cached), so these answer "no key" or refuse typed until
+// the caller unlocks one; the GUI request and storage paths run through the `*_in`
+// helpers with its session vault instead.
+
+/// Stores the optional API key (#149) in the encrypted vault at its default location and
+/// scrubs any legacy plaintext file. Requires an already-unlocked vault — a fresh load is
+/// locked, so interactive callers store through their session vault via
+/// [`store_api_key_in`]. Errors never carry the key value.
+pub fn store_api_key(key: &str) -> anyhow::Result<()> {
+    let path = FileVault::default_location()
+        .ok_or_else(|| anyhow::anyhow!("cannot locate the app config directory"))?;
+    let mut vault = FileVault::load(path)?;
+    store_api_key_in(&mut vault, key)?;
+    discard_legacy_api_key_file()?;
+    set_ai_api_key_marker(true)?;
+    Ok(())
+}
+
+/// Removes the stored API key (#149) from the vault at its default location and scrubs
+/// the legacy file. Idempotent: no store on disk counts as success; a locked vault is a
+/// typed refusal, never a silent half-clear that would leave the entry behind.
+pub fn clear_api_key() -> anyhow::Result<()> {
+    discard_legacy_api_key_file()?;
+    let path = match FileVault::default_location() {
+        Some(path) => path,
+        None => return Ok(()),
+    };
+    let mut vault = FileVault::load(path)?;
+    if !vault.is_initialized() {
+        set_ai_api_key_marker(false)?;
+        return Ok(());
+    }
+    clear_api_key_in(&mut vault)?;
+    set_ai_api_key_marker(false)?;
+    Ok(())
+}
+
+/// Loads the stored optional key (#149) from the vault at its default location. While the
+/// vault is unlocked, a leftover legacy plaintext file is migrated into it first and then
+/// scrubbed (#149 migration on load). `None` when unset or locked.
+pub fn load_api_key() -> Option<String> {
+    let path = FileVault::default_location()?;
+    let mut vault = FileVault::load(path).ok()?;
+    if !vault.is_unlocked() {
+        return None;
+    }
+    if let Some(key) = load_api_key_in(&vault) {
+        return Some(key);
+    }
+    if legacy_api_key_present() {
+        if let Some(legacy_path) = ai_api_key_path() {
+            if migrate_legacy_api_key_file(&mut vault, &legacy_path).is_some() {
+                let _ = set_ai_api_key_marker(true);
+                return load_api_key_in(&vault);
+            }
+        }
+    }
+    None
+}
+
+/// Whether an API key is configured (#149): a vault entry (unlocked default-location
+/// vault), a legacy plaintext file pending migration, or the non-secret config marker for
+/// a session whose vault is locked. The UI status surface may report only this yes/no —
+/// the value itself is never serialized, logged, or sent to the frontend.
 pub fn api_key_configured() -> bool {
     load_api_key().is_some()
+        || legacy_api_key_present()
+        || load_app_config(None)
+            .map(|config| config.ai.api_key_stored)
+            .unwrap_or(false)
 }
 
 /// The privacy warning the UI layer shows for a non-loopback endpoint: prompts (and
@@ -928,7 +1156,7 @@ api-key=key-value"#,
 
     #[tokio::test]
     async fn provider_for_default_config_is_disabled_and_inert() {
-        let provider = provider_for(&AiConfig::default()).unwrap();
+        let provider = provider_for(&AiConfig::default(), ApiKeyState::Absent).unwrap();
         assert_eq!(provider.health().await.unwrap_err(), AiError::Disabled);
         assert_eq!(
             provider.chat("sys", "user").await.unwrap_err(),
@@ -1050,22 +1278,63 @@ api-key=key-value"#,
     #[test]
     fn api_key_store_round_trips_outside_config() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ai_api_key");
-        assert_eq!(read_api_key_at(&path), None, "missing store means no key");
+        // #149 acceptance: the key round-trips through the ENCRYPTED vault only. A fresh
+        // vault starts uninitialized; initialize keeps the session unlocked for storage.
+        let vault_path = dir.path().join("vault.bin");
+        let mut vault = FileVault::load(vault_path).expect("fresh vault loads");
+        assert!(!vault.is_initialized());
 
-        write_api_key_at(&path, "sk-test-123").expect("write key store");
-        assert_eq!(read_api_key_at(&path).as_deref(), Some("sk-test-123"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "key store must be owner-only");
-        }
-        // Overwrite replaces the old value; removal makes the key unset again.
-        write_api_key_at(&path, "sk-rotated-456").expect("rewrite");
-        assert_eq!(read_api_key_at(&path).as_deref(), Some("sk-rotated-456"));
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(read_api_key_at(&path), None);
+        vault
+            .initialize("master-password")
+            .expect("initialize vault");
+        assert!(
+            vault.is_unlocked(),
+            "a fresh initialize keeps the session unlocked"
+        );
+
+        store_api_key_in(&mut vault, "sk-test-123").expect("store into vault");
+        assert_eq!(load_api_key_in(&vault).as_deref(), Some("sk-test-123"));
+
+        // Rotation replaces the entry; clearing removes it for good.
+        store_api_key_in(&mut vault, "sk-rotated-456").expect("re-store");
+        assert_eq!(load_api_key_in(&vault).as_deref(), Some("sk-rotated-456"));
+        assert!(
+            clear_api_key_in(&mut vault).expect("clear succeeds"),
+            "clear removes the entry"
+        );
+        assert_eq!(load_api_key_in(&vault), None);
+
+        // A LOCKED vault never answers with a silent keyless read: resolve() with the
+        // non-secret marker yields Locked, and clearing refuses typed instead of
+        // half-clearing behind the UI's back.
+        store_api_key_in(&mut vault, "sk-locked-111").expect("store before locking");
+        vault.lock();
+        assert!(!vault.is_unlocked());
+        assert_eq!(load_api_key_in(&vault), None);
+        assert!(matches!(
+            resolve_api_key_state(load_api_key_in(&vault), true),
+            ApiKeyState::Locked
+        ));
+        assert!(
+            clear_api_key_in(&mut vault).is_err(),
+            "locked clear is a typed refusal"
+        );
+
+        // Legacy migration (#149): a plaintext file is folded into the vault once and
+        // deleted, so no secret survives outside the encrypted blob.
+        vault.unlock("master-password").expect("unlock again");
+        let legacy = dir.path().join("ai_api_key");
+        std::fs::write(&legacy, "sk-legacy-789\n").unwrap();
+        assert_eq!(read_api_key_at(&legacy).as_deref(), Some("sk-legacy-789"));
+        assert_eq!(
+            migrate_legacy_api_key_file(&mut vault, &legacy).as_deref(),
+            Some("sk-legacy-789")
+        );
+        assert!(
+            !legacy.exists(),
+            "the plaintext file is deleted after migration"
+        );
+        assert_eq!(load_api_key_in(&vault).as_deref(), Some("sk-legacy-789"));
     }
 
     #[test]
@@ -1087,16 +1356,14 @@ api-key=key-value"#,
             model: "llama3".to_string(),
             ..AiConfig::default()
         };
-        let mut provider = OpenAiCompatibleProvider::new(&config).expect("loopback provider");
 
-        // No key configured: no Authorization header is attached at all.
-        provider.api_key = None;
-        assert!(provider.auth_headers().is_none());
-
-        // Key configured: exactly `Bearer <key>`, attached at request time. The
-        // field is private but this test lives inside the module, so no network is
-        // touched — headers are built, not sent.
-        provider.api_key = Some("sk-test-123".to_string());
+        // Key ready: exactly `Bearer <key>`, built at request time — no network is
+        // touched, and the key never appears in the URL (endpoint validation unchanged).
+        let provider = OpenAiCompatibleProvider::with_api_key(
+            &config,
+            ApiKeyState::Ready("sk-test-123".to_string()),
+        )
+        .expect("loopback provider");
         let headers = provider.auth_headers().expect("key set means headers");
         assert_eq!(
             headers
@@ -1104,7 +1371,28 @@ api-key=key-value"#,
                 .and_then(|v| v.to_str().ok()),
             Some("Bearer sk-test-123")
         );
-        // The key never appears in the URL: endpoint validation is unchanged.
         assert!(validate_endpoint_url(&provider.url("models")).is_ok());
+
+        // Absent: no Authorization header is attached at all.
+        let keyless = OpenAiCompatibleProvider::new(&config).expect("loopback provider");
+        assert!(keyless.auth_headers().is_none());
+
+        // Locked (#149): no header AND the request gate refuses typed — a configured key
+        // behind a locked vault never degrades into a silent keyless request.
+        let locked = OpenAiCompatibleProvider::with_api_key(&config, ApiKeyState::Locked)
+            .expect("loopback provider");
+        assert!(locked.auth_headers().is_none());
+        assert!(matches!(
+            locked.require_key_state(),
+            Err(AiError::VaultLocked)
+        ));
+
+        // Debug output never carries the key value (#149 redaction obligation).
+        let rendered = format!("{provider:?}");
+        assert!(
+            !rendered.contains("sk-test-123"),
+            "Debug must not leak the key"
+        );
+        assert!(rendered.contains("[redacted]"));
     }
 }

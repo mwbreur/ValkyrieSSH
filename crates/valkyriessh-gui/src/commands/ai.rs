@@ -17,7 +17,7 @@ use valkyriessh_core::ai::proposals::{
 };
 use valkyriessh_core::ai::{
     collect_diagnostics, endpoint_for_display, endpoint_is_loopback, privacy_warning, provider_for,
-    redact, CHAT_SYSTEM_PROMPT,
+    redact, ApiKeyState, CHAT_SYSTEM_PROMPT,
 };
 use valkyriessh_core::config::app_config::{
     load_app_config, save_ai_config as core_save_ai_config, save_confirmations_config,
@@ -29,6 +29,8 @@ use crate::dto::{
     AiErrorKindDto, AiHealthDto, AiProposalApplyDto, AiProposalDto,
 };
 use crate::error::CommandError;
+use crate::state::GuiState;
+use tauri::State;
 
 /// Pure mapping from the persisted `[ai]` section to the `ai_health` answer — testable
 /// without a Tauri runtime. Deterministic: no socket is read and nothing is spawned.
@@ -54,9 +56,12 @@ pub fn health_dto(config: &AiConfig) -> AiHealthDto {
 
 /// The chat path shared by the command and its tests: a typed error when disabled or
 /// unconfigured; at most one bounded request otherwise (timeout-only cancellation).
+/// The caller resolves `key_state` (#149) from its session vault; a locked state makes
+/// every request refuse typed instead of silently going keyless.
 pub async fn chat_with_config(
     config: &AiConfig,
     message: &str,
+    key_state: ApiKeyState,
 ) -> Result<AiChatDto, AiCommandError> {
     if !config.enabled {
         return Err(AiCommandError::new(
@@ -64,7 +69,7 @@ pub async fn chat_with_config(
             "The AI assistant is disabled. Enable it before starting a chat.",
         ));
     }
-    let provider = provider_for(config).map_err(AiCommandError::from)?;
+    let provider = provider_for(config, key_state).map_err(AiCommandError::from)?;
     // Enforce privacy at the backend boundary; frontend callers must never be
     // able to bypass redaction by invoking ai_chat directly.
     let safe_message = redact(message);
@@ -76,6 +81,39 @@ pub async fn chat_with_config(
         reply,
         model: config.model.clone(),
     })
+}
+
+/// Resolve the request-path key state from the SESSION vault (#149) on a blocking task:
+/// the Arc moves into the task so no lock guard is held across an await point (vault
+/// operations run argon2 and must never sit on the async executor). An unlocked session
+/// vault answers from its entry; a locked or absent vault combined with the non-secret
+/// marker (or an unmigrated legacy file) resolves to [`ApiKeyState::Locked`], so requests
+/// refuse typed instead of degrading into silent keyless ones. Poisoned locks and failed
+/// tasks take the same conservative Locked branch. No value is ever logged or returned
+/// beyond the enum itself.
+async fn resolve_session_key_state(
+    state: &State<'_, GuiState>,
+    stored_marker: bool,
+) -> ApiKeyState {
+    let handle = state.vault_handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = match handle.lock() {
+            Ok(guard) => guard,
+            Err(_) => return valkyriessh_core::ai::resolve_api_key_state(None, true),
+        };
+        match guard.as_ref() {
+            Some(vault) if vault.is_unlocked() => valkyriessh_core::ai::resolve_api_key_state(
+                valkyriessh_core::ai::load_api_key_in(vault),
+                false,
+            ),
+            _ => {
+                let legacy = valkyriessh_core::ai::legacy_api_key_present();
+                valkyriessh_core::ai::resolve_api_key_state(None, stored_marker || legacy)
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| valkyriessh_core::ai::resolve_api_key_state(None, true))
 }
 
 /// Health snapshot for the (future) assistant screen (#17). Deterministic — this never
@@ -99,7 +137,10 @@ pub async fn ai_health() -> Result<AiHealthDto, CommandError> {
 /// the config is even read.
 #[tauri::command]
 #[specta::specta]
-pub async fn ai_chat(message: String) -> Result<AiChatDto, AiCommandError> {
+pub async fn ai_chat(
+    message: String,
+    state: State<'_, GuiState>,
+) -> Result<AiChatDto, AiCommandError> {
     if message.trim().is_empty() {
         return Err(AiCommandError::new(
             AiErrorKindDto::InvalidInput,
@@ -115,7 +156,8 @@ pub async fn ai_chat(message: String) -> Result<AiChatDto, AiCommandError> {
             )
         })?
         .map_err(|e| AiCommandError::new(AiErrorKindDto::Provider, e.to_string()))?;
-    chat_with_config(&config.ai, &message).await
+    let key_state = resolve_session_key_state(&state, config.ai.api_key_stored).await;
+    chat_with_config(&config.ai, &message, key_state).await
 }
 
 /// Accept only endpoints that pass the core URL, credential and transport policy.
@@ -152,6 +194,9 @@ pub fn provider_settings(
         model: model.trim().to_string(),
         timeout_secs,
         max_output_tokens: max_tokens,
+        // Non-secret marker only (#149); the save command carries the persisted value
+        // forward so settings saves never erase the record of a stored key.
+        api_key_stored: false,
     }
     .sanitized())
 }
@@ -183,6 +228,7 @@ pub fn probe_config(
         model: model.trim().to_string(),
         timeout_secs,
         max_output_tokens: AiConfig::MIN_OUTPUT_TOKENS,
+        api_key_stored: false,
     }
     .sanitized())
 }
@@ -221,7 +267,17 @@ pub async fn ai_save_config(
     timeout_secs: u64,
     max_tokens: u32,
 ) -> Result<AiHealthDto, CommandError> {
-    let config = provider_settings(enabled, &endpoint, &model, timeout_secs, max_tokens)?;
+    // Carry the non-secret marker forward (#149): saving settings must never erase the
+    // record that a vault key exists — the key itself lives only in the encrypted blob.
+    let prev_marker = tauri::async_runtime::spawn_blocking(|| {
+        load_app_config(None)
+            .map(|c| c.ai.api_key_stored)
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
+    let mut config = provider_settings(enabled, &endpoint, &model, timeout_secs, max_tokens)?;
+    config.api_key_stored = prev_marker;
     let to_save = config.clone();
     tauri::async_runtime::spawn_blocking(move || core_save_ai_config(&to_save))
         .await
@@ -244,9 +300,20 @@ pub async fn ai_test_connection(
     endpoint: String,
     model: String,
     timeout_secs: u64,
+    state: State<'_, GuiState>,
 ) -> Result<AiConnectionTestDto, AiCommandError> {
     let config = probe_config(&endpoint, &model, timeout_secs)?;
-    let provider = provider_for(&config).map_err(AiCommandError::from)?;
+    // Probe with the key the session would actually send (#149): a locked session vault
+    // plus the saved marker refuses typed instead of probing silently keyless.
+    let stored = tauri::async_runtime::spawn_blocking(|| {
+        load_app_config(None)
+            .map(|c| c.ai.api_key_stored)
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
+    let key_state = resolve_session_key_state(&state, stored).await;
+    let provider = provider_for(&config, key_state).map_err(AiCommandError::from)?;
     Ok(connection_test_outcome(provider.health().await))
 }
 
@@ -254,42 +321,105 @@ pub async fn ai_test_connection(
 // Optional API key (#149) — stored outside config.toml, never echoed back.
 // ---------------------------------------------------------------------------
 
-/// Store the optional endpoint API key (#149). The value goes straight to the core key
-/// store (owner-only file beside `config.toml`); it is never written into the config,
-/// never logged, and no command returns it. Validation rejects empty values and any
-/// whitespace/control characters so a key can never smuggle extra header lines.
+/// Store the optional endpoint API key (#149) into the SESSION encrypted vault: the value
+/// goes straight into the `ai.api_key` vault entry — never into the config, never into a
+/// plaintext file, never logged, and no command returns it. Any legacy plaintext key file
+/// is migrated into the vault and deleted here, so no secret survives outside the blob.
+/// A locked or absent session vault is a typed refusal — never a silent fallback.
 #[tauri::command]
 #[specta::specta]
-pub async fn ai_set_api_key(api_key: String) -> Result<(), CommandError> {
+pub async fn ai_set_api_key(
+    state: State<'_, GuiState>,
+    api_key: String,
+) -> Result<(), CommandError> {
     let key = valkyriessh_core::ai::valid_api_key(&api_key).ok_or_else(|| CommandError {
         message: String::from("API key must be a non-empty value without whitespace."),
     })?;
     let owned = key.to_string();
-    tauri::async_runtime::spawn_blocking(move || valkyriessh_core::ai::store_api_key(&owned))
-        .await
-        .map_err(|e| CommandError {
-            message: format!("key store task failed: {e}"),
-        })?
-        .map_err(|_| CommandError {
-            // Deliberately value-free: the failure text never carries the key.
-            message: String::from("failed to store the API key."),
+    let handle = state.vault_handle();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        // The whole vault moves into the blocking task (the KDF must never run on the
+        // async executor). A fresh headless load would be locked and refuse every store,
+        // so interactive storage runs through this session vault instead.
+        let mut guard = handle
+            .lock()
+            .map_err(|_| String::from("vault lock poisoned"))?;
+        let vault = guard.as_mut().ok_or_else(|| {
+            String::from("config directory is unavailable — no vault to store the key in")
         })?;
+        valkyriessh_core::ai::store_api_key_in(vault, &owned).map_err(|e| e.to_string())?;
+        // Migration + scrub (#149): fold a legacy plaintext file into the (now unlocked)
+        // vault and delete it; a failed delete is retried on the next store/load.
+        if let Some(path) = valkyriessh_core::ai::ai_api_key_path() {
+            valkyriessh_core::ai::migrate_legacy_api_key_file(vault, &path);
+        }
+        valkyriessh_core::ai::discard_legacy_api_key_file().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| CommandError {
+        message: format!("key store task failed: {e}"),
+    })?
+    .map_err(|message| CommandError {
+        // Value-free by construction: this message names the vault failure only
+        // (locked, uninitialized, IO) — never the key value itself.
+        message,
+    })?;
+    // Flip the non-secret marker last (store_api_key_in's documented contract): a failed
+    // marker write surfaces as an explicit error rather than a silent half-store.
+    tauri::async_runtime::spawn_blocking(|| {
+        valkyriessh_core::config::app_config::set_ai_api_key_marker(true)
+    })
+    .await
+    .map_err(|e| CommandError {
+        message: format!("key store task failed: {e}"),
+    })?
+    .map_err(|_| CommandError {
+        message: String::from(
+            "the key is stored, but the settings marker could not be saved — clear and store it again once the config file is writable.",
+        ),
+    })?;
     Ok(())
 }
 
-/// Clear the stored optional API key (#149). Idempotent — clearing an unset key
-/// succeeds. Nothing secret crosses this boundary in either direction.
+/// Clear the stored optional API key (#149) from the SESSION vault entry, scrub any
+/// legacy plaintext file, and drop the non-secret marker. Idempotent — clearing an unset
+/// key succeeds; a locked initialized vault is a typed refusal, never a silent half-clear
+/// that would leave the encrypted entry behind. Nothing secret crosses this boundary.
 #[tauri::command]
 #[specta::specta]
-pub async fn ai_clear_api_key() -> Result<(), CommandError> {
-    tauri::async_runtime::spawn_blocking(valkyriessh_core::ai::clear_api_key)
-        .await
-        .map_err(|e| CommandError {
-            message: format!("key store task failed: {e}"),
-        })?
-        .map_err(|_| CommandError {
-            message: String::from("failed to clear the API key."),
-        })?;
+pub async fn ai_clear_api_key(state: State<'_, GuiState>) -> Result<(), CommandError> {
+    let handle = state.vault_handle();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let mut guard = handle
+            .lock()
+            .map_err(|_| String::from("vault lock poisoned"))?;
+        if let Some(vault) = guard.as_mut() {
+            valkyriessh_core::ai::clear_api_key_in(vault).map_err(|e| e.to_string())?;
+        }
+        valkyriessh_core::ai::discard_legacy_api_key_file().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| CommandError {
+        message: format!("key store task failed: {e}"),
+    })?
+    .map_err(|message| CommandError {
+        // Value-free by construction (locked vault, IO) — never the key value.
+        message,
+    })?;
+    tauri::async_runtime::spawn_blocking(|| {
+        valkyriessh_core::config::app_config::set_ai_api_key_marker(false)
+    })
+    .await
+    .map_err(|e| CommandError {
+        message: format!("key store task failed: {e}"),
+    })?
+    .map_err(|_| CommandError {
+        message: String::from(
+            "the stored key was removed, but the settings marker could not be updated — clear once more when the config file is writable.",
+        ),
+    })?;
     Ok(())
 }
 
@@ -507,9 +637,13 @@ mod tests {
     /// silently succeeds (same harness style as the state.rs unit tests — no Tauri app).
     #[tokio::test]
     async fn chat_fails_typed_when_disabled() {
-        let err = chat_with_config(&AiConfig::default(), "why is ssh failing?")
-            .await
-            .expect_err("a disabled assistant must never silently succeed");
+        let err = chat_with_config(
+            &AiConfig::default(),
+            "why is ssh failing?",
+            ApiKeyState::Absent,
+        )
+        .await
+        .expect_err("a disabled assistant must never silently succeed");
         assert_eq!(err.kind, AiErrorKindDto::Disabled);
     }
 
@@ -519,7 +653,7 @@ mod tests {
             enabled: true,
             ..AiConfig::default()
         };
-        let err = chat_with_config(&enabled, "hello")
+        let err = chat_with_config(&enabled, "hello", ApiKeyState::Absent)
             .await
             .expect_err("no model means a typed error, never a guessed model");
         assert_eq!(err.kind, AiErrorKindDto::NotConfigured);

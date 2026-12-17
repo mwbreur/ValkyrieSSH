@@ -13,6 +13,12 @@
 //!   corruption (the GCM tag fails either way).
 //! - **KDF**: argon2id, m=19 MiB, t=3, p=1, 32-byte output — OWASP-recommended
 //!   floor, identical parameters on every platform.
+//! - **AI endpoint key (#149)**: the optional assistant API key also lives in this
+//!   blob, under the dotted entry `ai.api_key` ([`crate::ai::AI_API_KEY_ENTRY`]).
+//!   This vault is the documented production store for it — NOT `secrets.rs`, whose
+//!   platform-neutral interface has no production consumer yet (its Android Keystore
+//!   adapter is deliberately not wired into this path). Cloud-sync reference lists
+//!   stay host-scoped: app-level entries like this one are filtered out of them.
 //! - **Store slotability**: everything sits behind the [`SecretStore`] trait so a
 //!   future keyring backend (OS credential manager) or a memory-only store can be
 //!   swapped in without touching callers. [`MemoryStore`] is the mock for tests;
