@@ -946,7 +946,7 @@ mod tests {
             .expect("clock")
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "valkyruessh-local-delete-{name}-{}-{nanos}",
+            "valkyriessh-local-delete-{name}-{}-{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).expect("create scratch dir");
@@ -1027,10 +1027,16 @@ mod tests {
 
         let link_file = dir.join("link-to-file");
         let link_dir = dir.join("link-to-dir");
-        std::os::windows::fs::symlink_file(&target_file, &link_file)
-            .expect("file symlink (needs SeCreateSymbolicLink or dev mode)");
+        if let Err(e) = std::os::windows::fs::symlink_file(&target_file, &link_file) {
+            // ERROR_PRIVILEGE_NOT_HELD (1314): non-elevated Windows without Developer Mode.
+            if e.raw_os_error() == Some(1314) {
+                cleanup(&dir);
+                return;
+            }
+            panic!("file symlink: {e}");
+        }
         std::os::windows::fs::symlink_dir(&target_dir, &link_dir)
-            .expect("dir symlink (needs SeCreateSymbolicLink or dev mode)");
+            .expect("dir symlink");
 
         // Windows semantics: dir symlinks are removed via remove_dir first;
         // remove_local_entry falls back to remove_file for file symlinks.
