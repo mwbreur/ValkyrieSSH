@@ -56,9 +56,9 @@ pub trait SyncBackend: Send + Sync {
 
 - `LocalDirBackend` (plain directory) is the reference implementation used by
   tests and phase-1 dry runs.
-- Phase 2 adds `WebDAVBackend` (reqwest is already a dependency) and/or an S3
-  backend behind the same trait; entry ids are validated as safe single path
-  components precisely so remote key namespaces behave like local filenames.
+- Phase 2 added `WebDAVBackend` (reqwest) behind the same trait; entry ids are
+  validated as safe single path components. `LocalDirBackend` and WebDAV are
+  implemented; an S3 backend is not currently implemented.
 - No SDK dependencies enter the workspace for phase 1; nothing compiles that
   isn't used yet.
 
@@ -83,8 +83,9 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
 - Ties keep the *local* side — merges are stable and repeatable.
 - The result is always sorted by id, so two machines that merge the same pair
   of manifests converge to byte-identical JSON regardless of iteration order.
-- Phase 1 has no tombstones (deletions propagate as "no blob present"); phase 2
-  may add explicit delete markers if newest-wins-on-empty proves surprising.
+- The original phase-1 engine had no tombstones. Phase 3 added explicit delete
+  markers (`ManifestEntry.deleted`) so deletions participate in newest-wins
+  reconciliation rather than being inferred from a missing blob.
 
 ## 6. Phase plan
 
@@ -92,7 +93,7 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
 |---|---|---|
 | **1 — this change** | `sync.rs` engine: `VSC1` blob crypto (reusing vault helpers), manifest type + JSON staging persistence, `SyncBackend` trait + `LocalDirBackend`, newest-wins merge, unit tests (round-trip, GCM tamper detection, merge ordering). **No network, no GUI/IPC wiring.** | done |
 | 2 — transport & UI | WebDAV/S3 backends behind the same trait; settings screen ("sync key", backend URL); IPC bindings for TUI/GUI. | done (WebDAV + HTTPS guard #84; `[cloud-sync]` config persistence) |
-| 3 — user-facing sync | Tombstones/deletes, conflict surfacing with preview→confirm, GUI settings section, TUI status flag. | in progress — this change |
+| 3 — user-facing sync | Tombstones/deletes, conflict surfacing with preview→confirm, GUI settings section, TUI status, remote manifest mirror, selective sync and push preview. | shipped (issues #66, #102, #150, #151, #170) |
 
 ### Phase-3 delivery (issue #66)
 
@@ -114,10 +115,29 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
 - **TUI**: `--sync-status` prints the `[cloud-sync]` configuration and the local
   staging manifest (digests only) and exits — no sync key required.
 
-Deferred from phase 3 (tracked as follow-ups): remote-manifest fetch over WebDAV
-(today previews merge against the *local* staging manifest), a vault enumeration
-API (vault-refs rides on `GuiState` lookup for now), selective per-entry sync,
-and opt-in background periodic sync.
+### Post-phase-3 delivery and remaining limits
+
+The original deferred items have since been implemented:
+
+- **Remote manifest mirror (#102):** WebDAV uses ETag-conditional writes and
+  bounded re-merge/retry so concurrent devices do not silently overwrite each
+  other's manifest entries. The mirror is fetched for cross-device previews.
+- **Vault-reference enumeration and selective sync (#151):** vault references
+  are enumerated, and selected categories are enforced on push, pull, preview
+  and apply. Deselected categories remain remote-only and are not downloaded.
+- **Background push (#99):** optional periodic pushes are implemented as an
+  in-process timer. It requires the session sync key to have been entered during
+  the current run; it never performs an unattended pull or apply. This is not a
+  durable Android schedule: Android can suspend or kill the process. WorkManager
+  integration and physical-device validation remain tracked in [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169).
+- **Outgoing push preview (#170):** users can preview the exact outgoing plan;
+  apply is bound to the preview fingerprint and refuses a changed plan.
+- **Encrypted restore history:** successful pushes can create bounded local
+  encrypted generations that can be inspected before an explicit restore.
+
+The cloud-sync engine and desktop/TUI workflows are delivered. The Android
+background scheduler is the outstanding platform-specific limitation, not a
+missing cloud-sync phase.
 
 Phase 1 is fully testable offline: the engine pushes through `LocalDirBackend`
 into a temp dir and pulls back through digest verification — the exact code
