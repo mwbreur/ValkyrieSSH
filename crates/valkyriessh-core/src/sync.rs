@@ -25,7 +25,11 @@
 //! files from crashed writes are removed deterministically before the next
 //! replacement, and each [`SyncEngine::push_entry`] runs as one serialized
 //! transaction per staging root so overlapping syncs cannot interleave a
-//! manifest read-modify-write or desynchronize blob and digest.
+//! manifest read-modify-write. Pushes commit the manifest *before* the remote
+//! write (issue #198), so a failed push can only leave the local manifest
+//! *ahead* of the remote — the direction pull degrades from (`Ok(None)` or
+//! the previous version, retried into convergence) instead of wedging every
+//! device that pulls the orphaned blob against a stale digest.
 //!
 //! Remote manifests (issue #97): every push additionally mirrors the merged
 //! local manifest to the backend under the reserved entry id [`MANIFEST_ENTRY`],
@@ -827,13 +831,18 @@ impl SyncEngine {
         &self.staging
     }
 
-    /// Seal `plaintext`, push it via `backend`, and record a manifest entry
-    /// stamped with the current time. Merges newest-wins into any existing
-    /// local manifest so concurrent edits from other machines survive.
-    /// Runs as one serialized transaction per staging root (issue #85): the
-    /// remote PUT and the manifest read/merge/write cannot interleave with
-    /// another push, and a failed manifest commit surfaces as an error rather
-    /// than silently disagreeing with the stored blob.
+    /// Seal `plaintext`, commit a manifest entry stamped with the current
+    /// time, then push the blob via `backend`. Merges newest-wins into any
+    /// existing local manifest so concurrent edits from other machines
+    /// survive. Runs as one serialized transaction per staging root (issue
+    /// #85): the manifest read/merge/write and the remote PUT cannot
+    /// interleave with another push. The order is load-bearing (issue #198):
+    /// the manifest commits *first*, so a failed remote push leaves the local
+    /// manifest ahead of the remote — pull degrades to `Ok(None)` or serves
+    /// the previous version and the next sync round converges on retry. The
+    /// reverse order could store a blob whose manifest commit then failed,
+    /// wedging every device that pulled it against a stale digest until
+    /// manual repair.
     pub async fn push_entry(
         &self,
         backend: &dyn SyncBackend,
@@ -845,18 +854,29 @@ impl SyncEngine {
         let blob = encrypt_blob(plaintext, master)?;
         let lock = transaction_lock(&self.staging);
         let _transaction = lock.lock().await;
-        backend.push(entry_id, &blob).await?;
 
+        // Manifest first (issue #198): commit before the remote write so any
+        // failure leaves a *retryable* local-ahead state instead of an
+        // orphaned blob that integrity-checks against a stale digest.
         let local = load_manifest(&self.staging)?;
         // Strictly newer than any existing entry for this id, even when two
         // pushes land in the same millisecond — the newest-wins merge then
-        // always picks *this* push's digest, matching the blob just stored.
+        // always picks *this* push's digest.
         let version_ms = next_version_ms(&local, entry_id);
         let entry = ManifestEntry::new(entry_id, plaintext, version_ms);
         let remote = Manifest {
             entries: vec![entry],
         };
         save_manifest(&self.staging, &Manifest::merge(&local, &remote))?;
+
+        backend
+            .push(entry_id, &blob)
+            .await
+            .with_context(|| {
+                format!(
+                    "manifest committed for {entry_id:?} but the remote blob push failed — run sync again to converge"
+                )
+            })?;
         Ok(())
     }
 
@@ -1226,6 +1246,86 @@ mod tests {
 
         // Wrong master ⇒ decrypt failure surfaces as an error, not garbage.
         assert!(engine.pull_entry(&backend, "hosts", "wrong").await.is_err());
+    }
+
+    /// Issue #198 regression: a failed *blob* push must leave sync in a
+    /// retryable state — the manifest commits first, so the local side is
+    /// ahead of the remote (which degrades safely on pull), and the next
+    /// successful round converges without manual repair. The old order pushed
+    /// the blob first: a failed manifest commit orphaned a remote blob that
+    /// every device integrity-checked against a stale digest — a wedge.
+    struct FlakyBackend {
+        inner: LocalDirBackend,
+        fail_pushes: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl SyncBackend for FlakyBackend {
+        async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()> {
+            if self.fail_pushes.load(std::sync::atomic::Ordering::Relaxed) {
+                anyhow::bail!("simulated remote outage");
+            }
+            self.inner.push(entry_id, blob).await
+        }
+        async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.pull(entry_id).await
+        }
+        async fn pull_versioned(&self, entry_id: &str) -> Result<Option<StoredBlob>> {
+            self.inner.pull_versioned(entry_id).await
+        }
+        async fn push_conditional(
+            &self,
+            entry_id: &str,
+            blob: &[u8],
+            expected: Option<&str>,
+        ) -> Result<bool> {
+            self.inner.push_conditional(entry_id, blob, expected).await
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_blob_push_leaves_a_retryable_state_not_a_wedge() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staging");
+        let backend = FlakyBackend {
+            inner: LocalDirBackend::new(dir.path().join("backend")),
+            fail_pushes: std::sync::atomic::AtomicBool::new(true),
+        };
+        let engine = SyncEngine::new(&staging);
+
+        // Remote is down: the push surfaces an error …
+        assert!(engine
+            .push_entry(&backend, "hosts", b"hostname = srv\n", MASTER)
+            .await
+            .is_err());
+
+        // … but the manifest committed first (digest of the plaintext we tried
+        // to push), and no blob exists remotely — pull degrades to Ok(None),
+        // never an integrity-check failure against stale state.
+        let manifest = load_manifest(&staging).expect("load");
+        assert_eq!(manifest.entries.len(), 1);
+        assert_eq!(manifest.entries[0].id, "hosts");
+        assert_eq!(
+            manifest.entries[0].sha256,
+            hex_lower(&Sha256::digest(b"hostname = srv\n"))
+        );
+        assert!(backend.pull("hosts").await.expect("pull").is_none());
+
+        // Retry once the remote recovers: converges on its own, digest check
+        // passes against the manifest that was committed during the outage.
+        backend
+            .fail_pushes
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        engine
+            .push_entry(&backend, "hosts", b"hostname = srv\n", MASTER)
+            .await
+            .expect("retry push");
+        let pulled = engine
+            .pull_entry(&backend, "hosts", MASTER)
+            .await
+            .expect("pull_entry")
+            .expect("blob present after retry");
+        assert_eq!(pulled, b"hostname = srv\n");
     }
 
     // -----------------------------------------------------------------------

@@ -339,7 +339,9 @@ async fn push_round(
                 // Stop at the first failure: later entries stay local, earlier
                 // ones are already durable on the backend. Which half diverged
                 // is reported by the caller, not hidden (issue #122).
-                remote_error = Some(format!("entry {id:?}: {e}"));
+                // Flatten every error layer (issue #198 wraps remote failures
+                // with recovery context) — Display alone would drop the cause.
+                remote_error = Some(format!("entry {id:?}: {}", flatten_error(&e)));
                 break;
             }
         }
@@ -354,6 +356,25 @@ async fn push_round(
         }
     }
     Ok((pushed, remote_error))
+}
+
+/// One line that keeps *every* layer of an anyhow error. The tracked round
+/// trip reports failures as plain strings (issue #122), and push errors now
+/// carry wrapped recovery context (issue #198) — formatting with Display
+/// alone would drop the underlying cause from every surfaced message.
+fn flatten_error(err: &anyhow::Error) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for layer in err.chain() {
+        let text = layer.to_string();
+        if text.is_empty() || parts.last().is_some_and(|last| *last == text) {
+            continue; // skip empty layers and repeated context strings
+        }
+        parts.push(text);
+    }
+    if parts.is_empty() {
+        return "unknown error".to_string();
+    }
+    parts.join(": ")
 }
 
 /// Shared tail of both push exits (issue #122): decide error-vs-warning, then
