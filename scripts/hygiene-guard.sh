@@ -37,6 +37,13 @@ while IFS= read -r path; do
     *.tauri.key) violations+=("updater signing key: $path") ;;
   esac
 
+  # Other signing material by name (#205): .jks/.keystore/.p12/.pfx files are
+  # binary, so the PEM content scan below never sees their contents — flag them
+  # by name instead.
+  case $path in
+    *.jks | *.keystore | *.p12 | *.pfx) violations+=("signing material committed: $path") ;;
+  esac
+
   # Content scan for private keys; skip this guard's own sources, which must
   # spell the marker out.
   case $path in

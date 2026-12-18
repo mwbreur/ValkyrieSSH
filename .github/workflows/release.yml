@@ -267,7 +267,7 @@ jobs:
             libayatana-appindicator3-dev libssl-dev patchelf file squashfs-tools
 
       - name: Install the Tauri CLI
-        run: npm install -g @tauri-apps/cli@^2
+        run: npm install -g @tauri-apps/cli@^2.13
 
       - name: Install frontend dependencies
         working-directory: crates/valkyriessh-gui/ui
@@ -435,7 +435,13 @@ jobs:
         id: changelog
         run: |
           VERSION="${GITHUB_REF_NAME#v}"   # strip the leading "v" from the tag
-          BODY=$(awk "/^## ${VERSION} /{found=1; next} found && (/^## /||/^---\$/){exit} found{print}" CHANGELOG.md)
+          BODY=$(awk "/^## ${VERSION} /{found=1; next} found && (/^## /||/^---\$/{exit} found{print}" CHANGELOG.md)
+          # #205: a tag whose CHANGELOG.md has no matching heading used to
+          # publish an empty release body silently; fail loudly instead.
+          if [ -z "$BODY" ]; then
+            echo "::error::CHANGELOG.md has no entry for $VERSION — refusing to publish an empty release body"
+            exit 1
+          fi
           # Pass the multi-line text through GITHUB_OUTPUT
           {
             echo 'body<<CHANGELOG_EOF'
