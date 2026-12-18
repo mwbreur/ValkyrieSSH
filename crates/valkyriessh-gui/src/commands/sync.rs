@@ -24,6 +24,15 @@ use valkyriessh_core::user_sync::{
     SyncedSettings,
 };
 
+/// Fixed name of the Keystore-backed session-key entry (#169 remainder / #182).
+/// The key itself never touches the config file or any plain disk path — only the
+/// opt-in flag rides [`CloudSyncConfig`]; the bytes live in the device's secret
+/// store under this name and are deleted when the user turns persistence off.
+// Every reader of this name sits behind cfg(android) (the Keystore-backed store and
+// the headless worker), so desktop builds legitimately see it as dead code.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub const PERSISTED_SESSION_KEY_NAME: &str = "cloud-sync-session-key";
+
 /// The current `[cloud-sync]` configuration for the settings screen. The sync key
 /// is never part of this — it exists only as a per-call argument below.
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -49,6 +58,10 @@ pub struct CloudSyncStatusDto {
     /// Cadence of a background round in minutes, already clamped by
     /// [`CloudSyncConfig::sanitized`] — the UI never sees an out-of-range value.
     pub sync_interval_mins: u64,
+    /// Opt-in Keystore persistence of the session key (#169 remainder / #182): true
+    /// when background rounds may seal without a per-run passphrase entry. Only
+    /// Android has a captured store; on desktop this stays false and nothing is sealed.
+    pub persisted_session_key: bool,
 }
 
 /// One planned import change for the preview list — rendered verbatim from the
@@ -102,13 +115,14 @@ fn status_from_config(config: &CloudSyncConfig) -> CloudSyncStatusDto {
         sync_entries: config.sync_entries.clone(),
         background_sync: config.background_sync,
         sync_interval_mins: config.sync_interval_mins,
+        persisted_session_key: config.persisted_session_key,
     }
 }
 
 /// Build the engine + backend pair every sync call needs. Fails with the core's
 /// actionable message when the section is disabled, the backend is unknown, or a
 /// WebDAV credential is missing.
-fn sync_engine() -> Result<(SyncEngine, Box<dyn SyncBackend>), String> {
+pub(crate) fn sync_engine() -> Result<(SyncEngine, Box<dyn SyncBackend>), String> {
     let app = load_app_config(None).map_err(|e| e.to_string())?;
     let staging = staging_dir()
         .ok_or_else(|| "cannot locate the cloud-sync staging directory".to_string())?;
@@ -288,10 +302,66 @@ pub fn sync_configure(
         // sync itself is off is allowed — it simply stays dormant until `enabled`.
         background_sync,
         sync_interval_mins,
+        // #169 remainder: the persistence opt-in rides through untouched — the
+        // dedicated toggle command owns it; configure calls never flip it.
+        persisted_session_key: app.cloud_sync.persisted_session_key,
     }
     .sanitized();
     save_cloud_sync_config(&next).map_err(|e| e.to_string())?;
     Ok(status_from_config(&next))
+}
+
+/// Opt-in Keystore persistence of the session key (#169 remainder, #182). When
+/// enabled on Android, the session key currently held in `GuiState` memory is sealed
+/// into the device's Keystore-backed store under [`PERSISTED_SESSION_KEY_NAME`] so
+/// OS-scheduled background rounds run without asking again; disabling deletes that
+/// entry (idempotent). The config only ever carries the opt-in flag — key bytes never
+/// ride `config.toml`. Enabling without a session key in memory fails with an
+/// actionable message: enter the passphrase once (Preview or Push), then flip.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_key_persistence_set(
+    enabled: bool,
+    state: State<'_, GuiState>,
+) -> Result<CloudSyncStatusDto, String> {
+    let mut app = load_app_config(None).map_err(|e| e.to_string())?;
+    if enabled {
+        #[cfg(target_os = "android")]
+        {
+            let key = state.sync_key_snapshot().ok_or_else(|| {
+                "enter the cloud-sync passphrase first (Preview or Push) — persistence seals the key currently held in memory".to_string()
+            })?;
+            use valkyriessh_core::secrets::{android::AndroidKeystoreStore, SecretStore};
+            let store = AndroidKeystoreStore::from_captured()
+                .map_err(|e| format!("keystore store unavailable: {e}"))?;
+            store
+                .store_secret(PERSISTED_SESSION_KEY_NAME, key.as_bytes())
+                .map_err(|e| format!("could not seal the session key into the keystore: {e}"))?;
+            app.cloud_sync.persisted_session_key = true;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            // Background rounds are OS-scheduled (WorkManager) and exist on Android only.
+            // Refusing keeps the flag honest instead of storing an intention nothing here
+            // will ever honour; the Settings switch reverts on error.
+            let _ = &state;
+            return Err(
+                "background sync runs on Android only — no OS scheduler exists for this platform yet".to_string(),
+            );
+        }
+    } else {
+        #[cfg(target_os = "android")]
+        {
+            use valkyriessh_core::secrets::{android::AndroidKeystoreStore, SecretStore};
+            // Best effort: a missing entry is not an error (nothing sealed yet).
+            if let Ok(store) = AndroidKeystoreStore::from_captured() {
+                let _ = store.delete_secret(PERSISTED_SESSION_KEY_NAME);
+            }
+        }
+        app.cloud_sync.persisted_session_key = false;
+    }
+    save_cloud_sync_config(&app.cloud_sync).map_err(|e| e.to_string())?;
+    Ok(status_from_config(&app.cloud_sync))
 }
 
 /// Pull every allowlisted entry and describe what an import would do locally.

@@ -12,6 +12,10 @@ mod commands;
 mod dto;
 mod error;
 mod events;
+// Headless background-sync round for the Android OS scheduler (#169 remainder, #182).
+// Desktop never calls it (no WorkManager), so allow the dead code there.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod headless;
 #[cfg(target_os = "macos")]
 mod menu;
 mod state;
@@ -44,8 +48,8 @@ use commands::snippets::{
     delete_snippet, execute_snippet, list_snippets, save_snippet, stop_snippet_run,
 };
 use commands::sync::{
-    sync_apply, sync_configure, sync_preview, sync_push, sync_push_apply, sync_push_preview,
-    sync_status,
+    sync_apply, sync_configure, sync_key_persistence_set, sync_preview, sync_push, sync_push_apply,
+    sync_push_preview, sync_status,
 };
 use commands::sync_history::{sync_history_apply, sync_history_list, sync_history_preview};
 use commands::terminal::{
@@ -215,6 +219,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             // never stored — see commands/sync.rs.
             sync_status,
             sync_configure,
+            sync_key_persistence_set,
             sync_preview,
             sync_apply,
             sync_push,

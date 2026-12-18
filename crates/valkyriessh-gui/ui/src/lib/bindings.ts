@@ -1003,6 +1003,23 @@ async syncConfigure(enabled: boolean, backend: string, url: string, username: st
 }
 },
 /**
+ * Opt-in Keystore persistence of the session key (#169 remainder, #182). When
+ * enabled on Android, the session key currently held in `GuiState` memory is sealed
+ * into the device's Keystore-backed store under [`PERSISTED_SESSION_KEY_NAME`] so
+ * OS-scheduled background rounds run without asking again; disabling deletes that
+ * entry (idempotent). The config only ever carries the opt-in flag — key bytes never
+ * ride `config.toml`. Enabling without a session key in memory fails with an
+ * actionable message: enter the passphrase once (Preview or Push), then flip.
+ */
+async syncKeyPersistenceSet(enabled: boolean) : Promise<Result<CloudSyncStatusDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_key_persistence_set", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Pull every allowlisted entry and describe what an import would do locally.
  * Pure preview: no writes happen here, which is what makes it trustworthy. The
  * session sync key decrypts the pulled blobs and is dropped when this returns.
@@ -1544,7 +1561,13 @@ backgroundSync: boolean;
  * Cadence of a background round in minutes, already clamped by
  * [`CloudSyncConfig::sanitized`] — the UI never sees an out-of-range value.
  */
-syncIntervalMins: number }
+syncIntervalMins: number; 
+/**
+ * Opt-in Keystore persistence of the session key (#169 remainder / #182): true
+ * when background rounds may seal without a per-run passphrase entry. Only
+ * Android has a captured store; on desktop this stays false and nothing is sealed.
+ */
+persistedSessionKey: boolean }
 export type CommandError = { message: string }
 /**
  * Confirmation preferences (issue 141), mirrors core `ConfirmationsConfig`. Outbound

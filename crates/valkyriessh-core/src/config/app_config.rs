@@ -441,6 +441,13 @@ pub struct CloudSyncConfig {
     /// so a hand-edited config can neither spin nor run unbounded rounds. Only
     /// meaningful when `background_sync` is true.
     pub sync_interval_mins: u64,
+    /// Opt-in Keystore persistence of the session sync key (issue #169 remainder,
+    /// tracking #182): when true, Android's OS-scheduled background rounds may seal
+    /// without a per-run passphrase. This flag is the ONLY thing that rides this
+    /// file — the key bytes themselves live in the device's Keystore-backed secret
+    /// store under a fixed name (see commands/sync.rs) and are never serialized here.
+    /// Off by default; inert on platforms without a captured store.
+    pub persisted_session_key: bool,
 }
 
 impl CloudSyncConfig {
@@ -483,6 +490,7 @@ impl CloudSyncConfig {
             sync_interval_mins: self
                 .sync_interval_mins
                 .clamp(Self::MIN_SYNC_INTERVAL_MINS, Self::MAX_SYNC_INTERVAL_MINS),
+            persisted_session_key: self.persisted_session_key,
         }
     }
 }
@@ -510,6 +518,9 @@ impl Default for CloudSyncConfig {
             // sane cadence for a desktop that stays open.
             background_sync: false,
             sync_interval_mins: 60,
+            // #169 remainder / #182: opt-in Keystore persistence of the session key —
+            // off everywhere by default; Android-only effect when enabled.
+            persisted_session_key: false,
         }
     }
 }
@@ -1042,6 +1053,21 @@ mod tests {
                 crate::user_sync::ENTRY_VAULT_REFS.to_string(),
             ]
         );
+    }
+
+    /// #169 remainder / #182: the persistence opt-in defaults to OFF — no platform
+    /// seals a key until the user explicitly enables it, and `sanitized()` carries
+    /// the flag through unchanged in both directions.
+    #[test]
+    fn persisted_session_key_defaults_off_and_survives_sanitizing() {
+        let cfg = CloudSyncConfig::default();
+        assert!(!cfg.persisted_session_key);
+        assert!(!cfg.sanitized().persisted_session_key);
+        let on = CloudSyncConfig {
+            persisted_session_key: true,
+            ..CloudSyncConfig::default()
+        };
+        assert!(on.sanitized().persisted_session_key);
     }
 
     /// `sanitized()` filters `sync_entries` down to the core allowlist: an id

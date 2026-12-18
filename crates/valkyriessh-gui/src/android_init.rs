@@ -42,3 +42,37 @@ pub unsafe extern "system" fn Java_dev_valkyruessh_mobile_KeystoreBridge_nativeI
         eprintln!("KeystoreBridge.nativeInit capture failed: {err}");
     }
 }
+
+/// JNI export backing Kotlin's `external fun nativeRunOnce(): Int` (#169 remainder,
+/// tracking #182). Runs ONE headless sync round on the WorkManager worker thread —
+/// blocking until it finishes so WorkManager can track success and retry — and
+/// returns the outcome as a code: 0 skipped (off / not due / no persisted key),
+/// 1 ran, 2 failed. Never panics across the boundary: every failure becomes code 2,
+/// which Kotlin turns into `Result.retry()` with exponential backoff.
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_valkyruessh_mobile_BackgroundSync_nativeRunOnce(
+    _env: *mut sys::JNIEnv,
+    _class: sys::jclass,
+) -> i32 {
+    match tauri::async_runtime::block_on(crate::headless::run_once()) {
+        Ok(crate::headless::HeadlessRound::Skipped(reason)) => {
+            eprintln!("[vsk-sync] round skipped: {reason}");
+            0
+        }
+        Ok(crate::headless::HeadlessRound::Ran(pushed, warnings)) => {
+            eprintln!(
+                "[vsk-sync] round pushed {} entries; {} warning(s)",
+                pushed.len(),
+                warnings.len()
+            );
+            for warning in &warnings {
+                eprintln!("[vsk-sync] warning: {warning}");
+            }
+            1
+        }
+        Err(message) => {
+            eprintln!("[vsk-sync] round failed: {message}");
+            2
+        }
+    }
+}

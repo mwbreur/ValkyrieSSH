@@ -826,6 +826,18 @@ export async function saveSyncConfig(
   return res.data;
 }
 
+/**
+ * Opt-in Keystore persistence of the session key (#169 remainder / #182). On Android
+ * this seals the in-memory key into the device secret store so WorkManager rounds run
+ * without asking again; elsewhere it only records the preference (nothing is sealed).
+ * Enabling without a key entered this run throws with an actionable message.
+ */
+export async function setKeyPersistence(enabled: boolean): Promise<CloudSyncStatusDto> {
+  const res = await commands.syncKeyPersistenceSet(enabled);
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
 /** Preview what an import would do locally — pure, nothing is written. */
 export async function previewSync(masterKey: string): Promise<SyncPreviewDto> {
   const res = await commands.syncPreview(masterKey);

@@ -48,6 +48,7 @@
     saveUpdateConfig,
     saveGeneralConfig
   } from '#lib/ipc/commands';
+  import { setKeyPersistence } from '#lib/ipc/commands';
   import { installedVersion } from '#lib/ipc/appInfo';
   import { generalConfigStore } from '#lib/stores/generalConfig';
   import { confirmationsStore } from '#lib/stores/confirmations';
@@ -99,6 +100,9 @@
   // Opt-in background periodic sync (#99): master switch + cadence in minutes.
   let bgSync = $state(false);
   let bgIntervalMins = $state(60);
+  // #169 remainder / #182: opt-in Keystore persistence of the session key so OS-scheduled
+  // background rounds (Android) survive restarts without re-entry. Flag only — the key lives in the store.
+  let persistedKey = $state(false);
   let syncBusy = $state(false);
   let syncError = $state<string | null>(null);
   let syncNotice = $state<string | null>(null);
@@ -116,6 +120,21 @@
   // rather than a partial push (selective-sync toggles above govern what is selected).
   let pushChecked = $state<Record<string, boolean>>({});
 
+  // #169 remainder: flip the persistence opt-in — on Android this seals or deletes the
+  // Keystore entry for the currently held session key (error path reverts the switch).
+  async function toggleKeyPersistence(): Promise<void> {
+    syncBusy = true;
+    try {
+      const result = await setKeyPersistence(persistedKey);
+      applySyncStatus(result);
+    } catch (err) {
+      persistedKey = !persistedKey; // revert — the switch follows the real flag
+      syncError = message(err);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
   const pushAllChecked = $derived(
     pushPreview !== null && pushPreview.changes.every((c) => pushChecked[c.entryId] === true),
   );
@@ -131,6 +150,7 @@
     syncEntriesVaultRefs = status.syncEntries.includes('vault-refs');
     bgSync = status.backgroundSync;
     bgIntervalMins = status.syncIntervalMins;
+    persistedKey = status.persistedSessionKey;
   }
 
   /// The selected entry ids in stable allowlist order, for `sync_configure`.
@@ -1131,18 +1151,20 @@ async function saveGeneral() {
               <div>
                 <p class="text-sm">Periodic sync</p>
                 <p class="text-xs text-muted">
-                  Pushes this device's selected entries every N minutes while the app is
-                  running. On Android the timer pauses when the app is backgrounded or
-                  closed — it is not a durable OS schedule (yet). Imports always stay manual
-                  (preview → confirm). The session key must be entered once per run (Preview or
-                  Push) — it is held in memory only and never written to disk.
+                  Pushes this device's selected entries every N minutes. Android (#169
+                  remainder): scheduled by the OS (WorkManager) — rounds survive leaving
+                  the app, process death and reboots, fire when a network is available,
+                  never faster than every 15 minutes; imports always stay manual
+                  (preview → confirm). Desktop: an in-process timer that pauses while
+                  minimized. Rounds need the session key — see the opt-in below for
+                  keeping it across restarts on Android.
                 </p>
               </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={bgSync}
-                aria-label="Periodic sync (active only while the app runs)"
+                aria-label="Periodic sync"
                 disabled={syncBusy || !syncEnabled}
                 onclick={() => {
                   bgSync = !bgSync;
@@ -1174,11 +1196,34 @@ async function saveGeneral() {
             </div>
             {#if bgSync && syncEnabled}
               <p class="mt-2 text-xs text-status-warn">
-                Active while the app runs. On Android it stops when you leave the app —
-                reopening ValkyrieSSH resumes the schedule (the session key must be entered
-                again after a restart).
+                Android runs this through the OS scheduler (WorkManager): rounds survive
+                leaving the app, process death and reboots — network-gated, with a 15-minute
+                floor; the worker self-throttles to your cadence. Rounds need the session key:
+                enter it once below, then enable &ldquo;keep the session key&rdquo; so they keep
+                sealing across restarts (Keystore-backed, this device only). Without it every
+                round skips and asks for the passphrase again.
               </p>
             {/if}
+            <label class="mt-2 flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={persistedKey}
+                disabled={syncBusy || !syncEnabled || !bgSync}
+                onchange={(e) => {
+                  persistedKey = e.currentTarget.checked;
+                  void toggleKeyPersistence();
+                }}
+                class="mt-1"
+              />
+              <span>
+                <span class="block text-sm">Keep the session key on this device</span>
+                <span class="text-xs text-muted">
+                  Opt-in (#182): seals the entered key in Android's Keystore-backed store so background sync
+                  survives restarts. Off by default; turning it off deletes the stored key. Desktop never seals
+                  anything — the session-bounded rule stands.
+                </span>
+              </span>
+            </label>
           </div>
 
           <div class="space-y-3 border-t border-default pt-4">
@@ -1194,7 +1239,8 @@ async function saveGeneral() {
               />
               <p class="mt-1 text-xs text-muted">
                 Must be the same phrase on every device — blobs are sealed with it, so a different key on another
-                device makes its imports undecryptable. It is entered per call and never stored.
+                device makes its imports undecryptable. It is entered per call and never stored (Android: unless
+                you enable &ldquo;keep the session key&rdquo; above).
               </p>
             </div>
             <div class="flex flex-wrap gap-2">

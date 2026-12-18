@@ -191,6 +191,28 @@ jobs:
           fi
           grep -qF 'KeystoreBridge.nativeInit' "$MA" || { echo "nativeInit wiring failed"; exit 1; }
 
+      # Issue #169 remainder (#182): durable OS-scheduled background sync. Drop the
+      # Kotlin scheduler + worker into the generated scaffold, add the androidx.work
+      # dependency they import, and make MainActivity.onCreate schedule the periodic
+      # work (idempotent — enqueueUniquePeriodicWork(KEEP) dedupes across restarts).
+      # Fails loudly on any missing anchor so a silent no-op can never ship.
+      - name: Install BackgroundSync + SyncWorker into scaffold (#169 remainder)
+        run: |
+          mkdir -p crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile
+          cp mobile/android/sync/BackgroundSync.kt \
+             crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/BackgroundSync.kt
+          cp mobile/android/sync/SyncWorker.kt \
+             crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/SyncWorker.kt
+          BUILD=crates/valkyriessh-gui/gen/android/app/build.gradle.kts
+          grep -qF 'androidx.work:work-runtime-ktx' "$BUILD" || \
+            sed -i '/^dependencies {/a\    implementation("androidx.work:work-runtime-ktx:2.9.0")' "$BUILD"
+          MA=$(find crates/valkyriessh-gui/gen/android -name MainActivity.kt -print -quit)
+          test -n "$MA" || { echo "no MainActivity.kt under gen/android — scaffold init failed?"; exit 1; }
+          if ! grep -qF 'BackgroundSync.schedule' "$MA"; then
+            sed -i '/super\.onCreate(savedInstanceState)/a\    dev.valkyruessh.mobile.BackgroundSync.schedule(applicationContext)' "$MA"
+          fi
+          grep -qF 'BackgroundSync.schedule' "$MA" || { echo "schedule wiring failed"; exit 1; }
+
       # Release signing: an unsigned release APK is not installable. Decode the
       # STABLE sideload key from the repo secret into RUNNER_TEMP and wire it
       # into the generated scaffold by appending an additive android{} block
