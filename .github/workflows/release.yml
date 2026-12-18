@@ -443,15 +443,16 @@ jobs:
             echo 'CHANGELOG_EOF'
           } >> "$GITHUB_OUTPUT"
 
-      # Attach the TUI archives, the GUI installers and the checksums. Every file
-      # below is required — a release that quietly drops one leaves the README's
-      # download links and install.sh pointing at nothing.
+      # Attach the Linux/Windows artifacts to a DRAFT release. The separate macOS
+      # workflow waits for this release, attaches both macOS architectures, and is
+      # the only workflow that publishes it. If macOS is cancelled, users never see
+      # an incomplete release as the latest version.
       - name: Create GitHub Release
         uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
         with:
           name: ValkyrieSSH ${{ github.ref_name }}
           body: ${{ steps.changelog.outputs.body }}
-          draft: false
+          draft: true
           prerelease: false
           fail_on_unmatched_files: true
           files: |
