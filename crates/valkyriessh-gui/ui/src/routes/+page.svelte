@@ -3,7 +3,7 @@
      stacked, 2x2). Terminal and SFTP tabs live in a persistent layer so their
      scrollback / byte stream and pane state survive switching layouts or tabs. -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { listHosts } from '#lib/ipc/commands';
   import { hosts } from '#lib/stores/hosts';
   import { lastError } from '#lib/stores/notifications';
@@ -87,10 +87,15 @@
 
   let workspaceEl: HTMLDivElement | undefined = $state();
   let draggingDivider = $state(false);
+  // Teardown of the active divider drag; destroyed mid-drag (tab/route closed)
+  // it still drops the window listeners instead of leaving `draggingDivider`
+  // stuck true (issue 204).
+  let stopDividerDrag: (() => void) | undefined;
 
   function startDividerDrag(e: PointerEvent): void {
     if (!workspaceEl) return;
     e.preventDefault();
+    stopDividerDrag?.(); // a second pointerdown ends any previous drag first
     draggingDivider = true;
     const axis = layoutMode === 'stacked' ? 'y' : 'x';
     const rect = workspaceEl.getBoundingClientRect();
@@ -102,14 +107,23 @@
         workspaceLayout.setSplitRatio((ev.clientY - rect.top) / rect.height);
       }
     };
-    const onUp = (): void => {
+    const stop = (): void => {
       draggingDivider = false;
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      if (stopDividerDrag === stop) stopDividerDrag = undefined;
     };
+    stopDividerDrag = stop;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', stop);
+    // Android can steal the gesture (system-nav swipe): cancel must end it too.
+    window.addEventListener('pointercancel', stop);
   }
+
+  onDestroy(() => {
+    stopDividerDrag?.();
+  });
 
   function openHostInPane(paneIndex: number, hostName: string): void {
     workspaceLayout.focusPane(paneIndex);

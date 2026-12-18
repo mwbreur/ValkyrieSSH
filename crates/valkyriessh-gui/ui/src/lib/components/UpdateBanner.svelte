@@ -45,7 +45,7 @@
   <!-- Bottom offsets ride on the safe-area inset so the banner clears the gesture bar when the webview runs edge-to-edge; env() is 0 on desktop, so those layouts are untouched. -->
   <div class="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+3.5rem)] z-40 flex justify-center px-4 max-sm:bottom-[calc(env(safe-area-inset-bottom)+2.25rem)] max-sm:px-1 max-[480px]:bottom-[calc(env(safe-area-inset-bottom)+1.75rem)] max-[480px]:px-0.5">
     <div
-      class="pointer-events-auto flex w-full max-w-xl min-w-0 flex-wrap items-center gap-3 rounded-2xl border border-default bg-surface-raised px-4 py-3 shadow-soft max-sm:max-w-full max-sm:gap-2 max-sm:rounded-xl max-sm:px-2 max-sm:py-2 max-[480px]:max-h-[calc(100dvh-2.5rem)] max-[480px]:gap-1 max-[480px]:overflow-y-auto max-[480px]:rounded-lg max-[480px]:p-1.5"
+      class="pointer-events-auto flex w-full max-w-xl min-w-0 flex-wrap items-center gap-3 rounded-2xl border border-default bg-surface-raised px-4 py-3 shadow-soft max-sm:max-w-full max-sm:gap-2 max-sm:rounded-xl max-sm:px-2 max-sm:py-2 max-[480px]:max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-2.25rem)] max-[480px]:gap-1 max-[480px]:overflow-y-auto max-[480px]:rounded-lg max-[480px]:p-1.5"
       role="status"
     >
       <span class="shrink-0 text-muted max-[320px]:hidden"><Icon name="download" size={18} /></span>

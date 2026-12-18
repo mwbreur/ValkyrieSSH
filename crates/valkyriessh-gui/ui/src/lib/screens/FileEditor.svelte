@@ -17,6 +17,10 @@
   let tab = $state<EditorTab | undefined>(undefined);
 
 let unsubscribeStore = () => {};
+// Set by the mount cleanup; the async listener registration below checks it so
+// a tab destroyed mid-`listen()` still drops its listeners (issue 204, same pattern
+// as routes/+layout.svelte).
+let disposed = false;
 
 $effect(() => {
   const stop = fileEditors.subscribe((tabs) => {
@@ -75,6 +79,15 @@ onMount(() => {
       }
     });
 
+    // Destroyed before the three listens resolved: drop them right away —
+    // the cleanup below already ran against a still-no-op unsubscribeEvents.
+    if (disposed) {
+      un1();
+      un2();
+      un3();
+      return;
+    }
+
     unsubscribeEvents = () => {
       un1();
       un2();
@@ -89,6 +102,7 @@ onMount(() => {
   })();
 
   return () => {
+    disposed = true;
     unsubscribeStore();
     unsubscribeEvents();
   };

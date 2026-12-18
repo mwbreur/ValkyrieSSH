@@ -175,6 +175,21 @@
     syncError = null;
     syncNotice = null;
     syncWarning = null;
+    // Snapshot every flag the UI may have flipped optimistically (the Periodic-sync
+    // switch toggles before saving); a failed save reverts them all instead of
+    // leaving the UI claiming flags the backend never accepted (issue 204, same contract
+    // as toggleKeyPersistence's revert).
+    const snapshot = {
+      syncEnabled,
+      syncBackend,
+      syncUrl,
+      syncUsername,
+      syncEntriesHosts,
+      syncEntriesSettings,
+      syncEntriesVaultRefs,
+      bgSync,
+      bgIntervalMins,
+    };
     try {
       applySyncStatus(
         await saveSyncConfig(
@@ -189,6 +204,15 @@
       );
       syncNotice = 'Cloud-sync settings saved.';
     } catch (e) {
+      syncEnabled = snapshot.syncEnabled;
+      syncBackend = snapshot.syncBackend;
+      syncUrl = snapshot.syncUrl;
+      syncUsername = snapshot.syncUsername;
+      syncEntriesHosts = snapshot.syncEntriesHosts;
+      syncEntriesSettings = snapshot.syncEntriesSettings;
+      syncEntriesVaultRefs = snapshot.syncEntriesVaultRefs;
+      bgSync = snapshot.bgSync;
+      bgIntervalMins = snapshot.bgIntervalMins;
       syncError = message(e);
     } finally {
       syncBusy = false;
@@ -1141,11 +1165,11 @@ async function saveGeneral() {
             </p>
           {/if}
 
-          <!-- Periodic sync (#99, honesty pass for issue 169): opt-in in-process timer that
-               pushes this device's selected entries on a cadence. It runs ONLY while the
-               app is running — on Android the OS suspends it in the background, so the
-               label must not promise durable scheduling (WorkManager deferred: needs a
-               physical device to verify). -->
+          <!-- Periodic sync (issues 99, 169): opt-in periodic push of this device's selected
+               entries. Desktop: an in-process timer that pauses while minimized. Android:
+               OS-scheduled WorkManager rounds that survive leaving the app, process death
+               and reboots (shipped under issues 169/172). Imports always stay manual
+               (preview → confirm). -->
           <div class="border-t border-default pt-4">
             <div class="flex min-w-0 flex-wrap items-center justify-between gap-4 max-sm:gap-2">
               <div>

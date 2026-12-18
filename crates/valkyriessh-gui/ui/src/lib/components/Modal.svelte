@@ -48,7 +48,7 @@
   ></button>
 
   <div
-    class="modal-panel relative flex max-h-[76vh] w-full max-w-lg min-w-0 flex-col overflow-hidden rounded-2xl border border-default bg-surface-raised shadow-soft max-sm:max-h-[calc(100dvh-env(safe-area-inset-top)-0.5rem)] max-sm:rounded-xl max-[480px]:rounded-lg"
+    class="modal-panel relative flex max-h-[76vh] w-full max-w-lg min-w-0 flex-col overflow-hidden rounded-2xl border border-default bg-surface-raised shadow-soft max-sm:max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-0.5rem)] max-sm:rounded-xl max-[480px]:rounded-lg"
   >
     {@render children()}
   </div>
