@@ -10,7 +10,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Documentation
-- Clarify Android APK distribution and experimental support status, document the foreground-only periodic-sync limitation and incomplete device-side Keystore proof, and add a documentation index that can serve as the wiki landing page until wiki pages are initialized.
+- Add a version-controlled user wiki guide set covering getting started, SSH hosts/connections, security and the credential vault, cloud sync, Android sideloading, and troubleshooting; link it from the README and documentation index. The native GitHub Wiki is enabled but not initialized, so these reviewed pages are ready to seed it.
+- Clarify Android APK distribution and experimental support status, distinguish a tag from a successfully published release asset, document the in-process background-sync limitation and incomplete device-side Keystore integration, and refresh the cloud-sync/mobile roadmap status.
 
 ---
 
