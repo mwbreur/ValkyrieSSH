@@ -10,6 +10,8 @@ last.
 | Item | Synced? | Form |
 |---|---|---|
 | `hosts.toml` (host entries: name, host, port, user, key paths) | yes | encrypted blob |
+
+Every host travels — including ones parsed from `~/.ssh/config` on the source machine (#183). On arrival each entry becomes app-managed and its SSH key paths are remapped for the local platform (foreign `.ssh` paths that don't resolve locally become `~/.ssh/<file>`), so a Windows workstation and a Linux laptop share one host list without carrying impossible absolute paths across.
 | Settings subset (`config.toml`: UI prefs, confirmations, `[ai]` toggles) | yes, selected keys only | encrypted blob |
 | Vault *references* (which hosts have a stored secret) | yes — names only | encrypted blob |
 | Vault secrets / master password | **never** | — |

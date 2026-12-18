@@ -9,6 +9,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+- **Cloud-sync import is platform-aware** — hosts that originated from another machine's `~/.ssh/config` now sync too (they previously stayed behind on their source machine), arriving as ordinary app-managed records; SSH key paths recorded for a foreign OS (`C:\Users\...\.ssh\...`, WSL `/mnt/...` mounts) are rewritten to `~/.ssh/<file>` on import when they don't resolve locally, so a Windows→Linux import no longer reports keys or configs as missing (#183).
+
 ### Documentation
 - Add a version-controlled user wiki guide set covering getting started, SSH hosts/connections, security and the credential vault, cloud sync, Android sideloading, and troubleshooting; link it from the README and documentation index. The native GitHub Wiki is enabled but not initialized, so these reviewed pages are ready to seed it.
 - Clarify Android APK distribution and experimental support status, distinguish a tag from a successfully published release asset, document the in-process background-sync limitation and the current state of device-side Keystore integration (in-repo wiring merged via #181; physical-device proof outstanding), and refresh the cloud-sync/mobile roadmap status.

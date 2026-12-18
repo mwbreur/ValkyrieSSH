@@ -4,7 +4,7 @@ Cloud sync is optional and disabled by default. It supports a local folder backe
 
 ## What syncs
 
-Depending on the selected categories, sync can include manually managed host records (without passwords), selected UI/confirmation preferences and vault reference names. Vault secrets, the vault master password, private keys, agent tokens and session data are never synced.
+Depending on the selected categories, sync can include all host records — including entries loaded from `~/.ssh/config`, which arrive on the other machine as ordinary app-managed entries (without passwords), plus selected UI/confirmation preferences and vault reference names. SSH key paths that point into another machine's profile (for example a Windows `C:\Users\...\.ssh\...` path imported on Linux) are rewritten to `~/.ssh/<file>` when they don't resolve locally. Vault secrets, the vault master password, private keys, agent tokens and session data are never synced.
 
 ## Encryption and keys
 

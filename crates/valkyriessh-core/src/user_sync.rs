@@ -133,21 +133,82 @@ struct HostsExport {
 ///
 /// Defence in depth: [`Host::password`] is already `skip_serializing`, but the
 /// password field is *cleared* here as well so no future serde change can ever
-/// leak it — only manually-added hosts sync, matching `save_hosts` semantics.
+/// leak it. Every host travels (#183) — including entries loaded from this
+/// machine's `~/.ssh/config`; on the receiving side they arrive as ordinary
+/// app-managed records with their key paths remapped for the local platform.
 pub fn hosts_payload(hosts: &[Host]) -> Result<Vec<u8>> {
-    let manual: Vec<Host> = hosts
+    let clean: Vec<Host> = hosts
         .iter()
-        .filter(|h| h.source == HostSource::Manual)
         .map(|h| {
             let mut clean = h.clone();
             clean.password = None; // never leaves the machine, even defensively
             clean
         })
         .collect();
-    let file = HostsExport { hosts: manual };
+    let file = HostsExport { hosts: clean };
     Ok(toml::to_string_pretty(&file)
         .context("serializing hosts sync payload")?
         .into_bytes())
+}
+
+/// Make an incoming hosts payload usable on *this* machine (#183):
+///
+/// - every arrived entry becomes app-managed ([`HostSource::Manual`]) so it persists in
+///   `hosts.toml` and rides along on this machine's next push — entries that originated
+///   from another machine's `~/.ssh/config` therefore arrive as ordinary synced records;
+/// - SSH key paths that point into another machine's user profile (e.g.
+///   `C:\Users\someone\.ssh\id_ed25519`, or a WSL `/mnt/c/...` mount from a different box)
+///   and do not resolve here are rewritten to `~/.ssh/<file>`, which is expanded against
+///   the local home directory at connection time.
+///
+/// Paths that already exist on this machine are kept verbatim (a WSL host can legitimately
+/// reach its Windows-side keys), paths without an `.ssh` segment are never touched, and a
+/// payload that fails to parse passes through unchanged so existing error surfaces stay.
+pub fn normalize_imported_hosts(payload: &[u8]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(payload) else {
+        return payload.to_vec();
+    };
+    let Ok(mut file) = toml::from_str::<HostsExport>(text) else {
+        return payload.to_vec();
+    };
+    for host in &mut file.hosts {
+        host.source = HostSource::Manual;
+        if let Some(path) = host.identity_file.take() {
+            host.identity_file = Some(remap_foreign_ssh_path(&path));
+        }
+        if let Some(path) = host.certificate_file.take() {
+            host.certificate_file = Some(remap_foreign_ssh_path(&path));
+        }
+    }
+    match toml::to_string_pretty(&file) {
+        Ok(serialized) => serialized.into_bytes(),
+        Err(_) => payload.to_vec(),
+    }
+}
+
+/// Rewrite one key path so it resolves on the importing machine. Splitting is done by hand
+/// across both separators because a Windows-style path (`C:\Users\...`) is a single opaque
+/// component to Linux's `Path` — and vice versa — so component matching alone would miss it.
+fn remap_foreign_ssh_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return path.to_string();
+    }
+    let segments: Vec<&str> = trimmed.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    // Only paths that live in an `.ssh` directory are candidates; project keys,
+    // agent sockets and similar stay exactly as the source machine recorded them.
+    if !segments.iter().any(|s| s.eq_ignore_ascii_case(".ssh")) {
+        return path.to_string();
+    }
+    // Already resolvable here (same WSL layout, copied key tree) — keep it.
+    if std::path::Path::new(trimmed).exists() {
+        return path.to_string();
+    }
+    match segments.last() {
+        Some(last) if !last.eq_ignore_ascii_case(".ssh") => format!("~/.ssh/{last}"),
+        // Path ends at the directory itself — there is no file to point at.
+        _ => path.to_string(),
+    }
 }
 
 /// Serialise the settings subset for export (TOML, same discipline as config).
@@ -158,15 +219,15 @@ pub fn settings_payload(settings: &SyncedSettings) -> Result<Vec<u8>> {
 }
 
 /// Names of hosts that have a secret in the vault — *names only* (design doc
-/// §1). The secrets themselves never travel. A locked or unavailable store
-/// yields an empty list rather than an error: refs are informational.
+/// §1), across all host sources (#183). The secrets themselves never travel.
+/// A locked or unavailable store yields an empty list rather than an error:
+/// refs are informational.
 pub fn vault_reference_names(hosts: &[Host], store: Option<&dyn SecretStore>) -> Vec<String> {
     let Some(store) = store else {
         return Vec::new();
     };
     hosts
         .iter()
-        .filter(|h| h.source == HostSource::Manual)
         .filter(|h| matches!(store.lookup(&h.name), Ok(Some(_))))
         .map(|h| h.name.clone())
         .collect()
@@ -973,6 +1034,14 @@ pub async fn pull_payloads(
             continue; // deselected: never downloaded, never decrypted (#151)
         }
         if let Some(plaintext) = engine.pull_entry(backend, id, master_key).await? {
+            // Hosts are normalized for this machine on arrival (#183): app-managed
+            // source + locally resolvable key paths — preview and apply both see
+            // the corrected data because they share these payloads.
+            let plaintext = if *id == ENTRY_HOSTS {
+                normalize_imported_hosts(&plaintext)
+            } else {
+                plaintext
+            };
             payloads.insert((*id).to_string(), plaintext);
         }
     }
@@ -1121,6 +1190,76 @@ mod tests {
             source: HostSource::Manual,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn export_includes_ssh_config_hosts_and_strips_passwords() {
+        let mut from_config = test_host("ai-mazemaker");
+        from_config.source = HostSource::SshConfig;
+        from_config.identity_file = Some(String::from("C:\\Users\\silence\\.ssh\\id_ed25519"));
+        let payload = hosts_payload(&[from_config, test_host("web-prod-1")]).expect("payload");
+        let text = std::str::from_utf8(&payload).expect("utf-8");
+        assert!(text.contains("ai-mazemaker"), "SSH-config-sourced hosts must sync too (#183)");
+        assert!(!text.contains(SECRET_PASSWORD), "passwords never travel");
+    }
+
+    #[test]
+    fn imported_hosts_become_app_managed_with_locally_resolvable_paths() {
+        let dir = std::env::temp_dir().join(format!("vsk-normalize-183-{}", std::process::id()));
+        let ssh_dir = dir.join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).expect("temp .ssh dir");
+        std::fs::write(ssh_dir.join("id_keep"), b"key").expect("fixture key");
+        let existing = ssh_dir.join("id_keep").display().to_string();
+
+        let mut local_ok = test_host("keep-me");
+        local_ok.identity_file = Some(existing.clone());
+
+        let mut windows_key = test_host("ai-unsloth");
+        windows_key.source = HostSource::SshConfig;
+        windows_key.identity_file = Some(String::from("C:\\Users\\silence\\.ssh\\id_ed25519"));
+        windows_key.certificate_file = Some(String::from("/home/other/.ssh/id_ed25519-cert.pub"));
+
+        let mut wsl_key = test_host("wsl-box");
+        wsl_key.identity_file = Some(String::from("/mnt/c/Users/silence/.ssh/id_wsl"));
+
+        let mut untouched = test_host("project-key");
+        untouched.identity_file = Some(String::from("C:\\keys\\deploy.pem"));
+
+        let file = HostsExport {
+            hosts: vec![local_ok, windows_key, wsl_key, untouched],
+        };
+        let payload = toml::to_string_pretty(&file).expect("serialize").into_bytes();
+        let normalized = normalize_imported_hosts(&payload);
+        let back: HostsExport =
+            toml::from_str(std::str::from_utf8(&normalized).expect("utf-8")).expect("parses");
+
+        assert_eq!(back.hosts.len(), 4);
+        for host in &back.hosts {
+            assert_eq!(host.source, HostSource::Manual, "arrived entries are app-managed (#183)");
+        }
+        let by_name = |n: &str| back.hosts.iter().find(|h| h.name == n).expect("host present");
+        assert_eq!(
+            by_name("keep-me").identity_file.as_deref(),
+            Some(existing.as_str()),
+            "a path that resolves locally stays"
+        );
+        assert_eq!(by_name("ai-unsloth").identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
+        assert_eq!(
+            by_name("ai-unsloth").certificate_file.as_deref(),
+            Some("~/.ssh/id_ed25519-cert.pub")
+        );
+        assert_eq!(by_name("wsl-box").identity_file.as_deref(), Some("~/.ssh/id_wsl"));
+        assert_eq!(
+            by_name("project-key").identity_file.as_deref(),
+            Some("C:\\keys\\deploy.pem"),
+            "no .ssh segment -> untouched"
+        );
+    }
+
+    #[test]
+    fn normalize_passes_unparseable_payloads_through() {
+        let junk = b"this is not toml ===";
+        assert_eq!(normalize_imported_hosts(junk), junk);
     }
 
     fn temp_paths(tag: &str) -> ImportPaths {
