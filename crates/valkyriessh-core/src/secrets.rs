@@ -404,17 +404,17 @@ pub mod android {
                     .and_then(|value| value.z())
                 })
                 .map_err(|e| e.to_string());
-            match InvalidationReadback::from_answer(&answer) {
-                InvalidationReadback::Flagged => super::SecretStoreError::backend(format!(
+            match super::InvalidationReadback::from_answer(&answer) {
+                super::InvalidationReadback::Flagged => super::SecretStoreError::backend(format!(
                     "{op}: KeyPermanentlyInvalidatedException — keystore key permanently \
                      invalidated (flag handshake, #172a); explicit re-enrolment required"
                 )),
-                InvalidationReadback::Unflagged => from_jni(op, e),
+                super::InvalidationReadback::Unflagged => from_jni(op, e),
                 // The readback itself failed: neither recovery path is proven. This
                 // must not read as "not invalidated", or a genuine
                 // KeyPermanentlyInvalidatedException would steer recovery to retry
                 // instead of re-enrolment (#205).
-                InvalidationReadback::Unknown => {
+                super::InvalidationReadback::Unknown => {
                     let reason = answer
                         .as_ref()
                         .err()
