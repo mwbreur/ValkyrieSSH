@@ -11,7 +11,7 @@
 %global crate valkyriessh-gui
 
 Name:           valkyriessh
-Version:        2.7.1
+Version:        2.8.0
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
 
@@ -72,7 +72,10 @@ npm run build
 popd
 
 # 2) Build only the GUI crate/binary (the workspace also contains the TUI).
-cargo build --release -p %{crate} --bin ValkyrieSSH
+# `tauri/custom-protocol` is what `tauri build` normally switches on. Without it Tauri
+# compiles in dev mode and the binary loads build.devUrl (http://localhost:5173)
+# instead of the embedded ui/build, i.e. "Connection refused" on every launch.
+cargo build --release -p %{crate} --bin ValkyrieSSH --features tauri/custom-protocol
 
 %install
 mkdir -p %{buildroot}%{_bindir}
@@ -100,6 +103,9 @@ EOF
 %{_datadir}/applications/valkyriessh.desktop
 
 %changelog
+* Fri Dec 18 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.8.0-1
+- Release v2.8.0. Build the GUI with tauri/custom-protocol so the RPM embeds the
+  frontend instead of loading the dev server URL.
 * Wed Dec 16 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.7.1-1
 - Release v2.7.1 (Android debug APK builds, platform secret storage + Keystore adapter, sync push warnings and correctness fixes, AI change review).
 

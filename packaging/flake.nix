@@ -19,7 +19,7 @@
         pkgs = import nixpkgs { inherit system; };
 
         # Keep in sync with the workspace Cargo.toml version / latest git tag.
-        version = "2.6.2";
+        version = "2.8.0";
 
         # Source tree without VCS/build artifacts so the cargo hash stays stable.
         src = builtins.path {
@@ -64,7 +64,13 @@
           pname = "valkyriessh-gui";
           inherit version src;
 
-          cargoBuildFlags = [ "-p" "valkyriessh-gui" "--bin" "ValkyrieSSH" ];
+          # `tauri/custom-protocol` is what `tauri build` normally enables. Without it
+          # tauri compiles in dev mode and the binary loads build.devUrl
+          # (http://localhost:5173) instead of the embedded frontend.
+          cargoBuildFlags = [
+            "-p" "valkyriessh-gui" "--bin" "ValkyrieSSH"
+            "--features" "tauri/custom-protocol"
+          ];
           doCheck = false; # e2e/tests need a display + network; run them via CI instead.
 
           # Captured from fetchCargoVendor against Cargo.lock (nixos-unstable pin).
