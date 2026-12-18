@@ -9,11 +9,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Documentation
+- Clarify Android APK distribution and experimental support status, document the foreground-only periodic-sync limitation and incomplete device-side Keystore proof, and add a documentation index that can serve as the wiki landing page until wiki pages are initialized.
+
 ---
 
 ## 2.8.1 (2026-12-18)
 
-_The first published release of the 2.8.x line: v2.8.0 was tagged, but its release pipeline failed four times on the Chromium e2e leg and never published. The e2e fix below is what unblocked it._
+_The v2.8.1 tag exists, but its GitHub Release has not been published yet. v2.8.0 was tagged but its release pipeline failed on the Chromium e2e leg; the fixes below address the reported blocker._
 
 ### Added
 - **Small-window support** — the desktop GUI is now usable at much smaller window sizes, down to a new 100×100 Tauri minimum (from 880×560). At normal desktop sizes nothing changes; below the width/height breakpoints the chrome compacts, controls wrap or collapse to icons, dialogs fit and scroll internally, and the sidebar stays fully reachable. Phone-first / mobile layout behavior is preserved (#176).
