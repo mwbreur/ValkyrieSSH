@@ -9,16 +9,23 @@
 //! rounds ALSO honour `persisted_session_key`: an orphaned seal left behind by a
 //! failed delete must never drive background activity while the user opted out (#188).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use tokio::sync::Mutex;
 
 use valkyriessh_core::config::app_config::load_app_config;
 use valkyriessh_core::user_sync::{build_export_bundle, push_selected, SyncedSettings};
 
-/// Wall-clock millis of the last COMPLETED round, shared by JNI calls in this
-/// process so WorkManager's 15-minute floor cannot out-spin the user's cadence:
-/// a round that fires "early" reports [`HeadlessRound::Skipped`] and does nothing.
-static LAST_ROUND_MS: AtomicU64 = AtomicU64::new(0);
+/// Persisted beside the encrypted sync staging data. WorkManager can start a
+/// fresh process after Android kills the app, so an in-memory timestamp is not
+/// sufficient to enforce the user's cadence across worker invocations.
+const LAST_ROUND_FILE: &str = "background-last-success-ms";
+
+/// Serialize rounds within this process. WorkManager's unique periodic work
+/// prevents duplicate scheduled workers; this also protects against overlapping
+/// JNI invocations in the same process.
+static ROUND_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Outcome of one headless round, mapped to JNI codes by android_init.rs.
 #[derive(Debug)]
@@ -34,6 +41,34 @@ pub enum HeadlessRound {
 /// stays unit-testable without a device, clock control, or network.
 pub fn cadence_due(last_ms: u64, now_ms: u64, interval_mins: u64) -> bool {
     last_ms == 0 || now_ms.saturating_sub(last_ms) >= interval_mins.saturating_mul(60_000)
+}
+
+/// Read the last successful round from app-private staging storage. Missing or
+/// malformed state is treated as "never completed" so a damaged cache cannot
+/// permanently disable background sync.
+fn load_last_round_ms(staging: &Path) -> u64 {
+    std::fs::read_to_string(staging.join(LAST_ROUND_FILE))
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// Persist a completed round using a same-directory temp file and rename. This
+/// timestamp is not secret, but the directory is app-private. The file is only
+/// advanced after the remote push succeeds; skipped/failed rounds leave it alone.
+fn persist_last_round_ms(staging: &Path, timestamp_ms: u64) -> Result<(), String> {
+    std::fs::create_dir_all(staging)
+        .map_err(|e| format!("creating background-sync state directory: {e}"))?;
+    let target = staging.join(LAST_ROUND_FILE);
+    let temp = staging.join(format!("{LAST_ROUND_FILE}.tmp"));
+    std::fs::write(&temp, format!("{timestamp_ms}\n"))
+        .map_err(|e| format!("writing background-sync timestamp: {e}"))?;
+    std::fs::File::open(&temp)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("syncing background-sync timestamp: {e}"))?;
+    std::fs::rename(&temp, &target)
+        .map_err(|e| format!("committing background-sync timestamp: {e}"))?;
+    Ok(())
 }
 
 fn now_ms() -> u64 {
@@ -66,9 +101,11 @@ fn restored_key() -> Option<String> {
 /// and UI events (nothing is listening on a worker thread). Vault reference names
 /// need the app's unlocked in-memory vault, so a headless round carries hosts +
 /// settings only and drops `vault-refs` from the entry list rather than sealing
-/// stale references (#182 keeps this limitation honest in the UI text). Fails with
-/// an actionable message when the backend or the persisted key is missing.
+/// stale references (#182 keeps this limitation honest in the UI text). A missing
+/// opt-in persisted key is an expected skip; actual backend failures remain errors
+/// so WorkManager can retry them.
 pub async fn run_once() -> Result<HeadlessRound, String> {
+    let _round_guard = ROUND_LOCK.lock().await;
     let app = load_app_config(None).map_err(|e| format!("loading config: {e}"))?;
     let cs = &app.cloud_sync;
     if !cs.enabled {
@@ -86,18 +123,18 @@ pub async fn run_once() -> Result<HeadlessRound, String> {
             "session-key persistence off — stored seal not eligible (issue #188)".to_string(),
         ));
     }
+    let staging = valkyriessh_core::sync::staging_dir()
+        .ok_or_else(|| "cannot locate the cloud-sync staging directory".to_string())?;
     let now = now_ms();
-    if !cadence_due(
-        LAST_ROUND_MS.load(Ordering::Relaxed),
-        now,
-        cs.sync_interval_mins,
-    ) {
+    if !cadence_due(load_last_round_ms(&staging), now, cs.sync_interval_mins) {
         return Ok(HeadlessRound::Skipped("cadence not due yet".to_string()));
     }
-    let key = restored_key().ok_or_else(|| {
-        "no persisted session key — enable \"keep the session key\" (Settings › Cloud sync) first"
-            .to_string()
-    })?;
+    let Some(key) = restored_key() else {
+        return Ok(HeadlessRound::Skipped(
+            "no persisted session key — enable \"keep the session key\" (Settings › Cloud sync) first"
+                .to_string(),
+        ));
+    };
     let hosts =
         valkyriessh_core::config::load_all_hosts().map_err(|e| format!("loading hosts: {e}"))?;
     let settings = SyncedSettings::from_config(&app);
@@ -114,14 +151,14 @@ pub async fn run_once() -> Result<HeadlessRound, String> {
     let outcome = push_selected(&engine, backend.as_ref(), &key, &entries, &bundle)
         .await
         .map_err(|e| format!("background sync could not reach the backend: {e}"))?;
-    LAST_ROUND_MS.store(now, Ordering::Relaxed);
+    persist_last_round_ms(&staging, now_ms())?;
     let warnings = outcome.warnings();
     Ok(HeadlessRound::Ran(outcome.pushed, warnings))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::cadence_due;
+    use super::{cadence_due, load_last_round_ms, persist_last_round_ms, LAST_ROUND_FILE};
 
     #[test]
     fn first_round_is_always_due() {
@@ -134,6 +171,39 @@ mod tests {
         // due; exactly the interval is.
         assert!(!cadence_due(1_000, 59 * 60_000, 60));
         assert!(cadence_due(1_000, 1_000 + 60 * 60_000, 60));
+    }
+
+    #[test]
+    fn successful_round_timestamp_survives_a_fresh_process_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "valkyriessh-headless-cadence-{}-{}",
+            std::process::id(),
+            1_234_567_u64
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load_last_round_ms(&dir), 0);
+        persist_last_round_ms(&dir, 12_345_678).expect("persist timestamp");
+
+        // A second read models a new worker process: no static state is involved.
+        let restored = load_last_round_ms(&dir);
+        assert_eq!(restored, 12_345_678);
+        assert!(!cadence_due(restored, 12_345_678 + 15 * 60_000, 60));
+        assert!(cadence_due(restored, 12_345_678 + 60 * 60_000, 60));
+
+        let _ = std::fs::remove_file(dir.join(LAST_ROUND_FILE));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn malformed_timestamp_is_treated_as_no_previous_round() {
+        let dir = std::env::temp_dir().join(format!(
+            "valkyriessh-headless-cadence-invalid-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create fixture directory");
+        std::fs::write(dir.join(LAST_ROUND_FILE), "not-a-timestamp").expect("write fixture");
+        assert_eq!(load_last_round_ms(&dir), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
