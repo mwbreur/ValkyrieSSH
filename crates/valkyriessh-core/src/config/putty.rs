@@ -185,11 +185,13 @@ fn numeric_value(line: &str, key: &str) -> Option<u16> {
     if lowered.starts_with("hex:") {
         let mut parsed: u32 = 0;
         for (i, byte) in value[4..].split(',').enumerate() {
-            let byte = u32::from_str_radix(byte.trim(), 16).ok()?;
+            // u8 keeps each byte inside its range: an over-wide digit like
+            // "1FF" used to panic on `<<` in debug or wrap silently (#203).
+            let byte = u8::from_str_radix(byte.trim(), 16).ok()?;
             if i > 3 {
                 return None; // Wider than u32: not a port.
             }
-            parsed |= byte << (8 * i); // Little-endian.
+            parsed |= u32::from(byte) << (8 * i); // Little-endian.
         }
         return u16::try_from(parsed).ok();
     }
@@ -260,6 +262,16 @@ mod tests {
         let sessions = parse_putty_reg_file(fixture).expect("parses");
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].port, 22, "out-of-range port falls back to 22");
+    }
+
+    #[test]
+    fn overwide_hex_bytes_fall_back_to_default() {
+        // #203: "1FF" is wider than a byte; numeric_value must reject it
+        // instead of overflowing the shift (debug panic / release wrap).
+        let fixture = "[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\s],\n\"HostName\"=\"h\",\n\"PortNumber\"=hex:0,0,0,1FF,\n";
+        let sessions = parse_putty_reg_file(fixture).expect("parses");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].port, 22, "over-wide hex byte falls back to 22");
     }
 
     #[test]

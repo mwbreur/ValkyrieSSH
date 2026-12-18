@@ -430,10 +430,16 @@ fn strip_comment(line: &str) -> &str {
 
 /// Splits `"Keyword Value"` or `"Keyword=Value"` into `("Keyword", "Value")`.
 fn split_kv(line: &str) -> Option<(&str, &str)> {
-    // Split on the first whitespace or '='.
-    let idx = line.find(|c: char| c.is_whitespace() || c == '=')?;
-    let keyword = line[..idx].trim();
-    let value = line[idx + 1..].trim_start_matches('=').trim();
+    // Split on the first whitespace or '='. `char_indices` + `len_utf8` keep
+    // multi-byte whitespace (e.g. an NBSP pasted from a web page) off char
+    // boundaries — a naive `find` + `idx + 1` panics mid-character (#202).
+    let sep = line
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace() || *c == '=')?;
+    let keyword = line[..sep.0].trim();
+    let value = line[sep.0 + sep.1.len_utf8()..]
+        .trim_start_matches('=')
+        .trim();
     if keyword.is_empty() || value.is_empty() {
         None
     } else {
@@ -550,6 +556,21 @@ Host myserver
             .unwrap_or_else(|_| String::from("root"));
         assert_eq!(hosts[0].user, expected_user);
         assert_eq!(hosts[0].port, 22); // default
+    }
+
+    #[test]
+    fn multibyte_whitespace_separator_does_not_panic() {
+        // #202: NBSP (U+00A0) is two-byte whitespace; split_kv must slice on
+        // the char boundary, not `idx + 1` (which panicked mid-character).
+        let cfg = "Host\u{A0}myserver\nHostName\u{A0}10.0.0.1\n";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].name, "myserver");
+        assert_eq!(hosts[0].hostname, "10.0.0.1");
+
+        // The directive itself splits cleanly too.
+        let (keyword, value) = split_kv("Port\u{A0}2222").expect("splits on NBSP");
+        assert_eq!((keyword, value), ("Port", "2222"));
     }
 
     #[test]
