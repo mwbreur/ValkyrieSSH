@@ -100,7 +100,7 @@
   // Opt-in background periodic sync (#99): master switch + cadence in minutes.
   let bgSync = $state(false);
   let bgIntervalMins = $state(60);
-  // #169 remainder / #182: opt-in Keystore persistence of the session key so OS-scheduled
+  // Issues 169/182: opt-in Keystore persistence of the session key so OS-scheduled
   // background rounds (Android) survive restarts without re-entry. Flag only — the key lives in the store.
   let persistedKey = $state(false);
   let syncBusy = $state(false);
@@ -110,7 +110,7 @@
   // shown like an error but not fatal; the push itself succeeded.
   let syncWarning = $state<string | null>(null);
   let syncPreviewResult = $state<SyncPreviewDto | null>(null);
-  // Issue issue 170 — outgoing push preview: the mirror of the import-preview flow below.
+  // Issue 170 — outgoing push preview: the mirror of the import-preview flow below.
   // "Preview push" classifies every selected entry against the remote manifest without
   // writing anything; Confirm applies through `sync_push_apply`, which is fingerprint-
   // bound to exactly this preview (a changed plan demands a re-preview, never a silent push).
@@ -120,7 +120,7 @@
   // rather than a partial push (selective-sync toggles above govern what is selected).
   let pushChecked = $state<Record<string, boolean>>({});
 
-  // #169 remainder: flip the persistence opt-in — on Android this seals or deletes the
+  // Issue 169 remainder: flip the persistence opt-in — on Android this seals or deletes the
   // Keystore entry for the currently held session key (error path reverts the switch).
   async function toggleKeyPersistence(): Promise<void> {
     syncBusy = true;
@@ -1151,8 +1151,8 @@ async function saveGeneral() {
               <div>
                 <p class="text-sm">Periodic sync</p>
                 <p class="text-xs text-muted">
-                  Pushes this device's selected entries every N minutes. Android (#169
-                  remainder): scheduled by the OS (WorkManager) — rounds survive leaving
+                  Pushes this device's selected entries every N minutes. Android (issue
+                  169 remainder): scheduled by the OS (WorkManager) — rounds survive leaving
                   the app, process death and reboots, fire when a network is available,
                   never faster than every 15 minutes; imports always stay manual
                   (preview → confirm). Desktop: an in-process timer that pauses while
@@ -1218,7 +1218,7 @@ async function saveGeneral() {
               <span>
                 <span class="block text-sm">Keep the session key on this device</span>
                 <span class="text-xs text-muted">
-                  Opt-in (#182): seals the entered key in Android's Keystore-backed store so background sync
+                  Opt-in (issue 182): seals the entered key in Android's Keystore-backed store so background sync
                   survives restarts. Off by default; turning it off deletes the stored key. Desktop never seals
                   anything — the session-bounded rule stands.
                 </span>
