@@ -116,9 +116,12 @@ jobs:
             -dname "CN=Android Debug,O=Android,C=US" -validity 10000
           echo "ANDROID_USER_HOME=$AUH" >> "$GITHUB_ENV"
 
-      - name: Install Android NDK (pinned, reproducible)
+      - name: Install Android NDK + build-tools (pinned, reproducible)
+        # Issue #200: build-tools is pinned here so the signing-certificate step
+        # below always finds apksigner — a missing verifier must fail the job,
+        # never silently downgrade fingerprint enforcement to a notice.
         run: |
-          yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.1.10909125"
+          yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.1.10909125" "build-tools;35.0.1"
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
 
       - name: Point cargo at the NDK toolchain
@@ -306,16 +309,18 @@ jobs:
       # repo variable VSK_ANDROID_RELEASE_CERT_SHA256 (Settings → Secrets and
       # variables → Variables) to enforce; while unset this step records the
       # digest as a workflow notice instead of blocking.
+      # Issue #200: apksigner is taken from the pinned build-tools installed by
+      # the NDK step above — absence fails loudly instead of skipping.
       - name: Verify release signing certificate (public digest only)
         env:
           EXPECTED_SHA256: ${{ vars.VSK_ANDROID_RELEASE_CERT_SHA256 }}
         run: |
           SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
-          APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner 2>/dev/null | tail -1)
+          APKSIGNER="$SDK/build-tools/35.0.1/apksigner"
           APK=$(ls apk-out/*.apk | head -1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "apksigner not found under $SDK/build-tools — skipping fingerprint check"
-            exit 0
+          if [ ! -f "$APKSIGNER" ]; then
+            echo "apksigner missing at $APKSIGNER — the pinned build-tools install did not run or failed; refusing to skip fingerprint enforcement (issue #200)"
+            exit 1
           fi
           CERTS=$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null || true)
           DIGEST=$(grep -i 'SHA-256 digest' <<<"$CERTS" | head -1 | awk '{print $NF}')

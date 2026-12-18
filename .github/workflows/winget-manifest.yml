@@ -4,10 +4,15 @@ name: Winget manifest
 # latest GitHub Release. Check-only by design: refreshing is a deliberate
 # local step (bash scripts/winget-manifest.sh) so a stale manifest surfaces
 # as red CI with a one-line fix instead of a surprise commit on main.
+# Issue #201 safety net: `release: published` events demonstrably missed 6 of
+# 7 releases, so the weekly schedule guarantees staleness surfaces within a
+# week even if event delivery fails again.
 
 on:
   release:
     types: [published]
+  schedule:
+    - cron: "23 5 * * 1"
   workflow_dispatch:
 
 permissions:
