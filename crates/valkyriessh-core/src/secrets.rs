@@ -415,7 +415,11 @@ pub mod android {
                 // KeyPermanentlyInvalidatedException would steer recovery to retry
                 // instead of re-enrolment (#205).
                 InvalidationReadback::Unknown => {
-                    let reason = answer.as_ref().err().map(String::as_str).unwrap_or("unavailable");
+                    let reason = answer
+                        .as_ref()
+                        .err()
+                        .map(String::as_str)
+                        .unwrap_or("unavailable");
                     super::SecretStoreError::backend(format!(
                         "{op}: Java exception but the invalidation-flag readback failed \
                          ({reason}) — outcome unclassified; neither re-enrolment nor plain \
@@ -680,8 +684,14 @@ mod tests {
             InvalidationReadback::Unknown
         );
         // Pairwise distinct: no two outcomes share a variant.
-        assert_ne!(InvalidationReadback::Flagged, InvalidationReadback::Unflagged);
-        assert_ne!(InvalidationReadback::Unflagged, InvalidationReadback::Unknown);
+        assert_ne!(
+            InvalidationReadback::Flagged,
+            InvalidationReadback::Unflagged
+        );
+        assert_ne!(
+            InvalidationReadback::Unflagged,
+            InvalidationReadback::Unknown
+        );
         assert_ne!(InvalidationReadback::Flagged, InvalidationReadback::Unknown);
     }
 
@@ -737,8 +747,7 @@ mod tests {
 
     /// Kotlin trigger for OS-scheduled background sync (#169 remainder / #182; pinned
     /// per #205 — nothing used to pin `BackgroundSync.nativeRunOnce` against it).
-    const BACKGROUND_SYNC_KT: &str =
-        include_str!("../../../mobile/android/sync/BackgroundSync.kt");
+    const BACKGROUND_SYNC_KT: &str = include_str!("../../../mobile/android/sync/BackgroundSync.kt");
 
     /// The Rust trampoline implementing the BackgroundSync export (#205 pin target):
     /// its `#[no_mangle]` symbol must match the Kotlin-derived JNI name.
@@ -895,7 +904,7 @@ mod tests {
         for line in BACKGROUND_SYNC_KT.lines() {
             if let Some(p) = line.strip_prefix("package ") {
                 package = Some(p.trim().to_string());
-           } else if let Some(o) = line.strip_prefix("object ") {
+            } else if let Some(o) = line.strip_prefix("object ") {
                 object_name = Some(o.trim().trim_end_matches('{').trim().to_string());
             }
         }
@@ -920,7 +929,8 @@ mod tests {
                 "nativeRunOnce must carry @JvmStatic — the Rust side exports it as a static JNI symbol"
             );
             let after = rest.trim_start();
-            let open = after.find('(').expect("parameter list");
+            // The '(' must exist for the descriptor to rebuild; only its presence is asserted.
+            let _open = after.find('(').expect("parameter list");
             let close = after.find(')').expect("closing paren");
             assert!(
                 after[1..close].trim().is_empty(),
