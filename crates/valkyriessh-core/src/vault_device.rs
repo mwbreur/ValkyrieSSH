@@ -28,14 +28,14 @@
 //!   touched by this layer — worst case the convenience of device-bound unlocking is
 //!   lost, and the master password still recovers everything.
 //!
-//! ## Known gap until device proof (issue #96 phase 4)
+//! ## Known gap until device proof (issue #172 acceptance step)
 //!
-//! The reference Kotlin bridge currently collapses a permanently-invalidated key to
-//! "absent" on load, so on a real device an invalidated key can present as `None`
-//! rather than a classified failure. The typed path above fires whenever the backend
-//! surfaces such a failure (and any future bridge revision that propagates the
-//! exception class lands directly on it). Runtime behaviour against a physical-device
-//! Keystore — including this surfacing — is phase 4 of issue #96 and is NOT proven here.
+//! The repo's Kotlin bridge now propagates KeyPermanentlyInvalidatedException through
+//! the flag handshake (#172a): each op raises a @Volatile flag and rethrows, and the
+//! Rust backend reads the flag back to raise this typed error. What remains unproven is
+//! runtime behaviour against a PHYSICAL-device Keystore — including this surfacing —
+//! which is the open acceptance step of issue #172 (device smoke test on the sideloaded
+//! APK).
 
 use std::sync::Arc;
 

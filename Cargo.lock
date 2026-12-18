@@ -7298,6 +7298,7 @@ dependencies = [
  "arboard",
  "chrono",
  "gtk",
+ "jni 0.21.1",
  "libc",
  "proptest",
  "serde",

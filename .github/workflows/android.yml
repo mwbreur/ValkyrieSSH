@@ -170,6 +170,21 @@ jobs:
           grep -qF 'androidx.security:security-crypto' "$BUILD" || \
             sed -i '/^dependencies {/a\    implementation("androidx.security:security-crypto:1.1.0")' "$BUILD"
 
+      # Issue #172(b): wire the §3.1 startup injection point into the generated scaffold —
+      # MainActivity.onCreate must call KeystoreBridge.nativeInit so the Rust side captures
+      # JavaVM + application Context once (secrets::android::capture) and production code can
+      # build the store via from_captured(). Fails loudly if the scaffold anchor disappears:
+      # a silent no-op would ship an APK where the Keystore vault layer can never initialize.
+      - name: Wire nativeInit into scaffold MainActivity (§3.1 injection point)
+        run: |
+          MA=crates/valkyruessh-gui/gen/android/app/src/main/java/dev/valkyruessh/MainActivity.kt
+          test -f "$MA" || { echo "scaffold MainActivity.kt missing at $MA"; exit 1; }
+          grep -qF 'super.onCreate(savedInstanceState)' "$MA" || { echo "MainActivity.onCreate anchor not found in scaffold"; exit 1; }
+          if ! grep -qF 'KeystoreBridge.nativeInit' "$MA"; then
+            sed -i '/super\.onCreate(savedInstanceState)/a\        dev.valkyruessh.mobile.KeystoreBridge.nativeInit(applicationContext)' "$MA"
+          fi
+          grep -qF 'KeystoreBridge.nativeInit' "$MA" || { echo "nativeInit wiring failed"; exit 1; }
+
       # Release signing: an unsigned release APK is not installable. Decode the
       # STABLE sideload key from the repo secret into RUNNER_TEMP and wire it
       # into the generated scaffold by appending an additive android{} block

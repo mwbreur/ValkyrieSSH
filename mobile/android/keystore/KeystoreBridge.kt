@@ -1,4 +1,4 @@
-// ValkyrieSSH mobile companion — issue #96, phase 2 (REFERENCE implementation).
+// ValkyrieSSH mobile companion — issue #142 (REFERENCE implementation), hardened per #172.
 //
 // JNI helper for the Rust `secrets::android::AndroidKeystoreStore` backend in
 // crates/valkyriessh-core/src/secrets.rs. Secret material is stored ONLY inside
@@ -8,20 +8,25 @@
 // enforced by the Keystore itself: the prefs file on disk is ciphertext whose
 // decryption key never leaves the Android Keystore hardware/TEE.
 //
-// STATUS (JNI boundary hardening): this file now COMPILES as part of the build —
-// CI installs it into the Tauri android scaffold source set (gen/android, plus
-// the security-crypto dependency) and Gradle compiles it during `tauri android
-// build --debug`. The host-side test in crates/valkyriessh-core/src/secrets.rs
-// pins these signatures to the Rust JNI constants. NOT exercised on a device —
-// runtime proof is phase 4 of issue #96.
+// STATUS (JNI boundary hardening): this file COMPILES as part of the build — CI
+// installs it into the Tauri android scaffold source set (gen/android, plus the
+// security-crypto dependency) and Gradle compiles it during `tauri android build`.
+// The host-side tests in crates/valkyriessh-core/src/secrets.rs pin every @JvmStatic
+// signature to the Rust JNI constants AND pin the invalidation-propagation contract
+// below. Runtime proof on a physical device remains an open acceptance step (device
+// smoke test against the sideloaded APK) — not demonstrable from the repo alone.
 //
-// Integration notes for whoever builds the actual app (phase 3+):
+// Integration notes:
 //   - Gradle dependency: `implementation("androidx.security:security-crypto:1.1.0")`
+//     (injected into the generated build by .github/workflows/android.yml).
 //   - The Rust side looks up class `dev/valkyruessh/mobile/KeystoreBridge` and
 //     calls the @JvmStatic methods below; keep names/signatures in sync with
 //     KEYSTORE_BRIDGE_CLASS / SIG_* constants in secrets.rs.
-//   - Pass the application Context captured once at startup (MainActivity.onCreate);
-//     do NOT rely on ndk_context — see docs/design/mobile-companion.md §3.1.
+//   - Startup injection (§3.1, docs/design/mobile-companion.md): MainActivity.onCreate
+//     calls [nativeInit]; a Rust trampoline (crates/valkyriessh-gui/src/android_init.rs)
+//     captures JavaVM + application Context once at startup and production code builds
+//     the store via valkyriessh_core::secrets::android::from_captured(). Do NOT rely on
+//     ndk_context — it panics on current tao builds.
 
 package dev.valkyruessh.mobile
 
@@ -42,20 +47,50 @@ import java.util.HashMap
  * Default false keeps v0/v1 flows unblocked;
  * tighten when the app handles production-grade credentials (phase 5 scope
  * decision).
+ *
+ * Invalidation propagation (#172a): every op resets [lastInvalidated] at entry and
+ * RETHROWS KeyPermanentlyInvalidatedException — never collapses it to `null`/`false`,
+ * which would erase the typed recovery signal. jni-0.21 has no API that can extract a
+ * pending Java throwable, so the Rust backend clears the pending exception (JNI spec
+ * ch. 2) and reads [wasLastOperationInvalidated] to classify permanently-invalidated
+ * keys into SecretStoreFailure::KeystoreInvalidated.
  */
 object KeystoreBridge {
 
     private const val PREFS_FILE = "valkyruessh_secrets"
     private const val BIOMETRIC_GATE_ENABLED = false
 
+    /** Set when an op hit a permanently-invalidated keystore key; read back via JNI (#172a). */
+    @Volatile
+    private var lastInvalidated = false
+
     // Prefs instances keyed by application context; EncryptedSharedPreferences
     // creation is not free (keystore key generation), so cache per app.
     private val prefsCache = HashMap<Context, SharedPreferences>()
     private val lock = Any()
 
+    // ------------------------------------------------------------------
+    // Startup injection (§3.1) — android.yml wires this into the scaffold's
+    // MainActivity.onCreate; the Rust side captures VM + Context once here.
+    // ------------------------------------------------------------------
+
+    /** Captures JavaVM + application Context on the Rust side, exactly once at startup. */
+    @JvmStatic
+    external fun nativeInit(context: Context): Unit
+
+    // ------------------------------------------------------------------
+    // Invalidation flag channel (#172a) — jni-0.21 cannot return the pending
+    // throwable to Rust, so classification travels through this flag instead.
+    // ------------------------------------------------------------------
+
+    /** Whether the most recent op hit a KeyPermanentlyInvalidatedException. */
+    @JvmStatic
+    fun wasLastOperationInvalidated(): Boolean = lastInvalidated
+
     /** Store [secret] under [name]; returns true on success. Never logs the value. */
     @JvmStatic
     fun storeSecret(context: Context, name: String, secret: ByteArray): Boolean {
+        lastInvalidated = false
         return try {
             // EncryptedSharedPreferences stores strings only; the secret rides as
             // base64 INSIDE the encrypted container — plaintext never touches disk.
@@ -63,6 +98,11 @@ object KeystoreBridge {
                 .edit()
                 .putString(name, Base64.encodeToString(secret, Base64.NO_WRAP))
                 .commit()
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            // Permanent key invalidation must reach the typed recovery path (#172a):
+            // flag it and rethrow so Rust can classify instead of seeing a silent `false`.
+            lastInvalidated = true
+            throw e
         } catch (e: Exception) {
             false // backend failure only — never propagate secret material
         }
@@ -71,6 +111,7 @@ object KeystoreBridge {
     /** Load the secret stored under [name]; null when absent. */
     @JvmStatic
     fun loadSecret(context: Context, name: String): ByteArray? {
+        lastInvalidated = false
         return try {
             // Absent -> null; a stored empty secret round-trips to an empty array,
             // keeping the absent-vs-empty distinction the Rust backend relies on.
@@ -79,18 +120,26 @@ object KeystoreBridge {
             prefs(context).getString(name, null)?.let { Base64.decode(it, Base64.NO_WRAP) }
         } catch (e: KeyPermanentlyInvalidatedException) {
             // Keystore key was invalidated (e.g. biometric re-enrolment once the
-            // user-auth gate is on). Treat as "absent": callers must re-store.
-            null
+            // user-auth gate is on). Returning null here would masquerade as "absent"
+            // and erase the recovery signal (#172a): flag + rethrow instead, so Rust
+            // classifies it as KeystoreInvalidated and demands explicit re-enrolment.
+            lastInvalidated = true
+            throw e
         } catch (e: Exception) {
             null
         }
     }
 
-    /** Delete the secret stored under [name]; idempotent. */
+    /** Delete the secret stored under [name]; idempotent for an absent name. */
     @JvmStatic
     fun deleteSecret(context: Context, name: String): Boolean {
+        lastInvalidated = false
         return try {
             prefs(context).edit().remove(name).commit()
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            // Same propagation contract as store/load (#172a) — no silent `false`.
+            lastInvalidated = true
+            throw e
         } catch (e: Exception) {
             false
         }

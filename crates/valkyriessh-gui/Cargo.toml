@@ -102,6 +102,10 @@ arboard = { version = "3", default-features = false }
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri = { version = "2", features = ["specta"] }
 
+# Issue #172(b): JNI trampoline for the §3.1 startup injection point (android_init.rs), Android-only.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
 [dev-dependencies]
 # Property-based coverage of snippet param substitution (tech-gui.md §6.4, §7 Stage 2.2).
 proptest = "1"

@@ -36,9 +36,9 @@
 //! |---|---|
 //! | Trait + `InMemorySecretStore` compile and unit-tested on the host | **done** (tests below) |
 //! | Android backend compiles for `aarch64-linux-android` (`cargo check`) | see PR body; local cross-check recorded there, plus CI once phase 1 (#142) is merged |
-//! | Kotlin `KeystoreBridge.kt` compiles into the shipped debug APK | **done (JNI boundary hardening)** — android.yml installs the bridge into the scaffold and Gradle compiles it; a host-side test pins its signatures to [`SIG_STORE`]/[`SIG_LOAD`]/[`SIG_DELETE`] |
-//! | Kotlin `KeystoreBridge.kt` behaviour against a real device Keystore | **NOT proven** — runtime proof on a physical device is phase 4 (issue #96) |
-//! | Production consumer of `SecretStore` | **wired (host-tested)** via [`crate::vault_device`] (issue #172): the device vault layer composes this trait as an ADDITIONAL OS-backed protection around FileVault — desktop keeps FileVault byte-identical because the seam reports inactive there. Physical-device runtime proof is still pending (issue #96 phase 4). |
+//! | Kotlin `KeystoreBridge.kt` compiles into the shipped debug APK | **done (JNI boundary hardening)** — android.yml installs the bridge into the scaffold and Gradle compiles it; a host-side test pins its whole static surface to [`SIG_STORE`]/[`SIG_LOAD`]/[`SIG_DELETE`]/[`SIG_WAS_INVALIDATED`]/[`SIG_NATIVE_INIT`] |
+//! | Kotlin `KeystoreBridge.kt` behaviour against a real device Keystore | **NOT proven** — runtime proof on a physical device is the open acceptance step of issue #172 |
+//! | Production consumer of `SecretStore` | **wired (host-tested)** via [`crate::vault_device`] (issue #172): the device vault layer composes this trait as an ADDITIONAL OS-backed protection around FileVault — desktop keeps FileVault byte-identical because the seam reports inactive there. Physical-device runtime proof is still pending (issue #172 acceptance step). |
 //!
 //! ## Device layer, invalidation and the biometric gate (issue #172)
 //!
@@ -51,6 +51,19 @@
 //!   re-enrolment ([`crate::vault_device::DeviceVaultLayer::recover_after_invalidation`])
 //!   is the only sanctioned replace route, and vault secrets are never touched —
 //!   the master password remains the recovery/export path.
+//! - Invalidation classification travels through an explicit flag channel (#172a):
+//!   jni-0.21 cannot extract the pending Java throwable, so every op in
+//!   `KeystoreBridge.kt` catches KeyPermanentlyInvalidatedException, raises a
+//!   @Volatile flag and RETHROWS; the Rust backend clears the pending exception (JNI
+//!   spec ch. 2) and reads `wasLastOperationInvalidated` back via [`SIG_WAS_INVALIDATED`]
+//!   to raise [`SecretStoreFailure::KeystoreInvalidated`]. Nothing collapses to
+//!   false/null silently.
+//! - Startup injection (§3.1, docs/design/mobile-companion.md): MainActivity.onCreate
+//!   calls `KeystoreBridge.nativeInit(applicationContext)` (wired into the scaffold by
+//!   `.github/workflows/android.yml`); the JNI trampoline in
+//!   crates/valkyriessh-gui/src/android_init.rs captures VM + application Context once
+//!   ([`crate::secrets::android::capture`]) and production code builds the store via
+//!   [`crate::secrets::android::from_captured`] — no `ndk_context` dependency.
 //! - The biometric user-auth gate in `KeystoreBridge.kt` (`BIOMETRIC_GATE_ENABLED`)
 //!   stays opt-in (false). Flipping it is a phase-5 decision point, pinned by the
 //!   host test below; this change does not flip it.
@@ -77,9 +90,10 @@ impl SecretStoreError {
 /// Classification is deliberately string-based and platform-neutral so host tests
 /// can exercise it without a device: any backend that surfaces the
 /// KeyPermanentlyInvalidatedException class name (or its plain-English phrasing)
-/// lands on [`SecretStoreFailure::KeystoreInvalidated`]. The Android JNI path
-/// benefits automatically because exception text rides through
-/// [`crate::secrets::android::from_jni`] error messages.
+/// lands on [`SecretStoreFailure::KeystoreInvalidated`]. The Android JNI path feeds
+/// the classifier through the invalidation flag channel (#172a): jni-0.21 cannot
+/// extract the pending throwable, so the backend clears it and reads
+/// `wasLastOperationInvalidated` rather than parsing exception text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretStoreFailure {
     /// Generic backend failure; surface or retry as-is.
@@ -184,29 +198,65 @@ impl SecretStore for InMemorySecretStore {
 /// `cfg(target_os = "android")` in Cargo.toml, so desktop builds are untouched.
 ///
 /// NOT runtime-proven: this backend compiles for the Android target but has not
-/// been exercised against a real device Keystore — that is phase 4 of issue #96.
+/// been exercised against a real device Keystore — that is the open acceptance step
+/// of issue #172 (device smoke test on the sideloaded APK).
 /// JNI contract constants for the Android Keystore bridge — compiled on every
 /// platform so host-side tests can keep them in sync with
 /// `mobile/android/keystore/KeystoreBridge.kt` (see the sync test below). The
 /// Android backend that uses them exists only under `cfg(target_os = "android")`.
 ///
 /// `KEYSTORE_BRIDGE_JNI_CLASS` is the JVM internal name (slashes, not dots) of
-/// Kotlin `package dev.valkyruessh.mobile` + `object KeystoreBridge`. The three
-/// descriptors match the `@JvmStatic` methods' JVM signatures exactly; a change
-/// on either side without the other fails `keystore_bridge_kotlin_matches_jni_contract`.
+/// Kotlin `package dev.valkyruessh.mobile` + `object KeystoreBridge`. The five
+/// descriptors match the @JvmStatic-declared functions' JVM signatures exactly; a
+/// change on either side without the other fails
+/// `keystore_bridge_kotlin_matches_jni_contract`.
 pub const KEYSTORE_BRIDGE_JNI_CLASS: &str = "dev/valkyruessh/mobile/KeystoreBridge";
 pub const SIG_STORE: &str = "(Landroid/content/Context;Ljava/lang/String;[B)Z";
 pub const SIG_LOAD: &str = "(Landroid/content/Context;Ljava/lang/String;)[B";
 pub const SIG_DELETE: &str = "(Landroid/content/Context;Ljava/lang/String;)Z";
+
+/// Startup-injection entry point (§3.1) — Kotlin `external fun nativeInit(context)`.
+/// Rust never calls it; the constant exists so the sync test pins the WHOLE static
+/// surface. Implemented by the trampoline in crates/valkyriessh-gui/src/android_init.rs.
+pub const SIG_NATIVE_INIT: &str = "(Landroid/content/Context;)V";
+
+/// Invalidation flag readback (#172a) — Kotlin `fun wasLastOperationInvalidated(): Boolean`.
+pub const SIG_WAS_INVALIDATED: &str = "()Z";
 
 #[cfg(target_os = "android")]
 pub mod android {
     use jni::errors::Error as JniError;
     use jni::objects::{GlobalRef, JByteArray, JObject, JValue};
     use jni::{JNIEnv, JavaVM};
+    use std::sync::{Arc, OnceLock};
 
     /// JNI name of the reference Kotlin helper (see mobile/android/keystore/KeystoreBridge.kt).
     pub const KEYSTORE_BRIDGE_CLASS: &str = super::KEYSTORE_BRIDGE_JNI_CLASS;
+
+    /// Process-wide slot for the §3.1 startup capture — filled exactly once by the
+    /// `KeystoreBridge.nativeInit` JNI export on the app main thread (see
+    /// crates/valkyriessh-gui/src/android_init.rs).
+    static CAPTURED_STORE: OnceLock<Arc<AndroidKeystoreStore>> = OnceLock::new();
+
+    /// §3.1 capture point (docs/design/mobile-companion.md): called from the Rust-side
+    /// trampoline for Kotlin `nativeInit(applicationContext)`. Stores VM + GC-pinned
+    /// application Context once; repeat calls are ignored (first capture wins) and
+    /// nothing ever panics across the JNI boundary.
+    pub fn capture(
+        env: &mut JNIEnv<'_>,
+        context: *mut jni::sys::jobject,
+    ) -> Result<(), super::SecretStoreError> {
+        let vm = env.get_java_vm().map_err(|e| from_jni("get_java_vm", e))?;
+        // SAFETY: JNI guarantees `context` is a valid local reference for the duration
+        // of this native call (JNI spec ch. 2); `from_raw` wraps it without taking
+        // ownership, and `new_global_ref` pins it via NewGlobalRef before this frame
+        // ends — the global ref outlives the local one by design.
+        let ctx: JObject<'_> = unsafe { JObject::from_raw(context) };
+        let store = AndroidKeystoreStore::new(vm, &ctx)?;
+        // First capture wins; a repeat nativeInit (e.g. activity recreation) is harmless.
+        let _ = CAPTURED_STORE.set(Arc::new(store));
+        Ok(())
+    }
 
     /// `AndroidKeystoreStore` — SecretStore backed by AndroidX
     /// EncryptedSharedPreferences with a hardware-backed MasterKey.
@@ -235,6 +285,18 @@ pub mod android {
             Ok(Self { vm, context })
         }
 
+        /// Build the shared production store from the §3.1 startup capture (see
+        /// [`capture`]). `Err` when injection never ran, so callers get a typed
+        /// "vault layer inactive" signal instead of a panic; the `Arc` feeds
+        /// `vault_device::select_device_layer` directly as `Arc<dyn SecretStore>`.
+        pub fn from_captured() -> Result<Arc<Self>, super::SecretStoreError> {
+            CAPTURED_STORE.get().cloned().ok_or_else(|| {
+                super::SecretStoreError::backend(
+                    "keystore capture missing — startup injection (§3.1) never ran",
+                )
+            })
+        }
+
         fn with_env<R>(
             &self,
             op: &str,
@@ -245,7 +307,56 @@ pub mod android {
                 .attach_current_thread()
                 .map_err(|e| from_jni(op, e))?;
             let env = &mut *guard;
-            f(env).map_err(|e| from_jni(op, e))
+            // `&mut *env` reborrows so `env` stays usable on the error path below.
+            let result = f(&mut *env);
+            match result {
+                Ok(value) => Ok(value),
+                Err(e) => Err(Self::classify_java_failure(op, e, env)),
+            }
+        }
+
+        /// #172a error classification: jni-0.21 records a thrown Java exception as
+        /// `JavaException` but LEAVES the throwable pending (documented behaviour).
+        /// Clear it first — JNI spec ch. 2 allows only exception-handling calls while
+        /// one is pending — then read the Kotlin flag channel
+        /// (`wasLastOperationInvalidated`). A flagged op means
+        /// KeyPermanentlyInvalidatedException → typed recovery signal; unflagged Java
+        /// exceptions fall back to the generic backend error. Never silent, never
+        /// "absent", never a guess.
+        fn classify_java_failure(
+            op: &str,
+            e: JniError,
+            env: &mut JNIEnv<'_>,
+        ) -> super::SecretStoreError {
+            if !matches!(e, JniError::JavaException) {
+                return from_jni(op, e);
+            }
+            // Clear so further JNI calls are legal; if even this fails there is
+            // nothing typed left to salvage.
+            if env.exception_clear().is_err() {
+                return from_jni(op, e);
+            }
+            let flagged = Self::bridge_class(env)
+                .ok()
+                .and_then(|class| {
+                    env.call_static_method(
+                        &class,
+                        "wasLastOperationInvalidated",
+                        super::SIG_WAS_INVALIDATED,
+                        &[],
+                    )
+                    .ok()
+                    .and_then(|value| value.z().ok())
+                })
+                .unwrap_or(false);
+            if flagged {
+                super::SecretStoreError::backend(format!(
+                    "{op}: KeyPermanentlyInvalidatedException — keystore key permanently \
+                     invalidated (flag handshake, #172a); explicit re-enrolment required"
+                ))
+            } else {
+                from_jni(op, e)
+            }
         }
 
         /// Store `secret` under `name` in the Keystore-encrypted container.
@@ -445,7 +556,7 @@ mod tests {
 
     /// Issue #172: KeyPermanentlyInvalidatedException-class failures must map to a
     /// typed recovery signal — host-testable without a device, and the same
-    /// classifier the Android JNI path feeds through its error messages.
+    /// classifier the Android JNI path feeds through its invalidation flag channel.
     #[test]
     fn invalidation_errors_classify_as_typed_recovery_signal() {
         let invalidated = SecretStoreError::backend(
@@ -504,7 +615,7 @@ mod tests {
     #[test]
     fn android_backend_exists_on_android_target() {
         // On an Android build the Keystore backend must be nameable. Runtime proof
-        // against a real device is deferred to phase 4 (issue #96) — this test
+        // against a real device is the open acceptance step of issue #172 — this test
         // intentionally does not attempt any JNI call here.
         assert_eq!(
             android::KEYSTORE_BRIDGE_CLASS,
@@ -526,6 +637,7 @@ mod tests {
             "String" => "Ljava/lang/String;",
             "ByteArray" => "[B",
             "Boolean" => "Z",
+            "Unit" => "V",
             other => panic!("unmapped Kotlin type in KeystoreBridge signature: {other}"),
         }
     }
@@ -559,7 +671,13 @@ mod tests {
         let mut funs = std::collections::BTreeMap::new();
         for (i, line) in lines.iter().enumerate() {
             let trimmed = line.trim_start();
-            let Some(rest) = trimmed.strip_prefix("fun ") else {
+            // Plain AND `external` declarations are both part of the static surface —
+            // `nativeInit` is external (Rust-implemented) but Kotlin-declared, and its
+            // descriptor must stay pinned too.
+            let Some(rest) = trimmed
+                .strip_prefix("fun ")
+                .or_else(|| trimmed.strip_prefix("external fun "))
+            else {
                 continue;
             };
             // The bridge's public API must be static: Rust calls call_static_method.
@@ -596,12 +714,52 @@ mod tests {
             funs.get("deleteSecret").map(String::as_str),
             Some(SIG_DELETE)
         );
-        // Exactly these three static functions — no undeclared surface crossing
+        // #172a flag channel + §3.1 injection entry point are pinned too — the
+        // invalidation handshake is only sound when both sides agree on descriptors.
+        assert_eq!(
+            funs.get("wasLastOperationInvalidated").map(String::as_str),
+            Some(SIG_WAS_INVALIDATED)
+        );
+        assert_eq!(
+            funs.get("nativeInit").map(String::as_str),
+            Some(SIG_NATIVE_INIT)
+        );
+        // Exactly these five static functions — no undeclared surface crossing
         // the JNI boundary.
         assert_eq!(
             funs.len(),
-            3,
-            "KeystoreBridge exposes only store/load/delete"
+            5,
+            "KeystoreBridge exposes only store/load/delete/invalidation-flag/nativeInit"
         );
+    }
+
+    /// Issue #172(a) Kotlin-side contract: every op must raise the @Volatile flag AND
+    /// RETHROW KeyPermanentlyInvalidatedException — collapsing it to false/null would
+    /// erase the typed recovery signal Rust reads back through the flag channel.
+    /// Pinned host-side so a regression fails CI without any device.
+    #[test]
+    fn keystore_bridge_kotlin_rethrows_invalidation_with_flag() {
+        let kt = KEYSTORE_BRIDGE_KT;
+        assert_eq!(
+            kt.matches("catch (e: KeyPermanentlyInvalidatedException)")
+                .count(),
+            3,
+            "store/load/delete must each catch the invalidation exception specifically"
+        );
+        assert_eq!(
+            kt.matches("lastInvalidated = true").count(),
+            3,
+            "every invalidation catch must raise the flag Rust reads back (#172a)"
+        );
+        assert_eq!(
+            kt.matches("throw e").count(),
+            3,
+            "invalidation must be RETHROWN — never collapsed to false/null"
+        );
+        // The flag is @Volatile + private, readable only through the pinned static.
+        assert!(kt.contains("@Volatile"));
+        assert!(kt.contains("private var lastInvalidated = false"));
+        // §3.1 startup-injection entry point: external (Rust-implemented), Unit-returning.
+        assert!(kt.contains("external fun nativeInit(context: Context): Unit"));
     }
 }

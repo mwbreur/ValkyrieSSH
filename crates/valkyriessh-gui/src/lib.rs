@@ -5,6 +5,8 @@
 //! events), regenerates the TypeScript bindings in dev, spawns the core-event
 //! bridge, and boots the window (tech-gui.md §3.3–§3.4).
 
+#[cfg(target_os = "android")]
+mod android_init;
 mod bridge;
 mod commands;
 mod dto;
