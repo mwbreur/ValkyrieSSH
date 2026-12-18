@@ -41,7 +41,6 @@ pub fn cadence_due(last_ms: u64, now_ms: u64, interval_mins: u64) -> bool {
     last_ms == 0 || now_ms.saturating_sub(last_ms) >= interval_mins.saturating_mul(60_000)
 }
 
-
 /// Read the last successful round from app-private staging storage. Missing or
 /// malformed state is treated as "never completed" so a damaged cache cannot
 /// permanently disable background sync.
@@ -141,7 +140,7 @@ pub async fn run_once() -> Result<HeadlessRound, String> {
     let outcome = push_selected(&engine, backend.as_ref(), &key, &entries, &bundle)
         .await
         .map_err(|e| format!("background sync could not reach the backend: {e}"))?;
-    persist_last_round_ms(&staging, now)?;
+    persist_last_round_ms(&staging, now_ms())?;
     let warnings = outcome.warnings();
     Ok(HeadlessRound::Ran(outcome.pushed, warnings))
 }
