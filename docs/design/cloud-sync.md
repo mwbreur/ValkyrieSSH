@@ -92,7 +92,7 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
 | Phase | Scope | Status |
 |---|---|---|
 | **1 — this change** | `sync.rs` engine: `VSC1` blob crypto (reusing vault helpers), manifest type + JSON staging persistence, `SyncBackend` trait + `LocalDirBackend`, newest-wins merge, unit tests (round-trip, GCM tamper detection, merge ordering). **No network, no GUI/IPC wiring.** | done |
-| 2 — transport & UI | WebDAV/S3 backends behind the same trait; settings screen ("sync key", backend URL); IPC bindings for TUI/GUI. | done (WebDAV + HTTPS guard #84; `[cloud-sync]` config persistence) |
+| 2 — transport & UI | WebDAV backend behind the shared trait; settings screen (sync key and backend URL); IPC bindings for TUI/GUI. | shipped (WebDAV + HTTPS guard #84; `[cloud-sync]` config persistence; no S3 backend) |
 | 3 — user-facing sync | Tombstones/deletes, conflict surfacing with preview→confirm, GUI settings section, TUI status, remote manifest mirror, selective sync and push preview. | shipped (issues #66, #102, #150, #151, #170) |
 
 ### Phase-3 delivery (issue #66)
@@ -139,9 +139,10 @@ The cloud-sync engine and desktop/TUI workflows are delivered. The Android
 background scheduler is the outstanding platform-specific limitation, not a
 missing cloud-sync phase.
 
-Phase 1 is fully testable offline: the engine pushes through `LocalDirBackend`
-into a temp dir and pulls back through digest verification — the exact code
-path phase 2 will run against real storage.
+`LocalDirBackend` remains the offline reference path for regression tests: the
+engine pushes into a temporary directory and pulls back through digest
+verification. The WebDAV backend exercises the same `SyncBackend` contract
+against remote storage.
 
 ## 7. Atomic updates & concurrency (#85)
 
