@@ -7,6 +7,8 @@
   import { tick } from 'svelte';
   import { Icon, StatusDot } from '#lib/theme';
   import { palette, paletteItems, paletteSignature, nextIndex, hostStatusDot } from '#lib/stores/palette';
+  import { dialogs } from '#lib/stores/dialogs';
+  import { get } from 'svelte/store';
   import { hosts } from '#lib/stores/hosts';
   import { statuses } from '#lib/stores/statuses';
   import { sessions, sessionLabel, sessionStatusDot } from '#lib/stores/sessions';
@@ -115,6 +117,11 @@
     if (e.isComposing) return;
     switch (e.key) {
       case 'Escape':
+        // A modal dialog owns Escape while any is open (issue 199 double-close). This
+        // listener is registered before every Modal's — the palette mounts at shell
+        // level, modals mount later — so this check always sees the stack before a
+        // modal handler could pop it within the same key dispatch.
+        if (get(dialogs).length > 0) return;
         e.preventDefault();
         palette.close();
         break;

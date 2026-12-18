@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import type { ConnectionStatusDto, HostDto } from '#lib/bindings';
 import type { Session } from './sessions';
 import { palette, paletteItems, paletteSignature, nextIndex, hostStatusDot } from './palette';
+import { dialogs } from './dialogs';
 
 function host(name: string, extra: Partial<HostDto> = {}): HostDto {
   return {
@@ -171,5 +172,32 @@ describe('palette store — modes & picker resolution', () => {
     palette.open();
     await expect(pending).resolves.toBeNull();
     expect(get(palette)).toEqual({ open: true, mode: 'navigate' });
+  });
+});
+
+describe('palette store — suppressed over modal dialogs (#199)', () => {
+  beforeEach(() => {
+    dialogs.set([]);
+    palette.close();
+  });
+
+  it('open() shows the navigator with no dialog on top', () => {
+    palette.open();
+    expect(get(palette).open).toBe(true);
+  });
+
+  it('open() is suppressed while a modal dialog is open', () => {
+    dialogs.set([Symbol('dialog')]);
+    palette.open();
+    expect(get(palette).open).toBe(false);
+  });
+
+  it('opens again once the dialog stack empties', () => {
+    const id = Symbol('dialog');
+    dialogs.set([id]);
+    palette.open();
+    dialogs.update((d) => d.filter((x) => x !== id));
+    palette.open();
+    expect(get(palette).open).toBe(true);
   });
 });

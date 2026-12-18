@@ -1,4 +1,5 @@
-import { writable } from 'svelte/store';
+import { writable, get } from 'svelte/store';
+import { dialogs } from './dialogs';
 import type { ConnectionStatusDto, HostDto } from '#lib/bindings';
 import type { Status } from '#lib/theme';
 import { firstOfEachName } from './hosts';
@@ -117,8 +118,11 @@ function createPalette() {
 
   return {
     subscribe,
-    /** ⌘K navigator: jump to an open session or open a host. */
+    /** ⌘K navigator: jump to an open session or open a host. Suppressed while any
+     *  modal dialog is on top (#199): dialogs paint over the palette and own Escape,
+     *  so opening underneath one would strand the user behind the scrim. */
     open(): void {
+      if (get(dialogs).length > 0) return;
       settle(null);
       set({ open: true, mode: 'navigate' });
     },

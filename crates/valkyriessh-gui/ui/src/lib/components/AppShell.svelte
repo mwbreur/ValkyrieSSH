@@ -32,6 +32,13 @@
 
   let { children }: { children: Snippet } = $props();
 
+  // Any overlay open (modal dialog or palette) makes the background inert (issue 199):
+  // keyboard and screen-reader users can then no longer reach obscured controls,
+  // which is what aria-modal="true" promises but did not deliver. The wrappers are
+  // display:contents, so grid layout and paint order are unchanged; inert only
+  // removes the subtree from tab order and pointer/screen-reader reach.
+  const overlayOpen = $derived($dialogs.length > 0 || $palette.open);
+
   function onKeydown(e: KeyboardEvent): void {
     if (isCollapseChord(e)) {
       e.preventDefault();
@@ -63,11 +70,13 @@
   <!-- Draggable strip under the macOS overlay traffic lights; zero-height elsewhere
        (--titlebar-h, app.css). Sits below the z-40/z-50 overlays so they stay usable. -->
   <div data-tauri-drag-region class="absolute inset-x-0 top-0 z-20 h-[var(--titlebar-h)]"></div>
-  <Sidebar />
-  <main class="col-start-2 row-start-1 min-h-0 min-w-0 overflow-hidden">
-    {@render children()}
-  </main>
-  <StatusBar />
+  <div class="contents" inert={overlayOpen}>
+    <Sidebar />
+    <main class="col-start-2 row-start-1 min-h-0 min-w-0 overflow-hidden">
+      {@render children()}
+    </main>
+    <StatusBar />
+  </div>
   <CommandPalette />
   {#if $support}
     <SupportModal />
@@ -76,5 +85,7 @@
   <PassphrasePrompt />
   <HostKeyPrompt />
   <PasswordPrompt />
-  <UpdateBanner />
+  <div class="contents" inert={overlayOpen}>
+    <UpdateBanner />
+  </div>
 </div>
