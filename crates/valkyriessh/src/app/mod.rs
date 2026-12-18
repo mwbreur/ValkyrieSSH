@@ -10,7 +10,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Stdout;
 use std::path::PathBuf;
-use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::Duration;
 
 use ratatui::{backend::CrosstermBackend, Terminal};
@@ -567,7 +570,11 @@ impl App {
             // ----------------------------------------------------------------
             // Render.
             // ----------------------------------------------------------------
-            {
+            // While an external editor holds the terminal, queued events must
+            // not draw over the editor session (#193). The paused input thread
+            // sends no ticks, so this gate only matters for stragglers already
+            // in flight when the pause was requested.
+            if !self.terminal_input_pause_requested.load(Ordering::Acquire) {
                 let state = self.state.read().await;
                 terminal.draw(|frame| ui::render(frame, &state, &self.view))?;
             }
@@ -1415,7 +1422,7 @@ impl App {
                     match &result {
                         Ok(()) => {
                             if let Some(term) = terminal {
-                                self.spawn_external_editor_after_download(term)?;
+                                self.spawn_external_editor_after_download(term).await?;
                             }
                         }
                         Err(e) => {

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::io::Stdout;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ratatui::{backend::CrosstermBackend, Terminal};
@@ -868,13 +868,41 @@ impl App {
         self.view.status_message = Some("Downloading for external editor…".into());
     }
 
+    /// Maximum number of 5 ms polls while waiting for the input thread to ack a
+    /// terminal-input pause — roughly a two-second ceiling (400 × 5 ms). The ack
+    /// normally lands within one 10 ms poll cycle, so this is generous.
+    pub(crate) const INPUT_PAUSE_ACK_MAX_POLLS: u32 = 400;
+
+    /// Polls `terminal_input_paused` until it flips or `max_polls` elapse and
+    /// returns whether the input thread acknowledged the pause. Split out of
+    /// [`Self::spawn_external_editor_after_download`] so the former unbounded
+    /// wait (#193) is unit-testable without a real terminal.
+    pub(crate) async fn await_input_pause(
+        terminal_input_paused: &AtomicBool,
+        max_polls: u32,
+    ) -> bool {
+        for _ in 0..max_polls {
+            if terminal_input_paused.load(Ordering::Acquire) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The ack may have landed during the final sleep.
+        terminal_input_paused.load(Ordering::Acquire)
+    }
+
     /// Called when download for a pending external edit succeeds.
     ///
     /// The TUI temporarily gives exclusive ownership of the terminal to the
     /// external editor.  The crossterm input thread is paused first, so Vim
     /// receives all keyboard input.  Once the editor exits, the TUI is
     /// restored and the local file is compared with `pre_bytes`.
-    pub(crate) fn spawn_external_editor_after_download(
+    ///
+    /// Two guards against #193: the pause ack wait is bounded (a dead input
+    /// thread can no longer hang the app forever), and both the temp-file read
+    /// and the editor session run on blocking-pool threads so they never pin an
+    /// async worker for the session's duration.
+    pub(crate) async fn spawn_external_editor_after_download(
         &mut self,
         terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     ) -> anyhow::Result<()> {
@@ -885,7 +913,13 @@ impl App {
         let local = pending.local_path.clone();
         let remote = pending.remote_path.clone();
 
-        match std::fs::read(&local) {
+        let local_for_read = local.clone();
+        let read_out: Result<Vec<u8>, String> =
+            match tokio::task::spawn_blocking(move || std::fs::read(local_for_read)).await {
+                Ok(res) => res.map_err(|e| e.to_string()),
+                Err(j) => Err(format!("temp-file task join failed: {j}")),
+            };
+        match read_out {
             Ok(bytes) => pending.pre_bytes = Some(bytes),
             Err(e) => {
                 self.view.status_message =
@@ -906,8 +940,21 @@ impl App {
         self.terminal_input_pause_requested
             .store(true, Ordering::Release);
 
-        while !self.terminal_input_paused.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(5));
+        // Bounded wait: if the ack never arrives, the input thread is dead or
+        // was never started — waiting forever would hang the app with no way
+        // back (#193). Bail out cleanly WITHOUT touching raw-mode/alt-screen
+        // state (the TUI still owns both) so the app stays fully usable.
+        if !Self::await_input_pause(&self.terminal_input_paused, Self::INPUT_PAUSE_ACK_MAX_POLLS)
+            .await
+        {
+            self.terminal_input_pause_requested
+                .store(false, Ordering::Release);
+            let _ = std::fs::remove_file(&local);
+            self.view.pending_external_edit = None;
+            self.view.status_message = Some(
+                "External editor failed to start: terminal input thread is not responding".into(),
+            );
+            return Ok(());
         }
 
         // Return the terminal to normal shell mode before starting Vim.
@@ -931,10 +978,15 @@ impl App {
 
             cmd.arg(&local);
 
-            match cmd.status() {
-                Ok(status) if status.success() => Ok(()),
-                Ok(status) => Err(format!("editor exited with status {status}")),
-                Err(e) => Err(format!("failed to start editor: {e}")),
+            // Run the editor session on a blocking-pool thread and await it, so
+            // a long editing session does not pin an async worker for its whole
+            // duration (#193). Rendering is gated on the pause flag in the main
+            // loop, so queued events cannot draw over the editor.
+            match tokio::task::spawn_blocking(move || cmd.status()).await {
+                Ok(Ok(status)) if status.success() => Ok(()),
+                Ok(Ok(status)) => Err(format!("editor exited with status {status}")),
+                Ok(Err(e)) => Err(format!("failed to start editor: {e}")),
+                Err(j) => Err(format!("editor task failed: {j}")),
             }
         };
 
@@ -1564,5 +1616,30 @@ mod tests {
         );
         assert!(!progress_shown(&app));
         assert_eq!(app.view.file_manager.pending_ops, 0);
+    }
+
+    #[tokio::test]
+    async fn await_input_pause_acks_immediately() {
+        let ack = AtomicBool::new(true);
+        assert!(App::await_input_pause(&ack, 3).await);
+    }
+
+    #[tokio::test]
+    async fn await_input_pause_gives_up_after_max_polls() {
+        // #193: a dead input thread never acks; the bounded wait must return
+        // false instead of hanging the app forever.
+        let ack = AtomicBool::new(false);
+        assert!(!App::await_input_pause(&ack, 4).await);
+    }
+
+    #[tokio::test]
+    async fn await_input_pause_wakes_when_ack_lands_midwait() {
+        let ack = Arc::new(AtomicBool::new(false));
+        let setter = Arc::clone(&ack);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            setter.store(true, Ordering::Release);
+        });
+        assert!(App::await_input_pause(&ack, 200).await);
     }
 }
