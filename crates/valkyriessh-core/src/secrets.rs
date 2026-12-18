@@ -244,7 +244,7 @@ pub mod android {
     /// nothing ever panics across the JNI boundary.
     pub fn capture(
         env: &mut JNIEnv<'_>,
-        context: *mut jni::sys::jobject,
+        context: jni::sys::jobject,
     ) -> Result<(), super::SecretStoreError> {
         let vm = env.get_java_vm().map_err(|e| from_jni("get_java_vm", e))?;
         // SAFETY: JNI guarantees `context` is a valid local reference for the duration

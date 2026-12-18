@@ -21,8 +21,8 @@ use valkyriessh_core::secrets;
 #[no_mangle]
 pub unsafe extern "system" fn Java_dev_valkyruessh_mobile_KeystoreBridge_nativeInit(
     env: *mut sys::JNIEnv,
-    _class: *mut sys::jobject, // static method: the receiving class object — unused here
-    context: *mut sys::jobject,
+    _class: sys::jclass, // static method: the receiving class object — unused here
+    context: sys::jobject,
 ) {
     if env.is_null() || context.is_null() {
         return;
