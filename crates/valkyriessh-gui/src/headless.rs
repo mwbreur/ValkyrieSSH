@@ -60,7 +60,7 @@ fn persist_last_round_ms(staging: &Path, timestamp_ms: u64) -> Result<(), String
         .map_err(|e| format!("creating background-sync state directory: {e}"))?;
     let target = staging.join(LAST_ROUND_FILE);
     let temp = staging.join(format!("{LAST_ROUND_FILE}.tmp"));
-    std::fs::write(&temp, format!("{timestamp_ms}\\n"))
+    std::fs::write(&temp, format!("{timestamp_ms}\n"))
         .map_err(|e| format!("writing background-sync timestamp: {e}"))?;
     std::fs::File::open(&temp)
         .and_then(|file| file.sync_all())
