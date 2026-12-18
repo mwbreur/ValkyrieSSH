@@ -15,6 +15,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 - **Dialogs and overlays clear the Android status bar** — the modal, command palette, and update banner are viewport-fixed inside an edge-to-edge webview; their top/bottom offsets now ride on the safe-area insets (the same mechanism the app shell uses), so they no longer hide under the status bar or gesture bar. Desktop layouts are unchanged (`env()` is zero there).
 - **Bundled icons come from the ValkyrieSSH brand artwork** — the packaged icon set was stale renders predating the current 512 px brand icon; every size (32–256 px) is regenerated from it, the 512 px master joins the bundle config, and the Android gate now prints the scaffold's launcher-icon resources so each APK build is verifiable from its log.
+- **Background sync honours "Keep the session key"** — an OS-scheduled round now checks the persisted-key flag before using any sealed session key, so an orphaned Keystore entry left behind by a failed delete can no longer drive background activity while persistence is off (#188). Turning the switch off reports real delete failures instead of swallowing them: if the stored key cannot be removed, the save fails and the Settings toggle reverts rather than claiming a deletion that never happened.
 
 ## 2.8.2 (2026-12-18)
 

@@ -352,10 +352,22 @@ pub fn sync_key_persistence_set(
     } else {
         #[cfg(target_os = "android")]
         {
-            use valkyriessh_core::secrets::{android::AndroidKeystoreStore, SecretStore};
-            // Best effort: a missing entry is not an error (nothing sealed yet).
-            if let Ok(store) = AndroidKeystoreStore::from_captured() {
-                let _ = store.delete_secret(PERSISTED_SESSION_KEY_NAME);
+            use valkyriessh_core::secrets::{
+                android::AndroidKeystoreStore, SecretStore, SecretStoreFailure,
+            };
+            // #188: turning persistence off MUST actually remove the seal. A missing
+            // entry is not an error (idempotent); a KeystoreInvalidated key holds no
+            // recoverable material either — both count as "gone". Any other failure
+            // surfaces and keeps the flag truthful, so the Settings switch reverts
+            // instead of claiming a deletion that never happened.
+            let store = AndroidKeystoreStore::from_captured()
+                .map_err(|e| format!("keystore store unavailable: {e}"))?;
+            if let Err(err) = store.delete_secret(PERSISTED_SESSION_KEY_NAME) {
+                if err.failure() != SecretStoreFailure::KeystoreInvalidated {
+                    return Err(format!(
+                        "could not delete the stored session key ({err}) — background sync stays on"
+                    ));
+                }
             }
         }
         app.cloud_sync.persisted_session_key = false;

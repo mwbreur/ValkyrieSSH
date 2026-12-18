@@ -6,6 +6,8 @@
 //! the selected entries with the session key restored from the Keystore-backed
 //! secret store — never touching Tauri state or emitting UI events. The Rust side
 //! owns every decision so the Kotlin scheduler stays a thin trigger (design §4).
+//! rounds ALSO honour `persisted_session_key`: an orphaned seal left behind by a
+//! failed delete must never drive background activity while the user opted out (#188).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,6 +76,15 @@ pub async fn run_once() -> Result<HeadlessRound, String> {
     }
     if !cs.background_sync {
         return Ok(HeadlessRound::Skipped("background sync off".to_string()));
+    }
+    // #188: the persisted-key flag is the source of truth for "a seal may be
+    // used". An orphaned Keystore entry (failed delete, or a seal whose config
+    // save then failed) must NOT drive OS-scheduled rounds while the user has
+    // persistence off — Settings would say one thing and the worker do another.
+    if !cs.persisted_session_key {
+        return Ok(HeadlessRound::Skipped(
+            "session-key persistence off — stored seal not eligible (issue #188)".to_string(),
+        ));
     }
     let now = now_ms();
     if !cadence_due(

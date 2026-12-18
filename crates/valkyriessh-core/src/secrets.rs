@@ -406,15 +406,25 @@ pub mod android {
             })
         }
 
-        /// Delete the secret stored under `name`; idempotent.
+        /// Delete the secret stored under `name`; idempotent (an absent name still
+        /// commits and reports `true`). A failed container write surfaces as `Err`
+        /// instead of a silent success — same mapping as [`Self::store`] (#188).
         pub fn delete(&self, name: &str) -> Result<(), super::SecretStoreError> {
             self.with_env("deleteSecret", |env| {
                 let class = Self::bridge_class(env)?;
                 let jname: JObject<'_> = env.new_string(name)?.into();
                 let ctx = self.context.as_obj();
                 let args: Vec<JValue<'_, '_>> = vec![(&ctx).into(), (&jname).into()];
-                env.call_static_method(&class, "deleteSecret", super::SIG_DELETE, &args)?;
-                Ok(())
+                let ok: bool = env
+                    .call_static_method(&class, "deleteSecret", super::SIG_DELETE, &args)?
+                    .z()?;
+                if ok {
+                    Ok(())
+                } else {
+                    // Kotlin reports `false` when the container commit failed —
+                    // an error path (#188), not a silent success.
+                    Err(JniError::JavaException)
+                }
             })
         }
 
