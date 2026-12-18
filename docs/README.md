@@ -24,9 +24,19 @@ Design documents are engineering records, not promises that every proposed or pa
 - **Cloud sync:** manual preview, push and apply remain available. The periodic background-sync loop is an in-process task and is not a durable Android schedule; Android may suspend or kill it. See [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169).
 - **Vault:** the password-based encrypted file vault remains the source of truth/recovery path. The `DeviceVaultLayer` implementation exists, but app-shell JNI initialization, Keystore invalidation propagation and physical-device proof are still outstanding. Do not claim complete hardware-backed or biometric vault protection yet. See [#172](https://github.com/mwbreur/ValkyrieSSH/issues/172) and [the mobile roadmap](design/mobile-companion.md).
 
-## Wiki
+## User wiki (wiki-ready pages)
 
-GitHub Wiki is enabled for this repository, but the wiki currently has no initialized pages (the wiki repository and its Home page are not present). Until a first wiki page is created, use this documentation index and the linked files as the maintained documentation entry point. When the wiki is initialized, its landing page should link here rather than duplicate the implementation details.
+The repository's GitHub Wiki feature is enabled, but the native wiki repository has not yet been initialized (GitHub returns 404 for `mwbreur/ValkyrieSSH.wiki`). To avoid leaving users without guides, a complete, version-controlled wiki page set is maintained in [`docs/wiki/`](wiki/Home.md):
+
+- [Home](wiki/Home.md)
+- [Getting started](wiki/Getting-Started.md)
+- [SSH hosts and connections](wiki/SSH-Hosts-and-Connections.md)
+- [Security and credential vault](wiki/Security-and-Vault.md)
+- [Cloud configuration sync](wiki/Cloud-Sync.md)
+- [Android app](wiki/Android.md)
+- [Troubleshooting](wiki/Troubleshooting.md)
+
+These pages are ready to seed the native GitHub Wiki when it is initialized. They are kept in the main repository in the meantime, so they receive normal code review and version history. The available GitHub integration can update repository files but cannot create the first native Wiki page; therefore no claim is made that the separate GitHub Wiki has already been published.
 
 ## Documentation maintenance checklist
 
