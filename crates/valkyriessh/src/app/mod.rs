@@ -1429,7 +1429,11 @@ impl App {
                             self.view.status_message =
                                 Some(format!("Download for edit failed: {e}"));
                             if let Some(pend) = self.view.pending_external_edit.take() {
-                                let _ = std::fs::remove_file(&pend.local_path);
+                                let path = pend.local_path;
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    std::fs::remove_file(&path)
+                                })
+                                .await;
                             }
                         }
                     }
@@ -1454,7 +1458,11 @@ impl App {
                     match &result {
                         Ok(()) => {
                             if let Some(pend) = self.view.pending_external_edit.take() {
-                                let _ = std::fs::remove_file(&pend.local_path);
+                                let path = pend.local_path;
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    std::fs::remove_file(&path)
+                                })
+                                .await;
                             }
                             self.view.status_message = Some("External edit uploaded.".into());
                         }
@@ -1462,7 +1470,11 @@ impl App {
                             self.view.status_message =
                                 Some(format!("Upload after edit failed: {e}"));
                             if let Some(pend) = self.view.pending_external_edit.take() {
-                                let _ = std::fs::remove_file(&pend.local_path);
+                                let path = pend.local_path;
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    std::fs::remove_file(&path)
+                                })
+                                .await;
                             }
                         }
                     }
