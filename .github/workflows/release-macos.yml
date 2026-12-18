@@ -107,6 +107,27 @@ jobs:
           shasum -a 256 valkyriessh-*.tar.gz ValkyrieSSH-*.dmg > SHA256SUMS-macos
           ls -lh
 
+      # The main Release workflow creates the draft only after its Linux/Windows
+      # builds and full CI gates pass. The macOS build may finish first because this
+      # is a separate workflow, so wait for the release before attaching assets.
+      # This workflow is the only one that publishes the draft; cancellation leaves
+      # an unpublished draft instead of an incomplete public release.
+      - name: Wait for the main workflow's release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 60); do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              echo "Release $GITHUB_REF_NAME exists; macOS assets can now be attached."
+              exit 0
+            fi
+            echo "Waiting for release $GITHUB_REF_NAME (attempt $attempt/60)..."
+            sleep 10
+          done
+          echo "::error::Timed out waiting for the main Release workflow to create $GITHUB_REF_NAME"
+          exit 1
+
       - name: Attach macOS assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
