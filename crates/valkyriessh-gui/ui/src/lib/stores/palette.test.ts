@@ -175,7 +175,7 @@ describe('palette store — modes & picker resolution', () => {
   });
 });
 
-describe('palette store — suppressed over modal dialogs (#199)', () => {
+describe('palette store — reachable over modal dialogs (#199 reconciliation)', () => {
   beforeEach(() => {
     dialogs.set([]);
     palette.close();
@@ -186,17 +186,10 @@ describe('palette store — suppressed over modal dialogs (#199)', () => {
     expect(get(palette).open).toBe(true);
   });
 
-  it('open() is suppressed while a modal dialog is open', () => {
+  // ⌘K over an open modal is the accessible way to switch entity from behind a
+  // scrim (e2e/sftp.spec.ts): the dialog owns Escape, not the navigator chord.
+  it('open() stays reachable while a modal dialog is open', () => {
     dialogs.set([Symbol('dialog')]);
-    palette.open();
-    expect(get(palette).open).toBe(false);
-  });
-
-  it('opens again once the dialog stack empties', () => {
-    const id = Symbol('dialog');
-    dialogs.set([id]);
-    palette.open();
-    dialogs.update((d) => d.filter((x) => x !== id));
     palette.open();
     expect(get(palette).open).toBe(true);
   });

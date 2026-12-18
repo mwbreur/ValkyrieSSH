@@ -1,5 +1,4 @@
-import { writable, get } from 'svelte/store';
-import { dialogs } from './dialogs';
+import { writable } from 'svelte/store';
 import type { ConnectionStatusDto, HostDto } from '#lib/bindings';
 import type { Status } from '#lib/theme';
 import { firstOfEachName } from './hosts';
@@ -118,11 +117,12 @@ function createPalette() {
 
   return {
     subscribe,
-    /** ⌘K navigator: jump to an open session or open a host. Suppressed while any
-     *  modal dialog is on top (#199): dialogs paint over the palette and own Escape,
-     *  so opening underneath one would strand the user behind the scrim. */
+    /** ⌘K navigator: jump to an open session or open a host. Stays reachable while a
+     *  modal dialog is open — e2e/sftp.spec.ts pins this as the accessible way to
+     *  switch entity from behind a modal scrim (a modal owns Escape but not ⌘K). The
+     *  overlay paints above every dialog via its z-index layer in CommandPalette, so
+     *  nothing is stranded behind the scrim (#199 reconciliation). */
     open(): void {
-      if (get(dialogs).length > 0) return;
       settle(null);
       set({ open: true, mode: 'navigate' });
     },
