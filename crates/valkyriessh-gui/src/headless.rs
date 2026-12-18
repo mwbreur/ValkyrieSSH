@@ -100,8 +100,9 @@ fn restored_key() -> Option<String> {
 /// and UI events (nothing is listening on a worker thread). Vault reference names
 /// need the app's unlocked in-memory vault, so a headless round carries hosts +
 /// settings only and drops `vault-refs` from the entry list rather than sealing
-/// stale references (#182 keeps this limitation honest in the UI text). Fails with
-/// an actionable message when the backend or the persisted key is missing.
+/// stale references (#182 keeps this limitation honest in the UI text). A missing
+/// opt-in persisted key is an expected skip; actual backend failures remain errors
+/// so WorkManager can retry them.
 pub async fn run_once() -> Result<HeadlessRound, String> {
     let _round_guard = ROUND_LOCK.lock().await;
     let app = load_app_config(None).map_err(|e| format!("loading config: {e}"))?;
@@ -118,10 +119,12 @@ pub async fn run_once() -> Result<HeadlessRound, String> {
     if !cadence_due(load_last_round_ms(&staging), now, cs.sync_interval_mins) {
         return Ok(HeadlessRound::Skipped("cadence not due yet".to_string()));
     }
-    let key = restored_key().ok_or_else(|| {
-        "no persisted session key — enable \"keep the session key\" (Settings › Cloud sync) first"
-            .to_string()
-    })?;
+    let Some(key) = restored_key() else {
+        return Ok(HeadlessRound::Skipped(
+            "no persisted session key — enable \"keep the session key\" (Settings › Cloud sync) first"
+                .to_string(),
+        ));
+    };
     let hosts =
         valkyriessh_core::config::load_all_hosts().map_err(|e| format!("loading hosts: {e}"))?;
     let settings = SyncedSettings::from_config(&app);
