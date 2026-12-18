@@ -194,7 +194,10 @@ fn remap_foreign_ssh_path(path: &str) -> String {
     if trimmed.is_empty() {
         return path.to_string();
     }
-    let segments: Vec<&str> = trimmed.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let segments: Vec<&str> = trimmed
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
     // Only paths that live in an `.ssh` directory are candidates; project keys,
     // agent sockets and similar stay exactly as the source machine recorded them.
     if !segments.iter().any(|s| s.eq_ignore_ascii_case(".ssh")) {
@@ -1199,7 +1202,10 @@ mod tests {
         from_config.identity_file = Some(String::from("C:\\Users\\silence\\.ssh\\id_ed25519"));
         let payload = hosts_payload(&[from_config, test_host("web-prod-1")]).expect("payload");
         let text = std::str::from_utf8(&payload).expect("utf-8");
-        assert!(text.contains("ai-mazemaker"), "SSH-config-sourced hosts must sync too (#183)");
+        assert!(
+            text.contains("ai-mazemaker"),
+            "SSH-config-sourced hosts must sync too (#183)"
+        );
         assert!(!text.contains(SECRET_PASSWORD), "passwords never travel");
     }
 
@@ -1228,27 +1234,44 @@ mod tests {
         let file = HostsExport {
             hosts: vec![local_ok, windows_key, wsl_key, untouched],
         };
-        let payload = toml::to_string_pretty(&file).expect("serialize").into_bytes();
+        let payload = toml::to_string_pretty(&file)
+            .expect("serialize")
+            .into_bytes();
         let normalized = normalize_imported_hosts(&payload);
         let back: HostsExport =
             toml::from_str(std::str::from_utf8(&normalized).expect("utf-8")).expect("parses");
 
         assert_eq!(back.hosts.len(), 4);
         for host in &back.hosts {
-            assert_eq!(host.source, HostSource::Manual, "arrived entries are app-managed (#183)");
+            assert_eq!(
+                host.source,
+                HostSource::Manual,
+                "arrived entries are app-managed (#183)"
+            );
         }
-        let by_name = |n: &str| back.hosts.iter().find(|h| h.name == n).expect("host present");
+        let by_name = |n: &str| {
+            back.hosts
+                .iter()
+                .find(|h| h.name == n)
+                .expect("host present")
+        };
         assert_eq!(
             by_name("keep-me").identity_file.as_deref(),
             Some(existing.as_str()),
             "a path that resolves locally stays"
         );
-        assert_eq!(by_name("ai-unsloth").identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
+        assert_eq!(
+            by_name("ai-unsloth").identity_file.as_deref(),
+            Some("~/.ssh/id_ed25519")
+        );
         assert_eq!(
             by_name("ai-unsloth").certificate_file.as_deref(),
             Some("~/.ssh/id_ed25519-cert.pub")
         );
-        assert_eq!(by_name("wsl-box").identity_file.as_deref(), Some("~/.ssh/id_wsl"));
+        assert_eq!(
+            by_name("wsl-box").identity_file.as_deref(),
+            Some("~/.ssh/id_wsl")
+        );
         assert_eq!(
             by_name("project-key").identity_file.as_deref(),
             Some("C:\\keys\\deploy.pem"),
