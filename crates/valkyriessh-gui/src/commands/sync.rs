@@ -455,6 +455,7 @@ pub async fn sync_apply(
         let report = apply_import(
             &snapshot.plan,
             &snapshot.payloads,
+            &snapshot.manifest,
             &paths,
             confirm_conflicts,
         )

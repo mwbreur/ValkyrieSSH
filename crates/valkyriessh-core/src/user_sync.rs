@@ -1005,9 +1005,56 @@ pub struct ImportReport {
     pub skipped: Vec<String>,
 }
 
+/// Issue #205: bind every entry an import is about to adopt to the digest its
+/// merged-manifest entry last recorded. The payload is re-hashed here with the
+/// same vocabulary the manifest uses ([`hex_sha256`]), so a stale, swapped, or
+/// corrupted blob can never ride through apply just because the plan says so.
+/// Tombstones and entries without a recorded binding carry no digest to check;
+/// `vault-refs` and unknown ids are never adopted, so they are never checked
+/// either. Pure — runs before any write, so a mismatch leaves pre-import state
+/// untouched.
+fn verify_import_bindings(
+    plan: &SyncPlan,
+    payloads: &BTreeMap<String, Vec<u8>>,
+    manifest: &Manifest,
+) -> Result<()> {
+    for change in &plan.changes {
+        let adopting = matches!(
+            change.action,
+            ImportAction::Create | ImportAction::Overwrite | ImportAction::Conflict { .. }
+        );
+        if !adopting {
+            continue; // unchanged / reference-only / blocked / tombstone: nothing adopted
+        }
+        // A missing payload is reported by the write path itself — nothing to bind.
+        let Some(payload) = payloads.get(change.entry_id.as_str()) else {
+            continue;
+        };
+        let Some(entry) = manifest
+            .entries
+            .iter()
+            .find(|e| e.id == change.entry_id && !e.deleted && !e.sha256.is_empty())
+        else {
+            continue; // no recorded binding for this id — nothing to verify against
+        };
+        anyhow::ensure!(
+            hex_sha256(payload) == entry.sha256,
+            "sync import refused: the payload for {} does not match its manifest \
+             digest ({}) — stale or swapped blob; nothing was applied",
+            change.entry_id,
+            entry.sha256
+        );
+    }
+    Ok(())
+}
+
 /// Apply a previewed plan. `confirm_conflicts` must be true when the plan
 /// contains [`ImportAction::Conflict`] entries — apply then refuses outright,
 /// so an un-confirmed overwrite can never happen silently (invariant 3).
+/// Issue #205: every payload an entry is about to adopt is re-hashed and
+/// compared against its merged-manifest digest ([`verify_import_bindings`])
+/// before any write — a stale or swapped blob refuses the whole import with
+/// pre-import state untouched.
 ///
 /// Writes go through [`atomic_write_file`] (temp + rename, PR #90) for
 /// `hosts.toml` and through the config transaction lock for the settings
@@ -1016,6 +1063,7 @@ pub struct ImportReport {
 pub fn apply_import(
     plan: &SyncPlan,
     payloads: &BTreeMap<String, Vec<u8>>,
+    manifest: &Manifest,
     paths: &ImportPaths,
     confirm_conflicts: bool,
 ) -> Result<ImportReport> {
@@ -1032,6 +1080,9 @@ pub fn apply_import(
             names.join(", ")
         );
     }
+    // #205: verify every payload against its manifest binding BEFORE the first
+    // write — a mismatch refuses the whole import, local state untouched.
+    verify_import_bindings(plan, payloads, manifest)?;
     let mut report = ImportReport::default();
     for change in &plan.changes {
         match &change.action {
@@ -1785,12 +1836,12 @@ mod tests {
         assert_eq!(plan.conflicts().len(), 1);
 
         // Un-confirmed apply is refused outright.
-        let err = apply_import(&plan, &payloads, &paths, false).expect_err("must block");
+        let err = apply_import(&plan, &payloads, &empty, &paths, false).expect_err("must block");
         assert!(err.to_string().contains("confirm"), "{err}");
         assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"local v1"); // untouched
 
         // Confirmed apply overwrites atomically.
-        let report = apply_import(&plan, &payloads, &paths, true).expect("apply");
+        let report = apply_import(&plan, &payloads, &empty, &paths, true).expect("apply");
         assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
         assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"remote v2");
 
@@ -1837,7 +1888,8 @@ mod tests {
                 .action,
             ImportAction::Delete
         ));
-        let report = apply_import(&plan, &BTreeMap::new(), &paths, false).expect("apply");
+        let report =
+            apply_import(&plan, &BTreeMap::new(), &manifest, &paths, false).expect("apply");
         assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
         assert!(!paths.hosts_toml.exists());
         std::fs::remove_dir_all(
@@ -1871,7 +1923,8 @@ mod tests {
             ImportAction::Blocked { .. }
         ));
 
-        let report = apply_import(&plan, &payloads, &paths, false).expect("apply");
+        let report =
+            apply_import(&plan, &payloads, &Manifest::default(), &paths, false).expect("apply");
         assert!(
             report.applied.is_empty(),
             "blocked entries are never written"
@@ -1921,7 +1974,8 @@ mod tests {
                 .action,
             ImportAction::Blocked { .. }
         ));
-        let report = apply_import(&plan, &payloads, &paths, false).expect("apply");
+        let report =
+            apply_import(&plan, &payloads, &Manifest::default(), &paths, false).expect("apply");
         assert!(report.applied.is_empty());
         std::fs::set_permissions(&paths.hosts_toml, std::fs::Permissions::from_mode(0o644)).ok();
         assert_eq!(
@@ -1977,7 +2031,7 @@ mod tests {
             .changes
             .iter()
             .all(|change| change.entry_id != ENTRY_VAULT_REFS));
-        apply_import(&plan, &BTreeMap::new(), &paths, false).expect("apply");
+        apply_import(&plan, &BTreeMap::new(), &manifest, &paths, false).expect("apply");
 
         assert_eq!(
             std::fs::read(&paths.config_toml).expect("config must survive"),
@@ -2029,7 +2083,7 @@ mod tests {
                 .action,
             ImportAction::Create
         ));
-        apply_import(&plan, &plan_payloads, &paths, false).expect("apply");
+        apply_import(&plan, &plan_payloads, &manifest, &paths, false).expect("apply");
         let written = std::fs::read_to_string(&paths.config_toml).expect("config written");
         assert!(written.contains("nord"));
         assert!(written.contains("confirm_close_tab = false"));
@@ -2209,8 +2263,14 @@ mod tests {
             );
 
             // Apply surface: nothing applied for it; local state untouched.
-            let report =
-                apply_import(&snapshot.plan, &snapshot.payloads, &paths, false).expect("apply");
+            let report = apply_import(
+                &snapshot.plan,
+                &snapshot.payloads,
+                &snapshot.manifest,
+                &paths,
+                false,
+            )
+            .expect("apply");
             assert!(
                 !report.applied.iter().any(|id| id == deselected),
                 "{deselected} must not apply when deselected"
@@ -2313,8 +2373,14 @@ mod tests {
             .any(|e| e.id == ENTRY_HOSTS && !e.deleted));
 
         require_matching_preview(Some(&snapshot.fingerprint), &snapshot).expect("binding holds");
-        let report =
-            apply_import(&snapshot.plan, &snapshot.payloads, &paths, false).expect("apply");
+        let report = apply_import(
+            &snapshot.plan,
+            &snapshot.payloads,
+            &snapshot.manifest,
+            &paths,
+            false,
+        )
+        .expect("apply");
         assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
         assert_eq!(
             std::fs::read(&paths.hosts_toml).unwrap(),
@@ -2390,8 +2456,14 @@ mod tests {
 
         // Matching confirmation: the tombstone applies; the remote blob stays.
         require_matching_preview(Some(&snapshot.fingerprint), &snapshot).expect("binding holds");
-        let report =
-            apply_import(&snapshot.plan, &snapshot.payloads, &paths, false).expect("apply");
+        let report = apply_import(
+            &snapshot.plan,
+            &snapshot.payloads,
+            &snapshot.manifest,
+            &paths,
+            false,
+        )
+        .expect("apply");
         assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
         assert!(!paths.hosts_toml.exists());
         let stored: Vec<String> = std::fs::read_dir(dir.join("backend"))
@@ -2513,14 +2585,26 @@ mod tests {
         require_matching_preview(Some(&snapshot.fingerprint), &snapshot).expect("binding holds");
 
         // Un-confirmed apply is refused outright; the local copy survives.
-        let err = apply_import(&snapshot.plan, &snapshot.payloads, &paths, false)
-            .expect_err("must block");
+        let err = apply_import(
+            &snapshot.plan,
+            &snapshot.payloads,
+            &snapshot.manifest,
+            &paths,
+            false,
+        )
+        .expect_err("must block");
         assert!(err.to_string().contains("confirm"), "{err}");
         assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"local edited");
 
         // Confirmed apply overwrites atomically — the conflict the preview showed.
-        let report = apply_import(&snapshot.plan, &snapshot.payloads, &paths, true)
-            .expect("confirmed apply");
+        let report = apply_import(
+            &snapshot.plan,
+            &snapshot.payloads,
+            &snapshot.manifest,
+            &paths,
+            true,
+        )
+        .expect("confirmed apply");
         assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
         assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"remote v2");
 
@@ -2881,8 +2965,14 @@ mod tests {
             entry_id: "totally-unknown".to_string(),
             action: ImportAction::Delete,
         });
-        let report = apply_import(&crafted, &BTreeMap::new(), &paths, false)
-            .expect("apply should skip non-file ids, not fail");
+        let report = apply_import(
+            &crafted,
+            &BTreeMap::new(),
+            &Manifest::default(),
+            &paths,
+            false,
+        )
+        .expect("apply should skip non-file ids, not fail");
         assert!(report.skipped.contains(&"totally-unknown".to_string()));
         assert_eq!(
             std::fs::read(&paths.config_toml).expect("config intact"),
@@ -2890,5 +2980,73 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+    /// Issue #205: an imported entry is adopted only when the payload it carries
+    /// re-hashes to the digest the merged manifest recorded for that id — the
+    /// binding is checked before any write, and a matching payload imports.
+    #[test]
+    fn apply_import_adopts_entry_when_manifest_digest_matches() {
+        let paths = temp_paths("205-binding-match");
+        let payload = b"remote v2".to_vec();
+        let mut payloads = BTreeMap::new();
+        payloads.insert(ENTRY_HOSTS.to_string(), payload.clone());
+        let manifest = Manifest {
+            entries: vec![crate::sync::ManifestEntry::new(
+                ENTRY_HOSTS,
+                &payload,
+                1_700_000_000_000,
+            )],
+        };
+        let plan = plan_import(&manifest, &payloads, &paths, &SyncSelection::all());
+        assert!(matches!(
+            plan.changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Create
+        ));
+        let report = apply_import(&plan, &payloads, &manifest, &paths, false).expect("apply");
+        assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), payload);
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Issue #205: a payload whose bytes do not re-hash to the manifest's
+    /// recorded digest is refused outright — confirmed or not — and the local
+    /// state stays exactly as it was before the import.
+    #[test]
+    fn apply_import_refuses_mismatched_digest_and_leaves_state_untouched() {
+        let paths = temp_paths("205-binding-mismatch");
+        std::fs::write(&paths.hosts_toml, b"local v1").expect("seed local");
+        let mut payloads = BTreeMap::new();
+        payloads.insert(ENTRY_HOSTS.to_string(), b"remote v2".to_vec());
+        // The manifest vouches for different bytes than the payload carries —
+        // a stale or swapped blob behind an untouched manifest entry.
+        let manifest = Manifest {
+            entries: vec![crate::sync::ManifestEntry::new(
+                ENTRY_HOSTS,
+                b"swapped blob",
+                1_700_000_000_000,
+            )],
+        };
+        let plan = plan_import(&manifest, &payloads, &paths, &SyncSelection::all());
+        assert!(matches!(
+            plan.changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Conflict { .. }
+        ));
+        // Even with conflicts confirmed, the broken binding refuses the import.
+        let err = apply_import(&plan, &payloads, &manifest, &paths, true)
+            .expect_err("mismatched binding must refuse");
+        assert!(
+            err.to_string().contains("does not match its manifest"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"local v1"); // untouched
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
     }
 }

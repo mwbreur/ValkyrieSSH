@@ -455,7 +455,8 @@ pub fn apply_restore(
     if !confirmed && destructive {
         return Err(HistoryError::NotConfirmed);
     }
-    apply_import(&plan, &payloads, paths, confirmed).map_err(HistoryError::Apply)
+    apply_import(&plan, &payloads, &Manifest::default(), paths, confirmed)
+        .map_err(HistoryError::Apply)
 }
 
 /// The push-path hook (issue 106): called once after a remote push succeeded,
