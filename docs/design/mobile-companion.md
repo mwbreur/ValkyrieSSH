@@ -84,7 +84,7 @@ end-to-end mobile UX. Voltius remains useful prior art for the Android Keystore/
 
 ### 3.2 Phase-1 gate: Android cross-compile CI (shipped)
 
-Issue #96 is a **staged feasibility gate**; phase 1 shipped as `.github/workflows/android.yml`
+Issue #96 (now closed) was a **staged feasibility gate**; phase 1 shipped as `.github/workflows/android.yml`
 (job `android-cross-compile`, runs on every push/PR to main). The companion example
 `crates/valkyriessh-core/examples/mobile_spike.rs` was ported from the spike branch so the CI job
 compiles and links it too.
@@ -128,12 +128,12 @@ and `cargo check -p valkyriessh-core --example mobile_spike` passed on the host 
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Android cross-compile CI + reproducible setup | **shipped (this PR)** |
-| 2 | Secure keystore adapter and device-bound vault layer | **core implementation shipped** — `SecretStore` plus `DeviceVaultLayer` compose an Android Keystore-backed device key as an additional wrap/unwrap layer over the password-based `FileVault`; host tests cover the core path. The Android app-shell JNI initialization and production runtime injection are still incomplete; device proof remains phase 4 |
+| 2 | Secure keystore adapter and device-bound vault layer | **core implementation shipped** — `SecretStore` plus `DeviceVaultLayer` compose an Android Keystore-backed device key as an additional wrap/unwrap layer over the password-based `FileVault`; host tests cover the core path. App-shell JNI initialization and production runtime injection have since landed in-repo (#181); device proof remains phase 4 (tracked in #182) |
 | 3 | JNI / runtime boundary design | open |
 | 4 | Physical-device proof (real Keystore key, on-device run) | open |
 | 5 | Scope decision (A1 vs A2, or park umbrella) | open |
 
-The core `DeviceVaultLayer` is implemented, but this is not yet end-to-end Android Keystore proof. The app must capture and provide the Java VM and Android Context at startup, the Kotlin bridge must preserve the permanent-invalidation exception type, and the production app-shell must inject the layer into the vault path. Physical-device testing of enrollment, unlock, invalidation and recovery remains required. Issue #96 and issue #172 remain OPEN.
+The core `DeviceVaultLayer` is implemented, but this is not yet end-to-end Android Keystore proof. These in-repo requirements are now met: the CI build injects `nativeInit(context)` into the generated scaffold MainActivity at startup (#181), the Kotlin bridge preserves the permanent-invalidation exception type, and the production app-shell injects the layer into the vault path. Physical-device testing of enrollment, unlock, invalidation and recovery remains required (tracked in #182). Issue #96 and issue #172 are CLOSED; their device-proof remainders live in #182.
 
 ## 4. Security invariants (inherited from cloud-sync.md §2, non-negotiable)
 
@@ -151,7 +151,7 @@ The core `DeviceVaultLayer` is implemented, but this is not yet end-to-end Andro
 
 | Phase | Scope | Status |
 |---|---|---|
-| A — framework spike | Android-first Tauri build, signed APK pipeline and runtime feasibility | **partial** — cross-compile/APK packaging shipped; physical-device runtime and JNI/Keystore proof remain open |
+| A — framework spike | Android-first Tauri build, signed APK pipeline and runtime feasibility | **partial** — cross-compile/APK packaging shipped; in-repo JNI wiring + Keystore invalidation propagation landed (#181); physical-device runtime proof remains open (#182) |
 | B — v0 host browser | phone lists synced hosts read-only, decrypt locally with sync passphrase | gated on A |
 | C — v1 connect | interactive sessions via core russh; keystore keys; orientation/keyboard UX | gated on A+B |
 | D — v2 convenience | background checks, reconnect, notifications | gated on C; explicitly speculative |
@@ -169,7 +169,8 @@ The remaining mobile-specific gap is durable Android background scheduling.
 The current periodic push is an in-process timer and can stop when Android
 backgrounds or kills the process. WorkManager integration, secure persistence
 of the session key (only with explicit opt-in), and physical-device validation
-remain tracked in [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169).
+remain open work: the assessment is recorded in [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169)
+(closed) and device verification is tracked in [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182).
 
 ## 7. Issue lifecycle
 

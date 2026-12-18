@@ -18,9 +18,9 @@ If no APK is attached to a release, that release has not provided the Android ar
 
 ## Current limitations
 
-- **Experimental status:** physical-device acceptance is not complete. Track [issue #96](https://github.com/mwbreur/ValkyrieSSH/issues/96).
-- **Background sync:** periodic push is an in-process timer and can stop when Android backgrounds or kills the process. Durable WorkManager scheduling remains open ([#169](https://github.com/mwbreur/ValkyrieSSH/issues/169)).
-- **Credential vault:** core DeviceVaultLayer code exists, but app-shell JNI wiring, Keystore invalidation propagation and physical-device proof remain incomplete ([#172](https://github.com/mwbreur/ValkyrieSSH/issues/172)). Do not describe the current build as fully hardware-backed or biometric-protected.
+- **Experimental status:** physical-device acceptance is not complete — tracked in [issue #182](https://github.com/mwbreur/ValkyrieSSH/issues/182) (the device-proof remainders of the closed #96 and #172 live there).
+- **Background sync:** periodic push is an in-process timer and can stop when Android backgrounds or kills the process. Durable WorkManager scheduling is deferred until it can be verified on a physical device (assessment in [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169), closed; proof tracked in [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182)).
+- **Credential vault:** core DeviceVaultLayer code exists, and the in-repo wiring has landed — app-shell JNI initialization at startup plus Keystore invalidation propagation through the Kotlin bridge (#181; issue [#172](https://github.com/mwbreur/ValkyrieSSH/issues/172) closed). Physical-device proof remains outstanding (tracked in [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182)); until then, do not describe the current build as fully hardware-backed or biometric-protected.
 - **Distribution:** sideload APK only; no Play Store publication is claimed.
 
 For signing-key backup and rotation, see [Android release signing](../android-signing.md). Never ask maintainers to share keystore files or passwords in issues or chat.

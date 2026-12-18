@@ -24,6 +24,6 @@ Cloud sync is a configuration exchange mechanism, not remote execution. It does 
 
 ## Android limitation
 
-Manual preview, push and apply are available on Android. The optional periodic push currently uses an in-process timer; Android may suspend or kill the process, so it is not a reliable durable background schedule. WorkManager integration remains tracked in [issue #169](https://github.com/mwbreur/ValkyrieSSH/issues/169).
+Manual preview, push and apply are available on Android. The optional periodic push currently uses an in-process timer; Android may suspend or kill the process, so it is not a reliable durable background schedule. WorkManager integration is deferred pending physical-device verification (assessment recorded in [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169), closed; verification tracked in [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182)).
 
 See the [cloud-sync engineering design](../design/cloud-sync.md) for implementation details.

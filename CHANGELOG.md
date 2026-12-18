@@ -11,13 +11,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Documentation
 - Add a version-controlled user wiki guide set covering getting started, SSH hosts/connections, security and the credential vault, cloud sync, Android sideloading, and troubleshooting; link it from the README and documentation index. The native GitHub Wiki is enabled but not initialized, so these reviewed pages are ready to seed it.
-- Clarify Android APK distribution and experimental support status, distinguish a tag from a successfully published release asset, document the in-process background-sync limitation and incomplete device-side Keystore integration, and refresh the cloud-sync/mobile roadmap status.
+- Clarify Android APK distribution and experimental support status, distinguish a tag from a successfully published release asset, document the in-process background-sync limitation and the current state of device-side Keystore integration (in-repo wiring merged via #181; physical-device proof outstanding), and refresh the cloud-sync/mobile roadmap status.
 
 ---
 
 ## 2.8.1 (2026-12-18)
 
-_The v2.8.1 tag exists, but its GitHub Release has not been published yet. v2.8.0 was tagged but its release pipeline failed on the Chromium e2e leg; the fixes below address the reported blocker._
+_The v2.8.1 tag exists and its GitHub Release is published, with the signed arm64-v8a APK attached. v2.8.0 was tagged but its release pipeline failed on the Chromium e2e leg; the fixes below address the reported blocker._
 
 ### Added
 - **Small-window support** — the desktop GUI is now usable at much smaller window sizes, down to a new 100×100 Tauri minimum (from 880×560). At normal desktop sizes nothing changes; below the width/height breakpoints the chrome compacts, controls wrap or collapse to icons, dialogs fit and scroll internally, and the sidebar stays fully reachable. Phone-first / mobile layout behavior is preserved (#176).
@@ -33,10 +33,10 @@ _The v2.8.1 tag exists, but its GitHub Release has not been published yet. v2.8.
 
 ### Added
 - **Push preview for outgoing cloud sync** — preview the exact push plan before it overwrites anything; every planned change is bound to one fingerprint and `sync_push_apply` refuses a plan that changed since the preview. The Settings cloud-sync section gains the Preview push → Confirm flow mirroring the import preview (#170).
-- **Device-bound vault layer** — on Android the vault master-key material can optionally be wrapped with an OS-Keystore-stored device key (`vault_device::DeviceVaultLayer`). Additive over FileVault: the blob and disk layout are untouched, the master password stays the recovery path, keystore invalidation surfaces as a typed signal with an explicit recovery route — never a silent reset (#172, in-repo portion; physical-device proof remains #96 phase 4).
+- **Device-bound vault layer** — on Android the vault master-key material can optionally be wrapped with an OS-Keystore-stored device key (`vault_device::DeviceVaultLayer`). Additive over FileVault: the blob and disk layout are untouched, the master password stays the recovery path, keystore invalidation surfaces as a typed signal with an explicit recovery route — never a silent reset (#172, closed — in-repo wiring merged via #181; physical-device proof tracked in #182).
 
 ### Changed
-- **Honest periodic-sync labeling** — the opt-in background timer is now labeled and described as active only while the app runs; on Android it pauses when the app is backgrounded. Durable OS scheduling (WorkManager bridge) is deferred until it can be verified on a physical device (#169).
+- **Honest periodic-sync labeling** — the opt-in background timer is now labeled and described as active only while the app runs; on Android it pauses when the app is backgrounded. Durable OS scheduling (WorkManager bridge) is deferred until it can be verified on a physical device (assessment in #169, closed; proof tracked in #182).
 - **Phone-first shell** — an overflow (⋯) menu carries SFTP actions on narrow screens, sidebar collapse state survives viewport changes, and 375×667 layouts have no horizontal overflow; covered by a new mobile e2e spec across five phone viewports (#167).
 
 ---

@@ -22,7 +22,7 @@ Check remote filesystem permissions, available disk space and whether the remote
 
 ## Android background sync
 
-Android may suspend or terminate in-process work. If periodic sync stops after leaving the app, this is a known limitation; use manual preview/push until durable WorkManager scheduling is implemented (issue #169).
+Android may suspend or terminate in-process work. If periodic sync stops after leaving the app, this is a known limitation; use manual preview/push until durable WorkManager scheduling is implemented and device-verified (assessment recorded in issue #169, closed; verification tracked in #182).
 
 ## macOS local network permission
 

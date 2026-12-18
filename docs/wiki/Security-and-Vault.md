@@ -18,7 +18,7 @@ Cloud configuration sync does not upload vault secrets, the vault master passwor
 
 ## Android vault status
 
-Do not assume the Android app currently provides fully integrated hardware-backed or biometric vault protection. The core DeviceVaultLayer exists, but app-shell JNI initialization, Keystore invalidation handling and physical-device validation are still outstanding ([issue #172](https://github.com/mwbreur/ValkyrieSSH/issues/172)). The password-based encrypted file vault remains the recovery/source-of-truth path.
+Do not assume the Android app currently provides fully integrated hardware-backed or biometric vault protection. The core DeviceVaultLayer exists and the in-repo wiring is complete — app-shell JNI initialization runs at startup and the Kotlin bridge propagates the permanent-invalidation exception ([issue #172](https://github.com/mwbreur/ValkyrieSSH/issues/172), closed via #181); physical-device validation remains outstanding (tracked in [issue #182](https://github.com/mwbreur/ValkyrieSSH/issues/182)). The password-based encrypted file vault remains the recovery/source-of-truth path.
 
 ## AI troubleshooting assistant
 

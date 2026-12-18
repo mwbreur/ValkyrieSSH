@@ -129,7 +129,7 @@ The original deferred items have since been implemented:
   in-process timer. It requires the session sync key to have been entered during
   the current run; it never performs an unattended pull or apply. This is not a
   durable Android schedule: Android can suspend or kill the process. WorkManager
-  integration and physical-device validation remain tracked in [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169).
+  integration and physical-device validation are tracked in [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182) (issues #169 and #172 are closed; their device-proof remainders live there).
 - **Outgoing push preview (#170):** users can preview the exact outgoing plan;
   apply is bound to the preview fingerprint and refuses a changed plan.
 - **Encrypted restore history:** successful pushes can create bounded local
