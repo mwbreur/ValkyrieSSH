@@ -769,6 +769,11 @@ pub enum ImportAction {
     /// Local content differs from what the manifest last recorded (edited on this
     /// machine after the last sync). Requires explicit confirmation before apply.
     Conflict { local_digest: String },
+    /// The local target exists but could not be read (permissions, an exclusive
+    /// lock, an I/O error). Issue #196: a read failure must never collapse into
+    /// `Create` — the import never touches the file; the reason is surfaced so
+    /// the user can fix access and re-preview.
+    Blocked { reason: String },
     /// The merged manifest carries a tombstone for this id: the local copy is removed.
     Delete,
     /// `vault-refs` is reference information — shown, never written to disk.
@@ -786,6 +791,9 @@ impl ImportAction {
                 "CONFLICT — local copy was edited since the last sync (digest {local_digest}); \
                  confirmation required to overwrite"
             ),
+            Self::Blocked { reason } => {
+                format!("blocked — the local copy could not be read ({reason}); nothing written")
+            }
             Self::Delete => "delete local copy (deleted on another device)".to_string(),
             Self::ReferenceOnly => "reference info only — nothing written".to_string(),
         }
@@ -904,7 +912,23 @@ pub fn plan_import(
             continue; // nothing synced for this id — leave local state alone
         };
         let target = local_target(entry_id, paths);
-        let local = std::fs::read(&target).ok();
+        // Issue #196: only a genuinely missing file counts as `Create`. Every
+        // other read failure (permissions, exclusive lock, I/O) becomes
+        // `Blocked` and is never written — a drifted local file can no longer be
+        // clobbered by collapsing the error into "absent".
+        let local = match std::fs::read(&target) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                plan.changes.push(PlannedChange {
+                    entry_id: entry_id.to_string(),
+                    action: ImportAction::Blocked {
+                        reason: err.to_string(),
+                    },
+                });
+                continue;
+            }
+        };
         let action = match local {
             None => ImportAction::Create,
             Some(bytes) if bytes == *payload => ImportAction::Unchanged,
@@ -942,7 +966,8 @@ fn local_target(entry_id: &str, paths: &ImportPaths) -> PathBuf {
 pub struct ImportReport {
     /// Entry ids whose local state changed.
     pub applied: Vec<String>,
-    /// Entry ids intentionally left alone (unchanged / reference-only / unconfirmed conflicts).
+    /// Entry ids intentionally left alone (unchanged / reference-only / blocked on an
+    /// unreadable local file / unconfirmed conflicts).
     pub skipped: Vec<String>,
 }
 
@@ -976,7 +1001,9 @@ pub fn apply_import(
     let mut report = ImportReport::default();
     for change in &plan.changes {
         match &change.action {
-            ImportAction::Unchanged | ImportAction::ReferenceOnly => {
+            ImportAction::Unchanged
+            | ImportAction::ReferenceOnly
+            | ImportAction::Blocked { .. } => {
                 report.skipped.push(change.entry_id.clone());
             }
             ImportAction::Delete => {
@@ -1089,7 +1116,7 @@ pub async fn build_import_snapshot(
     };
     let payloads = pull_payloads(engine, backend, master_key, selection).await?;
     let plan = plan_import(&manifest, &payloads, paths, selection);
-    let fingerprint = snapshot_fingerprint(selection, &manifest, &plan);
+    let fingerprint = snapshot_fingerprint(selection, &manifest, &plan, &payloads);
     Ok(ImportSnapshot {
         manifest,
         payloads,
@@ -1100,11 +1127,17 @@ pub async fn build_import_snapshot(
 
 /// Stable fingerprint binding a confirmed preview to the exact effective plan
 /// (issue #150): the selection, every merged-manifest entry version (id,
-/// version_ms, digest, tombstone flag) and every planned action — conflict
-/// entries carry their local digest, so confirmation is bound to the exact
-/// entries + versions the preview showed. Deterministic: identical state
-/// always yields the same fingerprint.
-fn snapshot_fingerprint(selection: &SyncSelection, manifest: &Manifest, plan: &SyncPlan) -> String {
+/// version_ms, digest, tombstone flag), every planned action — conflict entries
+/// carry their local digest — and, since issue #195, every selected payload's
+/// digest (mirroring [`outgoing_fingerprint`]): a server that swaps blob bytes
+/// without touching the manifest mirror can no longer keep the fingerprint
+/// intact. Deterministic: identical state always yields the same fingerprint.
+fn snapshot_fingerprint(
+    selection: &SyncSelection,
+    manifest: &Manifest,
+    plan: &SyncPlan,
+    payloads: &BTreeMap<String, Vec<u8>>,
+) -> String {
     let mut canonical = format!(
         "selected={};skipped={}",
         selection.selected.join(","),
@@ -1123,10 +1156,18 @@ fn snapshot_fingerprint(selection: &SyncSelection, manifest: &Manifest, plan: &S
             ImportAction::Unchanged => "unchanged".to_string(),
             ImportAction::Overwrite => "overwrite".to_string(),
             ImportAction::Conflict { local_digest } => format!("conflict:{local_digest}"),
+            ImportAction::Blocked { reason } => format!("blocked:{reason}"),
             ImportAction::Delete => "delete".to_string(),
             ImportAction::ReferenceOnly => "reference".to_string(),
         };
         canonical.push_str(&format!("|{}:{}", change.entry_id, tag));
+    }
+    // Issue #195: bind each selected payload's digest into the fingerprint, so a
+    // byte-swap behind an unchanged manifest mirror fails the confirm gate.
+    for id in selection.selected.iter() {
+        if let Some(payload) = payloads.get(id.as_str()) {
+            canonical.push_str(&format!("|payload:{}:{}", id, hex_sha256(payload)));
+        }
     }
     hex_sha256(canonical.as_bytes())
 }
@@ -1760,6 +1801,120 @@ mod tests {
         assert!(!paths.hosts_toml.exists());
         std::fs::remove_dir_all(
             std::env::temp_dir().join(format!("vsk-user-sync-tombstone-{}", std::process::id())),
+        )
+        .ok();
+    }
+
+    /// Issue #196: a read failure that is not NotFound must never collapse into
+    /// `Create` (which would clobber the local file without confirmation). A
+    /// directory standing at the target path fails to read on every platform,
+    /// so this covers Linux and Windows alike.
+    #[test]
+    fn unreadable_local_target_is_blocked_never_create() {
+        let paths = temp_paths("blocked-dir");
+        std::fs::create_dir(&paths.hosts_toml).expect("directory stand-in");
+        let payloads = BTreeMap::from([(ENTRY_HOSTS.to_string(), b"remote".to_vec())]);
+
+        let plan = plan_import(
+            &Manifest::default(),
+            &payloads,
+            &paths,
+            &SyncSelection::all(),
+        );
+        assert!(matches!(
+            plan.changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .expect("hosts planned")
+                .action,
+            ImportAction::Blocked { .. }
+        ));
+
+        let report = apply_import(&plan, &payloads, &paths, false).expect("apply");
+        assert!(
+            report.applied.is_empty(),
+            "blocked entries are never written"
+        );
+        assert!(report.skipped.iter().any(|id| id == ENTRY_HOSTS));
+        assert!(paths.hosts_toml.is_dir(), "the local target is untouched");
+        std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("vsk-user-sync-blocked-dir-{}", std::process::id())),
+        )
+        .ok();
+    }
+
+    /// Issue #196: a permission-denied read is Blocked with the OS reason
+    /// surfaced, not Create. Skipped when the process can still read chmod-000
+    /// files (running as root), where the premise does not hold.
+    #[cfg(unix)]
+    #[test]
+    fn permission_denied_local_target_is_blocked() {
+        use std::os::unix::fs::PermissionsExt;
+        let paths = temp_paths("blocked-perm");
+        std::fs::write(&paths.hosts_toml, b"drifted local").expect("seed local");
+        std::fs::set_permissions(&paths.hosts_toml, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        if std::fs::read(&paths.hosts_toml).is_ok() {
+            // Root (or a privileged harness) ignores the mode bits — premise gone.
+            std::fs::set_permissions(&paths.hosts_toml, std::fs::Permissions::from_mode(0o644))
+                .ok();
+            std::fs::remove_dir_all(
+                std::env::temp_dir()
+                    .join(format!("vsk-user-sync-blocked-perm-{}", std::process::id())),
+            )
+            .ok();
+            return;
+        }
+        let payloads = BTreeMap::from([(ENTRY_HOSTS.to_string(), b"remote".to_vec())]);
+        let plan = plan_import(
+            &Manifest::default(),
+            &payloads,
+            &paths,
+            &SyncSelection::all(),
+        );
+        assert!(matches!(
+            plan.changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .expect("hosts planned")
+                .action,
+            ImportAction::Blocked { .. }
+        ));
+        let report = apply_import(&plan, &payloads, &paths, false).expect("apply");
+        assert!(report.applied.is_empty());
+        std::fs::set_permissions(&paths.hosts_toml, std::fs::Permissions::from_mode(0o644)).ok();
+        assert_eq!(
+            std::fs::read(&paths.hosts_toml).expect("restore mode"),
+            b"drifted local",
+            "the drifted local file survives"
+        );
+        std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("vsk-user-sync-blocked-perm-{}", std::process::id())),
+        )
+        .ok();
+    }
+
+    /// Issue #195: the import fingerprint must bind every selected payload's
+    /// digest. Identical manifest + plan with different payload bytes yields a
+    /// different fingerprint — a server swapping blob bytes behind an unchanged
+    /// manifest mirror can no longer satisfy the confirm gate. Determinism is
+    /// pinned in the same test: identical state → identical fingerprint.
+    #[test]
+    fn import_fingerprint_binds_payload_digests() {
+        let paths = temp_paths("fp-bind");
+        let selection = SyncSelection::all();
+        let manifest = Manifest::default(); // no local files → same Create plan either way
+        let payloads_a = BTreeMap::from([(ENTRY_HOSTS.to_string(), b"payload-a".to_vec())]);
+        let payloads_b = BTreeMap::from([(ENTRY_HOSTS.to_string(), b"payload-b".to_vec())]);
+        let plan = plan_import(&manifest, &payloads_a, &paths, &selection);
+
+        let fp_a = snapshot_fingerprint(&selection, &manifest, &plan, &payloads_a);
+        let fp_b = snapshot_fingerprint(&selection, &manifest, &plan, &payloads_b);
+        let fp_a2 = snapshot_fingerprint(&selection, &manifest, &plan, &payloads_a);
+        assert_ne!(fp_a, fp_b, "payload byte-swap must change the fingerprint");
+        assert_eq!(fp_a, fp_a2, "identical state must be deterministic");
+        std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("vsk-user-sync-fp-bind-{}", std::process::id())),
         )
         .ok();
     }
