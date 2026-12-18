@@ -22,6 +22,7 @@
 **[Comparison](#comparison)** •
 **[TUI version](#the-tui-version)** •
 **[Documentation](docs/README.md)** •
+**[User wiki](docs/wiki/Home.md)** •
 **[Credits](#credits--upstream)**
 
 </div>
@@ -36,7 +37,7 @@ One command on macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh
 ```
 
-The script detects your OS and architecture and installs the latest desktop build — into `/Applications` on macOS, your app menu on Linux. Want the terminal app instead, or both? `curl … | sh -s -- --tui` (or `--both`). Prefer clicking? Grab the file for your platform from [**Releases**](https://github.com/mwbreur/ValkyrieSSH/releases/latest).
+The script detects your OS and architecture and installs the latest desktop build — into `/Applications` on macOS, your app menu on Linux. Want the terminal app instead, or both? `curl … | sh -s -- --tui` (or `--both`). Prefer clicking? Grab the file for your platform from [**Releases**](https://github.com/mwbreur/ValkyrieSSH/releases/latest). Android users should see the [Android guide](docs/wiki/Android.md) before sideloading.
 
 **macOS signing note:** Current DMGs are ad-hoc signed and are not notarized with Apple. Gatekeeper may warn or block the first launch. Only proceed with the official release after verifying its published checksum; if macOS blocks it, use the system's **Open Anyway** flow under **System Settings → Privacy & Security**.
 
@@ -59,7 +60,7 @@ No account, no login screen, no telemetry. The app opens with an empty dashboard
 ### Updating
 - **Desktop GUI:** Open **Settings → Check for updates** (or click the update banner when it appears) to download the latest installer directly from [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest). On Windows, run the new `ValkyrieSSH-x86_64-setup.exe` over your existing install — your hosts, settings, thresholds, and saved tabs are preserved.
 - **macOS / Linux script:** Re-run `curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh` (add `-s -- --tui` for TUI).
-- **Android:** every GitHub Release attaches a V2-signed `Valkyriessh(<version>).apk` — download it on the phone and sideload; updates install over the previous build because releases share one signing key.
+- **Android:** tag-triggered releases are configured to attach a V2-signed `Valkyriessh(<version>).apk` for arm64-v8a. This is experimental sideload distribution, not a Play Store release. Only releases that have actually completed publishing will have an APK attached; see the [Android guide](docs/wiki/Android.md).
 
 ---
 
@@ -127,9 +128,9 @@ The desktop GUI now works in much smaller windows — down to a 100×100 minimum
 Drop an empty marker file — `VSK-PORTRABLE.txt` or `Portable.dat` — next to the executable and ValkyrieSSH runs portable: all settings and state (`config.toml`, `hosts.toml`, `snippets.toml`, `vault.bin` and the rolling log) are stored beside the binary instead of in the platform config directories, so a USB stick carries your whole setup. Without the marker, nothing changes — files stay where they always were.
 
 ### Android app (experimental sideload build)
-The tag-driven Android workflow builds an **arm64-v8a RELEASE APK** and attaches the V2-signed `Valkyriessh(<version>).apk` to the matching GitHub Release. Download it on the phone and sideload it; releases use the same signing key so updates install over the previous build. This is an experimental sideload distribution, not a Play Store release. The phone shell runs edge-to-edge with safe-area-aware chrome, and the host editor, SFTP dialogs and settings adapt to narrow screens.
+The tag-driven Android workflow is configured to build an **arm64-v8a RELEASE APK** and attach the V2-signed `Valkyriessh(<version>).apk` to its matching GitHub Release. Download the APK from a successfully published release and sideload it; releases use the same signing key so updates can install over the previous build. This is an experimental sideload distribution, not a Play Store release. The phone shell runs edge-to-edge with safe-area-aware chrome, and the host editor, SFTP dialogs and settings adapt to narrow screens.
 
-**Current Android limits:** the Android cross-compile and APK pipeline are automated, but full physical-device acceptance is still open ([mobile roadmap](design/mobile-companion.md), [#96](https://github.com/mwbreur/ValkyrieSSH/issues/96)). Manual cloud-sync preview, push and apply are available; periodic sync is only an in-process timer and may stop when Android backgrounds or kills the app ([#169](https://github.com/mwbreur/ValkyrieSSH/issues/169)). The Android `DeviceVaultLayer` exists in the core, but app-shell JNI wiring, Keystore invalidation handling and physical-device proof remain outstanding ([#172](https://github.com/mwbreur/ValkyrieSSH/issues/172)). Do not treat the current Android vault as fully hardware-backed or biometric-protected; the password-based encrypted file vault remains the recovery/source-of-truth path.
+**Current Android limits:** CI cross-compilation and APK packaging/signing are automated, but full physical-device acceptance is still open ([mobile roadmap](design/mobile-companion.md), [#96](https://github.com/mwbreur/ValkyrieSSH/issues/96)). Manual cloud-sync preview, push and apply are available; periodic sync is only an in-process timer and may stop when Android backgrounds or kills the app ([#169](https://github.com/mwbreur/ValkyrieSSH/issues/169)). The Android `DeviceVaultLayer` exists in the core, but app-shell JNI wiring, Keystore invalidation handling and physical-device proof remain outstanding ([#172](https://github.com/mwbreur/ValkyrieSSH/issues/172)). Do not treat the current Android vault as fully hardware-backed or biometric-protected; the password-based encrypted file vault remains the recovery/source-of-truth path.
 
 ---
 
