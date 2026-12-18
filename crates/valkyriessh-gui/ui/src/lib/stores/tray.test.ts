@@ -56,6 +56,20 @@ describe('driveTray', () => {
     stop();
   });
 
+  it('keeps the last known tray support when the reply is malformed', async () => {
+    // A null reply used to land in the store and crash Settings on `$traySupport.available`.
+    traySupport.set({ available: true, minimize: false });
+    for (const junk of [null, undefined, {}, { available: true }, 'yes']) {
+      const stop = driveTray(
+        () => Promise.resolve(junk as never),
+        () => {}
+      );
+      await flush();
+      expect(get(traySupport)).toEqual({ available: true, minimize: false });
+      stop();
+    }
+  });
+
   it('sends one value at a time, in the order they were set', async () => {
     const started: boolean[] = [];
     const pending: (() => void)[] = [];
