@@ -64,6 +64,12 @@ pub enum VaultError {
     AlreadyInitialized,
     #[error("vault file is corrupt")]
     Corrupted,
+    /// Issue #194: another instance (GUI + TUI running together) sealed a newer
+    /// blob after this instance loaded its snapshot. Writing would rename over
+    /// it and silently drop that write's secrets — abort instead; reload and
+    /// retry to merge intentionally.
+    #[error("vault changed on disk since this instance loaded it — another window wrote it; reload the vault and retry")]
+    ConcurrentModification,
     #[error("vault file could not be written")]
     Write(#[source] anyhow::Error),
     #[error(transparent)]
@@ -168,18 +174,35 @@ impl FileVault {
     }
 
     /// Create a fresh vault: derive the key from `master`, seal an empty map,
-    /// write the blob with private permissions (0600 via
-    /// [`crate::config::write_private_file`]). Fails if already initialized —
-    /// re-initializing would silently orphan existing secrets.
+    /// and create the blob file *only if absent*. Fails if already
+    /// initialized — re-initializing would silently orphan existing secrets.
+    /// The check is cross-process (issue #194): two live instances that both
+    /// loaded "uninitialized" must not each seal their own salt and let the
+    /// second rename over the first, orphaning every secret. Two guards stack:
+    /// a disk re-read before sealing (covers the realistic stale-snapshot
+    /// window), then [`create_private_file_if_absent`]'s exclusive create
+    /// (covers the last instants of overlap atomically).
     pub fn initialize(&mut self, master: &str) -> Result<(), VaultError> {
         if self.is_initialized() {
             return Err(VaultError::AlreadyInitialized);
         }
+        // Stale-snapshot guard (issue #194): another instance may have
+        // initialized since this one loaded. Re-read the disk before burning a
+        // KDF round on a salt that would be overwritten anyway.
+        match std::fs::read(&self.path) {
+            Ok(_) => return Err(VaultError::AlreadyInitialized),
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(VaultError::Io(err));
+            }
+            Err(_) => {} // absent — proceed to the exclusive create below
+        }
         let salt = random_bytes::<SALT_LEN>();
         let key = derive_key(master, &salt)?;
         let blob = seal_blob(&key, &salt, &BTreeMap::new())?;
-        // Create parent dir + write atomically with 0600 permissions.
-        crate::config::write_private_file(&self.path, &blob).map_err(VaultError::Write)?;
+        // Creates parent dir + writes with private permissions (0600), but
+        // *only when nothing exists at `path` yet* — a racing initializer
+        // surfaces AlreadyInitialized instead of being clobbered.
+        create_private_file_if_absent(&self.path, &blob)?;
         self.blob = Some(blob);
         self.key = Some(key);
         Ok(())
@@ -218,11 +241,23 @@ impl FileVault {
     }
 
     /// Re-seal the given map with a fresh nonce and persist it.
+    /// Cross-process guard (issue #194): the on-disk blob is re-read at write
+    /// time and must still equal this instance's snapshot — a concurrent
+    /// store from another instance aborts with [`VaultError::ConcurrentModification`]
+    /// instead of renaming over the newer blob (last-writer-wins would silently
+    /// drop that write's secrets). Residual risk: the milliseconds between the
+    /// verification read and the rename are not lock-covered — no advisory-lock
+    /// primitive is available in std across unix + Windows, and the audit's
+    /// recommended fix is exactly this re-read-and-abort.
     fn write_map(&mut self, map: &BTreeMap<String, String>) -> Result<(), VaultError> {
         let key = self.require_key()?;
         // Salt stays fixed for the vault's lifetime (it is in the header);
         // only the nonce changes per write.
         let blob = self.blob.clone().ok_or(VaultError::Uninitialized)?;
+        let on_disk = std::fs::read(&self.path).map_err(VaultError::Io)?;
+        if on_disk != blob {
+            return Err(VaultError::ConcurrentModification);
+        }
         let (salt, _) = split_header(&blob)?;
         let sealed = seal_blob(&key, salt, map)?;
         crate::config::write_private_file(&self.path, &sealed).map_err(VaultError::Write)?;
@@ -255,6 +290,76 @@ impl SecretStore for FileVault {
         // Decrypt the whole map (it is a password list by design) and keep the
         // keys only — secrets never leave this method.
         Ok(self.unlocked_map()?.keys().cloned().collect())
+    }
+}
+
+/// Write `content` to a fresh 0600 temp file in `path`'s directory and move it
+/// into place with `hard_link` — which fails when `path` already exists
+/// (`EEXIST` / `ERROR_ALREADY_EXISTS` on every supported platform). That makes
+/// this an atomic *create-only-if-absent*, the exclusive primitive std offers
+/// cross-platform (issue #194): two racing initializers cannot both land. A
+/// filesystem without hardlink support surfaces an I/O error rather than
+/// silently overwriting another instance's vault — fail closed, never clobber.
+fn create_private_file_if_absent(path: &Path, content: &[u8]) -> Result<(), VaultError> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder.create(parent).map_err(VaultError::Io)?;
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(parent).map_err(VaultError::Io)?;
+    }
+
+    static TMP_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("bin.init.{}.{}-{}", stamp, std::process::id(), seq));
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = match opts.open(&tmp) {
+        Ok(file) => file,
+        Err(err) => return Err(VaultError::Io(err)),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    if let Err(err) = file.write_all(content).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(VaultError::Io(err));
+    }
+    drop(file);
+
+    match std::fs::hard_link(&tmp, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp);
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            // A racing initializer won — never clobber its vault.
+            let _ = std::fs::remove_file(&tmp);
+            Err(VaultError::AlreadyInitialized)
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(VaultError::Io(err))
+        }
     }
 }
 
@@ -528,5 +633,61 @@ mod tests {
         // …but re-saving scrubs it (issue #100 migration guarantee).
         let scrubbed = toml::to_string(&host).unwrap();
         assert!(!scrubbed.contains("plaintext-on-disk"));
+    }
+
+    /// Issue #194 regression: two instances that both loaded "uninitialized"
+    /// must not silently orphan each other's vault. The second initialize
+    /// refuses (stale snapshot re-checked against disk), and the first
+    /// instance's sealed blob — with its own salt — survives intact.
+    #[test]
+    fn second_initialize_never_orphans_the_first_vault() {
+        let path = temp_vault("init-race");
+        std::fs::remove_file(&path).ok(); // start absent, like a fresh install
+        let mut first = FileVault::load(&path).unwrap();
+        let mut second = FileVault::load(&path).unwrap(); // stale snapshot
+
+        first.initialize("master-one").unwrap();
+
+        match second.initialize("master-two") {
+            Err(VaultError::AlreadyInitialized) => {}
+            other => panic!("second initialize must refuse, got {other:?}"),
+        }
+
+        // The surviving vault is still the FIRST one's: it opens with its master.
+        let mut reopened = FileVault::load(&path).unwrap();
+        reopened.unlock("master-one").unwrap();
+        assert!(reopened.enumerate().unwrap().is_empty());
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// Issue #194 regression: a store from another instance between this
+    /// instance's load and write must surface as `ConcurrentModification`,
+    /// never rename over the newer blob (which would silently drop that
+    /// write's secrets — the old last-writer-wins behavior).
+    #[test]
+    fn stale_instance_store_is_rejected_not_silently_dropped() {
+        let path = temp_vault("store-race");
+        std::fs::remove_file(&path).ok();
+        let mut gui = FileVault::load(&path).unwrap();
+        gui.initialize("shared-master").unwrap();
+
+        // A second instance loads the same vault and stores a secret first.
+        let mut tui = FileVault::load(&path).unwrap();
+        tui.unlock("shared-master").unwrap();
+        tui.store("from-tui", "s3cret").unwrap();
+
+        // The GUI still holds the pre-TUI snapshot: its write must abort.
+        match gui.store("from-gui", "hunter2") {
+            Err(VaultError::ConcurrentModification) => {}
+            other => panic!("stale write must be rejected, got {other:?}"),
+        }
+
+        // Nothing was clobbered: a fresh load shows the TUI's secret intact.
+        let mut fresh = FileVault::load(&path).unwrap();
+        fresh.unlock("shared-master").unwrap();
+        assert_eq!(fresh.lookup("from-tui").unwrap().as_deref(), Some("s3cret"));
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 }
