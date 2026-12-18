@@ -120,15 +120,12 @@ and `cargo check -p valkyriessh-core --example mobile_spike` passed on the host 
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Android cross-compile CI + reproducible setup | **shipped (this PR)** |
-| 2 | Secure keystore adapter (device keys in platform secure storage) | **interface + adapter shipped** — `secrets.rs` (`SecretStore` trait, in-memory fallback, cfg-gated Android Keystore backend via JNI to reference `mobile/android/keystore/KeystoreBridge.kt`); not wired into any production path yet; device proof still phase 4 |
+| 2 | Secure keystore adapter and device-bound vault layer | **core implementation shipped** — `SecretStore` plus `DeviceVaultLayer` compose an Android Keystore-backed device key as an additional wrap/unwrap layer over the password-based `FileVault`; host tests cover the core path. The Android app-shell JNI initialization and production runtime injection are still incomplete; device proof remains phase 4 |
 | 3 | JNI / runtime boundary design | open |
 | 4 | Physical-device proof (real Keystore key, on-device run) | open |
 | 5 | Scope decision (A1 vs A2, or park umbrella) | open |
 
-The spike's `session` mode uses a local identity file as a stand-in — no real Keystore key. Phase 2
-adds the adapter behind a platform-neutral interface but deliberately does not wire it into any code
-path (sync files are owned by an open PR), so that caveat stays until phases 3–4 land. Issue #96
-remains OPEN.
+The core `DeviceVaultLayer` is implemented, but this is not yet end-to-end Android Keystore proof. The app must capture and provide the Java VM and Android Context at startup, the Kotlin bridge must preserve the permanent-invalidation exception type, and the production app-shell must inject the layer into the vault path. Physical-device testing of enrollment, unlock, invalidation and recovery remains required. Issue #96 and issue #172 remain OPEN.
 
 ## 4. Security invariants (inherited from cloud-sync.md §2, non-negotiable)
 
@@ -151,15 +148,20 @@ remains OPEN.
 | C — v1 connect | interactive sessions via core russh; keystore keys; orientation/keyboard UX | gated on A+B |
 | D — v2 convenience | background checks, reconnect, notifications | gated on C; explicitly speculative |
 
-## 6. Cloud-sync remainder (deferred follow-ups from cloud-sync.md §6)
+## 6. Cloud-sync status (updated 2026-12-18)
 
-Tracked as their own sub-issues so this umbrella can stop carrying them:
+The earlier deferred cloud-sync work is now delivered: WebDAV remote-manifest
+mirroring uses conditional writes and bounded re-merge (#102); vault-reference
+enumeration and selective categories are enforced across push, pull, preview and
+apply (#151); outgoing push preview is fingerprint-bound (#170); and encrypted
+restore history is available after successful pushes. See
+[cloud-sync.md](cloud-sync.md) for the current implementation.
 
-1. Remote-manifest fetch over WebDAV — previews currently merge against the
-   *local* staging manifest; a true remote preview needs the remote manifest read.
-2. Selective per-entry sync + a vault enumeration API (vault-refs ride on
-   `GuiState` lookup today).
-3. Opt-in background periodic sync.
+The remaining mobile-specific gap is durable Android background scheduling.
+The current periodic push is an in-process timer and can stop when Android
+backgrounds or kills the process. WorkManager integration, secure persistence
+of the session key (only with explicit opt-in), and physical-device validation
+remain tracked in [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169).
 
 ## 7. Issue lifecycle
 
