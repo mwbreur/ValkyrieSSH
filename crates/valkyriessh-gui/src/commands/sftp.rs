@@ -1035,8 +1035,7 @@ mod tests {
             }
             panic!("file symlink: {e}");
         }
-        std::os::windows::fs::symlink_dir(&target_dir, &link_dir)
-            .expect("dir symlink");
+        std::os::windows::fs::symlink_dir(&target_dir, &link_dir).expect("dir symlink");
 
         // Windows semantics: dir symlinks are removed via remove_dir first;
         // remove_local_entry falls back to remove_file for file symlinks.
