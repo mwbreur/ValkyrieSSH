@@ -76,9 +76,11 @@ differs), but its published Android findings de-risk our spike directly:
   has no Linux-arm64 toolchain (aarch64 hosts build under QEMU, ~1 h clean) — our spike built natively
   on x86_64 with NDK r27, which is the fast path.
 
-**Effect on the gate:** A1 (Tauri 2 mobile) now has a shipped, on-device precedent with the same
-dependency stack; the remaining unknowns shrink to build ergonomics and our own UI port. The spike's
-keystore gate can be implemented as the Voltius pattern rather than invented.
+**Effect on the gate:** A1 (Tauri 2 mobile) is now proven to cross-compile and produce a signed
+arm64-v8a release APK in CI, and the phone-first UI adaptations are in the app. That is a build and
+packaging milestone, not proof of correct runtime behaviour on a physical phone. The remaining gates
+are app-shell JNI initialization, Keystore error propagation, physical-device validation and the
+end-to-end mobile UX. Voltius remains useful prior art for the Android Keystore/JNI pattern.
 
 ### 3.2 Phase-1 gate: Android cross-compile CI (shipped)
 
@@ -149,7 +151,7 @@ The core `DeviceVaultLayer` is implemented, but this is not yet end-to-end Andro
 
 | Phase | Scope | Status |
 |---|---|---|
-| A — framework spike | Android-first PoC per §3; decision recorded here | open (tracked sub-issue) |
+| A — framework spike | Android-first Tauri build, signed APK pipeline and runtime feasibility | **partial** — cross-compile/APK packaging shipped; physical-device runtime and JNI/Keystore proof remain open |
 | B — v0 host browser | phone lists synced hosts read-only, decrypt locally with sync passphrase | gated on A |
 | C — v1 connect | interactive sessions via core russh; keystore keys; orientation/keyboard UX | gated on A+B |
 | D — v2 convenience | background checks, reconnect, notifications | gated on C; explicitly speculative |
