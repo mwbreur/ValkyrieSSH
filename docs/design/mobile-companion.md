@@ -87,9 +87,15 @@ Issue #96 is a **staged feasibility gate**; phase 1 shipped as `.github/workflow
 `crates/valkyriessh-core/examples/mobile_spike.rs` was ported from the spike branch so the CI job
 compiles and links it too.
 
-**What the job proves (and only this):** `valkyriessh-core` — including russh+ring, rustls and
+**What the cross-compile job proves (and only this):** `valkyriessh-core` — including russh+ring, rustls and
 argon2 C parts — compiles **and links** for `aarch64-linux-android` (arm64-v8a) on a pinned NDK,
 with the spike example building against public API. It is a compile/link proof, not device proof.
+
+**Release APK pipeline:** a separate `android-apk` job runs only on trusted pushes (never on
+pull-request events), builds the arm64-v8a RELEASE APK, signs it with the repository's stable
+sideload key and attaches `Valkyriessh(<version>).apk` to tag-triggered GitHub Releases. This
+proves that CI can package and sign the app; it does not replace physical-device acceptance.
+Signing and backup procedures are documented in [android-signing.md](../android-signing.md).
 
 **Reproducible setup (exact steps, mirrored by the workflow):**
 
