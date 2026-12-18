@@ -89,6 +89,15 @@ export const trayBehavior = createTrayBehavior();
  *  answers, so the settings do not flash a warning on every open. */
 export const traySupport = writable<TraySupportDto>({ available: true, minimize: true });
 
+/** True for a well-formed backend answer. The store feeds `$traySupport.available` in
+ *  Settings and the quit dialog, so a null/partial reply must never reach it: that
+ *  would throw during render and replace the whole screen with a 500 page. */
+export function isTraySupport(value: unknown): value is TraySupportDto {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Partial<Record<keyof TraySupportDto, unknown>>;
+  return typeof v.available === 'boolean' && typeof v.minimize === 'boolean';
+}
+
 /** Hand every value of the pref to the backend, which reports whether the tray exists.
  *  Returns a disposer. The command is passed in so this stays unit-testable. */
 export function driveTray(
@@ -101,7 +110,10 @@ export function driveTray(
   return trayBehavior.subscribe((behavior) => {
     chain = chain.then(() =>
       apply(behavior).then(
-        (support) => traySupport.set(support),
+        (support) => {
+          // Keep the last known answer when the reply is malformed.
+          if (isTraySupport(support)) traySupport.set(support);
+        },
         (e) => {
           // No icon came up, so the window has nothing to hide into.
           traySupport.set({ available: false, minimize: false });

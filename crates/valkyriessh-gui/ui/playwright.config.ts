@@ -27,6 +27,10 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      // The phone-first spec asserts the auto-collapsed rail and the segmented SFTP
+      // switch, which only exist below the md breakpoint; at this project's desktop
+      // viewport they can never pass. It runs under the mobile-* projects below.
+      testIgnore: '**/mobile-layout.spec.ts',
       use: {
         ...devices['Desktop Chrome'],
         // xterm's WebGL renderer (attached for the active tab since v2.4.2) renders to a
