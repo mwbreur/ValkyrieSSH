@@ -923,16 +923,24 @@ pub fn plan_import(
             .iter()
             .any(|e| e.id == entry_id && e.deleted)
         {
-            plan.changes.push(PlannedChange {
-                entry_id: entry_id.to_string(),
-                action: ImportAction::Delete,
-            });
+            // #205: only file-backed ids can be deleted locally; an unknown id
+            // never plans a Delete that apply would later misresolve.
+            if local_target(entry_id, paths).is_some() {
+                plan.changes.push(PlannedChange {
+                    entry_id: entry_id.to_string(),
+                    action: ImportAction::Delete,
+                });
+            }
             continue;
         }
         let Some(payload) = payloads.get(entry_id) else {
             continue; // nothing synced for this id — leave local state alone
         };
-        let target = local_target(entry_id, paths);
+        // #205: unknown ids resolve to no local file — skip instead of falling
+        // through to config.toml.
+        let Some(target) = local_target(entry_id, paths) else {
+            continue;
+        };
         // Issue #196: only a genuinely missing file counts as `Create`. Every
         // other read failure (permissions, exclusive lock, I/O) becomes
         // `Blocked` and is never written — a drifted local file can no longer be
@@ -975,10 +983,15 @@ pub fn plan_import(
     plan
 }
 
-fn local_target(entry_id: &str, paths: &ImportPaths) -> PathBuf {
+/// Total resolution of an entry id to its local file (#205): anything outside
+/// the file-backed pair — unknown ids included — resolves to no path at all.
+/// The old `_ => config_toml` fall-through let a crafted selection or plan
+/// reach the app config through an unexpected entry id.
+fn local_target(entry_id: &str, paths: &ImportPaths) -> Option<PathBuf> {
     match entry_id {
-        ENTRY_HOSTS => paths.hosts_toml.clone(),
-        _ => paths.config_toml.clone(),
+        ENTRY_HOSTS => Some(paths.hosts_toml.clone()),
+        ENTRY_SETTINGS => Some(paths.config_toml.clone()),
+        _ => None,
     }
 }
 
@@ -1028,7 +1041,12 @@ pub fn apply_import(
                 report.skipped.push(change.entry_id.clone());
             }
             ImportAction::Delete => {
-                let target = local_target(&change.entry_id, paths);
+                // #205: a crafted plan with a non-file id is skipped — it must
+                // never delete config.toml through the old fall-through.
+                let Some(target) = local_target(&change.entry_id, paths) else {
+                    report.skipped.push(change.entry_id.clone());
+                    continue;
+                };
                 if target.exists() {
                     std::fs::remove_file(&target)
                         .with_context(|| format!("removing tombstoned {}", target.display()))?;
@@ -1225,7 +1243,9 @@ pub async fn delete_entry(engine: &SyncEngine, paths: &ImportPaths, entry_id: &s
         "sync entry {entry_id:?} has no deletable local file"
     );
     engine.push_tombstone(entry_id).await?;
-    let target = local_target(entry_id, paths);
+    // The ensure! above guarantees a file-backed id; Option keeps that honest (#205).
+    let target = local_target(entry_id, paths)
+        .ok_or_else(|| anyhow::anyhow!("sync entry {entry_id:?} has no deletable local file"))?;
     if target.exists() {
         std::fs::remove_file(&target)
             .with_context(|| format!("removing local {} after delete", target.display()))?;
@@ -2817,6 +2837,57 @@ mod tests {
         .expect("empty snapshot");
         assert!(empty.plan.changes.is_empty());
         assert!(!empty.plan.has_changes());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #205 defense-in-depth: entry ids outside the file-backed pair never resolve
+    /// to a local path — crafted selections or plans cannot reach config.toml
+    /// through an unexpected id.
+    #[test]
+    fn unknown_entry_ids_never_resolve_to_local_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "vsk-user-sync-unknown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let paths = ImportPaths {
+            hosts_toml: dir.join("hosts.toml"),
+            config_toml: dir.join("config.toml"),
+        };
+        std::fs::write(&paths.config_toml, b"original").expect("seed config");
+
+        // Preview: an unknown id carried in a hand-crafted selection is never planned.
+        let selection = SyncSelection {
+            selected: vec!["totally-unknown".to_string()],
+            skipped: vec![],
+        };
+        let mut payloads = BTreeMap::new();
+        payloads.insert("totally-unknown".to_string(), b"evil".to_vec());
+        let plan = plan_import(&Manifest::default(), &payloads, &paths, &selection);
+        assert!(
+            plan.changes.iter().all(|c| c.entry_id != "totally-unknown"),
+            "unknown id must never be planned: {:?}",
+            plan.changes
+        );
+
+        // Apply: a crafted Delete for an unknown id is skipped; config.toml stays.
+        let mut crafted = SyncPlan::default();
+        crafted.changes.push(PlannedChange {
+            entry_id: "totally-unknown".to_string(),
+            action: ImportAction::Delete,
+        });
+        let report = apply_import(&crafted, &BTreeMap::new(), &paths, false)
+            .expect("apply should skip non-file ids, not fail");
+        assert!(report.skipped.contains(&"totally-unknown".to_string()));
+        assert_eq!(
+            std::fs::read(&paths.config_toml).expect("config intact"),
+            b"original"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

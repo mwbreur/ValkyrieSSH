@@ -56,6 +56,9 @@ pub fn spawn_event_thread(
 ) -> anyhow::Result<()> {
     std::thread::spawn(move || {
         let tick = Duration::from_millis(33);
+        // #205: consecutive crossterm poll failures are counted and throttled —
+        // a persistently failing poll must not spin the loop at max rate.
+        let mut poll_errors = 0u32;
         loop {
             // External editors need exclusive ownership of the terminal.
             // Once requested, acknowledge the pause and do not call
@@ -69,7 +72,27 @@ pub fn spawn_event_thread(
                 continue;
             }
 
-            if event::poll(tick).unwrap_or(false) {
+            // #205: on error, throttle and surface instead of treating the
+            // failure as "no event" (which would spin the loop behind a false).
+            let polled = match event::poll(tick) {
+                Ok(value) => {
+                    poll_errors = 0;
+                    value
+                }
+                Err(err) => {
+                    poll_errors = poll_errors.saturating_add(1);
+                    if poll_errors == 1 || poll_errors.is_multiple_of(50) {
+                        tracing::warn!(
+                            error = %err,
+                            consecutive = poll_errors,
+                            "crossterm event poll failed - throttling input"
+                        );
+                    }
+                    std::thread::sleep(tick);
+                    false // stay idle this round: keep ticking, never spin
+                }
+            };
+            if polled {
                 match event::read() {
                     Ok(Event::Key(key)) => {
                         if should_forward_key(key.kind)

@@ -112,7 +112,7 @@ pub fn check_multi_host_policy(
 ///
 /// Populated either from `~/.ssh/config` (via the parser) or from
 /// `~/.config/valkyriessh/hosts.toml` (manual entries added through the TUI).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Host {
     /// Display name / alias (e.g. `"web-prod-1"`).
     pub name: String,
@@ -234,6 +234,43 @@ pub struct Host {
     /// Whether password authentication has been disabled on the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password_auth_disabled: Option<bool>,
+}
+
+/// Manual `Debug` so the stored password never reaches logs or panic output (#205):
+/// every field prints as before, only `password` is masked.
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Host")
+            .field("name", &self.name)
+            .field("hostname", &self.hostname)
+            .field("addresses", &self.addresses)
+            .field("user", &self.user)
+            .field("port", &self.port)
+            .field("identity_file", &self.identity_file)
+            .field("certificate_file", &self.certificate_file)
+            .field("identities_only", &self.identities_only)
+            .field("password", &self.password.as_ref().map(|_| "<masked>"))
+            .field("proxy_jump", &self.proxy_jump)
+            .field("tags", &self.tags)
+            .field("environment", &self.environment)
+            .field("read_only", &self.read_only)
+            .field("default_tmux_session", &self.default_tmux_session)
+            .field("notes", &self.notes)
+            .field("source", &self.source)
+            .field("original_ssh_host", &self.original_ssh_host)
+            .field("monitoring", &self.monitoring)
+            .field("monitor_port", &self.monitor_port)
+            .field("local_forwards", &self.local_forwards)
+            .field("dynamic_forwards", &self.dynamic_forwards)
+            .field("tunnel_autostart", &self.tunnel_autostart)
+            .field("forward_agent", &self.forward_agent)
+            .field("remote_command", &self.remote_command)
+            .field("force_tty", &self.force_tty)
+            .field("sudo_autofill", &self.sudo_autofill)
+            .field("key_setup_date", &self.key_setup_date)
+            .field("password_auth_disabled", &self.password_auth_disabled)
+            .finish()
+    }
 }
 
 /// Reads the forwards one by one, dropping an unreadable rule with a warning:
@@ -563,5 +600,20 @@ mod tests {
             toml::from_str("name = \"y\"\nhostname = \"h\"\naddresses = [\"\", \" \"]\n")
                 .expect("parses");
         assert_eq!(blank.connect_candidates(), vec!["h".to_string()]);
+    }
+
+    /// #205: the stored password must never appear in Debug output (logs, panics).
+    #[test]
+    fn debug_masks_the_password() {
+        let host: Host = toml::from_str(
+            "name = \"web\"\nhostname = \"10.0.0.1\"\npassword = \"hunter2-secret\"\n",
+        )
+        .expect("parses");
+        let rendered = format!("{host:?}");
+        assert!(
+            rendered.contains("<masked>"),
+            "password must be masked: {rendered}"
+        );
+        assert!(!rendered.contains("hunter2-secret"));
     }
 }

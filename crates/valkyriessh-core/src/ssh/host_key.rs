@@ -99,13 +99,6 @@ pub fn answer(request_id: u64, decision: HostKeyDecision) -> Result<(), HostKeyE
             .remove(&request_id)
             .ok_or(HostKeyError::NotRequested)?;
         s.inflight.remove(&entry.key);
-        if decision == HostKeyDecision::TrustOnce {
-            let hp = (entry.key.0.clone(), entry.key.1);
-            let list = s.session_trusted.entry(hp).or_default();
-            if !list.contains(&entry.key.2) {
-                list.push(entry.key.2.clone());
-            }
-        }
         entry
     };
 
@@ -115,11 +108,19 @@ pub fn answer(request_id: u64, decision: HostKeyDecision) -> Result<(), HostKeyE
             delivered = true;
         }
     }
-    if delivered {
-        Ok(())
-    } else {
-        Err(HostKeyError::NotRequested)
+    if !delivered {
+        // #205: the answer never reached a live connection — record no trust.
+        return Err(HostKeyError::NotRequested);
     }
+    if decision == HostKeyDecision::TrustOnce {
+        let mut s = state();
+        let hp = (entry.key.0.clone(), entry.key.1);
+        let list = s.session_trusted.entry(hp).or_default();
+        if !list.contains(&entry.key.2) {
+            list.push(entry.key.2.clone());
+        }
+    }
+    Ok(())
 }
 
 /// Prompts the user to confirm an unknown host key before authentication proceeds.
@@ -304,6 +305,40 @@ mod tests {
             answer(req_id, HostKeyDecision::TrustOnce),
             Err(HostKeyError::NotRequested)
         ));
+
+        reset_state();
+    }
+
+    /// #205: a TrustOnce answer whose waiter is already gone must not record
+    /// session trust — the decision never reached a live connection.
+    #[tokio::test]
+    async fn trust_once_is_not_recorded_when_waiter_is_gone() {
+        let _guard = TEST_LOCK.lock().await;
+        reset_state();
+        let (tx, mut rx) = mpsc::channel(4);
+        register_prompter(tx);
+
+        let task = tokio::spawn(async {
+            confirm_unknown("gone.test", 22, "ED25519", "SHA256:fp-gone").await
+        });
+        let evt = rx
+            .recv()
+            .await
+            .expect("expected HostKeyVerificationRequired");
+        let req_id = match evt {
+            CoreEvent::HostKeyVerificationRequired { request_id, .. } => request_id,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        // Abort the waiter so its oneshot receiver drops before we answer.
+        task.abort();
+        let _ = task.await;
+
+        let res = answer(req_id, HostKeyDecision::TrustOnce);
+        assert!(matches!(res, Err(HostKeyError::NotRequested)));
+        let trusted = state()
+            .session_trusted
+            .contains_key(&(String::from("gone.test"), 22));
+        assert!(!trusted, "undelivered TrustOnce must not be remembered");
 
         reset_state();
     }
