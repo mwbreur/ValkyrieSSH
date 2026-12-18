@@ -56,8 +56,9 @@
 //!   `KeystoreBridge.kt` catches KeyPermanentlyInvalidatedException, raises a
 //!   @Volatile flag and RETHROWS; the Rust backend clears the pending exception (JNI
 //!   spec ch. 2) and reads `wasLastOperationInvalidated` back via [`SIG_WAS_INVALIDATED`]
-//!   to raise [`SecretStoreFailure::KeystoreInvalidated`]. Nothing collapses to
-//!   false/null silently.
+//!   to raise [`SecretStoreFailure::KeystoreInvalidated`]. The readback itself is
+//!   tri-state (#205): flagged / unflagged / unknown — a failed readback is never
+//!   collapsed to "not invalidated". Nothing collapses to false/null silently.
 //! - Startup injection (§3.1, docs/design/mobile-companion.md): MainActivity.onCreate
 //!   calls `KeystoreBridge.nativeInit(applicationContext)` (wired into the scaffold by
 //!   `.github/workflows/android.yml`); the JNI trampoline in
@@ -112,6 +113,44 @@ impl SecretStoreError {
             SecretStoreFailure::KeystoreInvalidated
         } else {
             SecretStoreFailure::Backend
+        }
+    }
+}
+
+/// Tri-state outcome of the invalidation-flag readback (#172a / #205).
+///
+/// After a Java exception the Android backend reads Kotlin's
+/// `wasLastOperationInvalidated` to decide between typed re-enrolment (flagged),
+/// generic backend failure (unflagged), or an explicitly unclassified outcome (the
+/// readback itself failed). Collapsing the third state into "not invalidated" hid a
+/// possible KeyPermanentlyInvalidatedException behind a generic `Backend` error and
+/// steered recovery to retry instead of re-enrolment (#205) — so the three outcomes
+/// stay distinct. Platform-neutral like [`SecretStoreFailure`], so host tests
+/// exercise it without a device; the Android backend feeds its JNI result chain
+/// through [`InvalidationReadback::from_answer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvalidationReadback {
+    /// The flag channel definitively answered `true`: the failed op hit
+    /// KeyPermanentlyInvalidatedException — typed re-enrolment signal.
+    Flagged,
+    /// The flag channel definitively answered `false`: the Java exception was not an
+    /// invalidation — generic backend failure.
+    Unflagged,
+    /// The readback itself failed outright (class lookup, JNI call or jvalue
+    /// conversion error). Distinct from a definitive "not invalidated": neither
+    /// recovery path is proven — never guess (#205).
+    Unknown,
+}
+
+impl InvalidationReadback {
+    /// Classify the raw flag-channel outcome. `Ok(true)`/`Ok(false)` are definitive
+    /// JVM answers; any error of the readback maps to [`InvalidationReadback::Unknown`],
+    /// never to "not invalidated".
+    pub fn from_answer(answer: &Result<bool, String>) -> Self {
+        match answer {
+            Ok(true) => Self::Flagged,
+            Ok(false) => Self::Unflagged,
+            Err(_) => Self::Unknown,
         }
     }
 }
@@ -223,6 +262,18 @@ pub const SIG_NATIVE_INIT: &str = "(Landroid/content/Context;)V";
 /// Invalidation flag readback (#172a) — Kotlin `fun wasLastOperationInvalidated(): Boolean`.
 pub const SIG_WAS_INVALIDATED: &str = "()Z";
 
+/// Background-sync JNI surface (#169 remainder / #182; pinned per #205) — Kotlin
+/// `object BackgroundSync` (mobile/android/sync/BackgroundSync.kt), implemented by
+/// the trampoline in crates/valkyriessh-gui/src/android_init.rs. Its single
+/// @JvmStatic export returns the 0=skipped / 1=ran / 2=failed codes SyncWorker.kt
+/// maps onto WorkManager success/retry. The constants exist so the sync test pins
+/// the whole surface against the Kotlin source and the Rust export.
+pub const BACKGROUND_SYNC_JNI_CLASS: &str = "dev/valkyruessh/mobile/BackgroundSync";
+
+/// Descriptor of `@JvmStatic external fun nativeRunOnce(): Int` — no parameters, JVM
+/// `int` return.
+pub const SIG_NATIVE_RUN_ONCE: &str = "()I";
+
 #[cfg(target_os = "android")]
 pub mod android {
     use jni::errors::Error as JniError;
@@ -321,8 +372,10 @@ pub mod android {
         /// one is pending — then read the Kotlin flag channel
         /// (`wasLastOperationInvalidated`). A flagged op means
         /// KeyPermanentlyInvalidatedException → typed recovery signal; unflagged Java
-        /// exceptions fall back to the generic backend error. Never silent, never
-        /// "absent", never a guess.
+        /// exceptions fall back to the generic backend error. The readback itself is
+        /// tri-state (#205): when the flag channel cannot be read at all, the outcome
+        /// is explicitly UNCLASSIFIED — never collapsed to "not invalidated". Never
+        /// silent, never "absent", never a guess.
         fn classify_java_failure(
             op: &str,
             e: JniError,
@@ -336,8 +389,11 @@ pub mod android {
             if env.exception_clear().is_err() {
                 return from_jni(op, e);
             }
-            let flagged = Self::bridge_class(env)
-                .ok()
+            // Tri-state readback (#205): keep the flag-channel call's error so an
+            // outright failed readback stays distinct from a definitive "not
+            // invalidated" answer. jni errors describe JNI-level failures only —
+            // never secret material (contract 3).
+            let answer = Self::bridge_class(env)
                 .and_then(|class| {
                     env.call_static_method(
                         &class,
@@ -345,17 +401,27 @@ pub mod android {
                         super::SIG_WAS_INVALIDATED,
                         &[],
                     )
-                    .ok()
-                    .and_then(|value| value.z().ok())
+                    .and_then(|value| value.z())
                 })
-                .unwrap_or(false);
-            if flagged {
-                super::SecretStoreError::backend(format!(
+                .map_err(|e| e.to_string());
+            match InvalidationReadback::from_answer(&answer) {
+                InvalidationReadback::Flagged => super::SecretStoreError::backend(format!(
                     "{op}: KeyPermanentlyInvalidatedException — keystore key permanently \
                      invalidated (flag handshake, #172a); explicit re-enrolment required"
-                ))
-            } else {
-                from_jni(op, e)
+                )),
+                InvalidationReadback::Unflagged => from_jni(op, e),
+                // The readback itself failed: neither recovery path is proven. This
+                // must not read as "not invalidated", or a genuine
+                // KeyPermanentlyInvalidatedException would steer recovery to retry
+                // instead of re-enrolment (#205).
+                InvalidationReadback::Unknown => {
+                    let reason = answer.as_ref().err().map(String::as_str).unwrap_or("unavailable");
+                    super::SecretStoreError::backend(format!(
+                        "{op}: Java exception but the invalidation-flag readback failed \
+                         ({reason}) — outcome unclassified; neither re-enrolment nor plain \
+                         retry is proven"
+                    ))
+                }
             }
         }
 
@@ -588,6 +654,37 @@ mod tests {
         assert_eq!(generic.failure(), SecretStoreFailure::Backend);
     }
 
+    /// Issue #205: the invalidation-flag readback keeps three DISTINCT outcomes — a
+    /// definitive "not invalidated" answer and an outright failed readback are not the
+    /// same thing. Collapsing them (the old `.ok().and_then(..).unwrap_or(false)`) hid
+    /// a possible KeyPermanentlyInvalidatedException behind a generic Backend error.
+    #[test]
+    fn invalidation_readback_is_tri_state_not_collapsed() {
+        // (a) definitive "yes" — typed re-enrolment signal path.
+        let flagged: Result<bool, String> = Ok(true);
+        assert_eq!(
+            InvalidationReadback::from_answer(&flagged),
+            InvalidationReadback::Flagged
+        );
+        // (b) definitive "no" — generic backend failure path.
+        let unflagged: Result<bool, String> = Ok(false);
+        assert_eq!(
+            InvalidationReadback::from_answer(&unflagged),
+            InvalidationReadback::Unflagged
+        );
+        // (c) readback failed outright (class lookup / JNI call / jvalue conversion):
+        //     explicitly unclassified — never collapsed to Unflagged.
+        let failed: Result<bool, String> = Err("JNI error: ExceptionCheck".to_string());
+        assert_eq!(
+            InvalidationReadback::from_answer(&failed),
+            InvalidationReadback::Unknown
+        );
+        // Pairwise distinct: no two outcomes share a variant.
+        assert_ne!(InvalidationReadback::Flagged, InvalidationReadback::Unflagged);
+        assert_ne!(InvalidationReadback::Unflagged, InvalidationReadback::Unknown);
+        assert_ne!(InvalidationReadback::Flagged, InvalidationReadback::Unknown);
+    }
+
     /// Issue #172 deliverable: the biometric user-auth gate stays OPT-IN. Flipping
     /// `BIOMETRIC_GATE_ENABLED` in KeystoreBridge.kt is a phase-5 decision point and
     /// must fail this test until that decision is made deliberately.
@@ -637,6 +734,16 @@ mod tests {
     /// Embedded so host CI can verify it stays in sync with the Rust side.
     const KEYSTORE_BRIDGE_KT: &str =
         include_str!("../../../mobile/android/keystore/KeystoreBridge.kt");
+
+    /// Kotlin trigger for OS-scheduled background sync (#169 remainder / #182; pinned
+    /// per #205 — nothing used to pin `BackgroundSync.nativeRunOnce` against it).
+    const BACKGROUND_SYNC_KT: &str =
+        include_str!("../../../mobile/android/sync/BackgroundSync.kt");
+
+    /// The Rust trampoline implementing the BackgroundSync export (#205 pin target):
+    /// its `#[no_mangle]` symbol must match the Kotlin-derived JNI name.
+    const ANDROID_INIT_RS: &str =
+        include_str!("../../../crates/valkyriessh-gui/src/android_init.rs");
 
     /// Map a Kotlin type from the bridge's signatures to its JNI descriptor.
     /// Only the small closed set the bridge uses is legal; anything else fails
@@ -771,5 +878,96 @@ mod tests {
         assert!(kt.contains("private var lastInvalidated = false"));
         // §3.1 startup-injection entry point: external (Rust-implemented), Unit-returning.
         assert!(kt.contains("external fun nativeInit(context: Context): Unit"));
+    }
+
+    /// Issue #205 JNI-boundary pin (BackgroundSync leg): nothing used to pin
+    /// `nativeRunOnce` against `mobile/android/sync/BackgroundSync.kt`, so a future
+    /// Kotlin edit would surface only as an on-device UnsatisfiedLinkError — the exact
+    /// class both historical JNI bugs were. This derives class name and descriptor
+    /// from the Kotlin side INDEPENDENTLY of the Rust constants, then pins both
+    /// against the trampoline source, mirroring `keystore_bridge_kotlin_matches_jni_contract`.
+    #[test]
+    fn background_sync_kotlin_matches_jni_contract() {
+        // 1) Class identity: `package X` + top-level `object Y` must produce exactly
+        //    BACKGROUND_SYNC_JNI_CLASS (slashes, not dots).
+        let mut package = None;
+        let mut object_name = None;
+        for line in BACKGROUND_SYNC_KT.lines() {
+            if let Some(p) = line.strip_prefix("package ") {
+                package = Some(p.trim().to_string());
+           } else if let Some(o) = line.strip_prefix("object ") {
+                object_name = Some(o.trim().trim_end_matches('{').trim().to_string());
+            }
+        }
+        let pkg = package.expect("BackgroundSync.kt declares a package");
+        let obj = object_name.expect("BackgroundSync.kt declares an object");
+        assert_eq!(
+            format!("{}/{}", pkg.replace('.', "/"), obj),
+            BACKGROUND_SYNC_JNI_CLASS
+        );
+
+        // 2) Descriptor: `@JvmStatic external fun nativeRunOnce(): Int` must rebuild to
+        //    exactly SIG_NATIVE_RUN_ONCE.
+        let lines: Vec<&str> = BACKGROUND_SYNC_KT.lines().collect();
+        let mut descriptor: Option<&str> = None;
+        for (i, line) in lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            let Some(rest) = trimmed.strip_prefix("external fun nativeRunOnce") else {
+                continue;
+            };
+            assert!(
+                i > 0 && lines[i - 1].trim_start().starts_with("@JvmStatic"),
+                "nativeRunOnce must carry @JvmStatic — the Rust side exports it as a static JNI symbol"
+            );
+            let after = rest.trim_start();
+            let open = after.find('(').expect("parameter list");
+            let close = after.find(')').expect("closing paren");
+            assert!(
+                after[1..close].trim().is_empty(),
+                "nativeRunOnce must keep zero JVM parameters — its descriptor is pinned"
+            );
+            let ret = after[close + 1..]
+                .trim_start()
+                .strip_prefix(':')
+                .expect("return type")
+                .split_whitespace()
+                .next()
+                .expect("return type token");
+            // JVM `int` — the 0/1/2 outcome codes SyncWorker.kt maps to success/retry.
+            assert_eq!(
+                ret, "Int",
+                "nativeRunOnce must keep returning Int (0=skipped / 1=ran / 2=failed)"
+            );
+            descriptor = Some("()I");
+        }
+        assert_eq!(
+            descriptor,
+            Some(SIG_NATIVE_RUN_ONCE),
+            "BackgroundSync.kt must declare `external fun nativeRunOnce(): Int`"
+        );
+
+        // 3) Symbol pin: the mangled JNI name derived from the Kotlin side must exist as
+        //    a #[no_mangle] export in the Rust trampoline — a missing or renamed export
+        //    surfaces only as an on-device UnsatisfiedLinkError.
+        let symbol = format!(
+            "Java_{}_{}",
+            BACKGROUND_SYNC_JNI_CLASS.replace('/', "_"),
+            "nativeRunOnce"
+        );
+        let rs_lines: Vec<&str> = ANDROID_INIT_RS.lines().collect();
+        let mut exported = false;
+        for (i, line) in rs_lines.iter().enumerate() {
+            if line.contains(&symbol) {
+                assert!(
+                    i > 0 && rs_lines[i - 1].trim_start().starts_with("#[no_mangle]"),
+                    "{symbol} must be a #[no_mangle] export — without the attribute the JVM never binds it"
+                );
+                exported = true;
+            }
+        }
+        assert!(
+            exported,
+            "the Rust trampoline must export {symbol} (derived from the Kotlin class + method)"
+        );
     }
 }
