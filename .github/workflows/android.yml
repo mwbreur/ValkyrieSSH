@@ -62,12 +62,16 @@ jobs:
         run: cargo build -p valkyriessh-core --target aarch64-linux-android --example mobile_spike
 
   android-apk:
-    # Issue #171 hardening: this job decodes the release keystore secret. Only
-    # trusted pushes (main + tags) may touch it — pull_request events are skipped
-    # entirely, so untrusted PR code never sees signing material. (GitHub also
-    # withholds secrets from fork PRs, but the explicit skip makes that moot.)
+    # Issue #171 hardening: this job decodes the release keystore secret — but
+    # since #205 only TAG pushes ever see it: the signing step carries a
+    # step-level `if: startsWith(github.ref, 'refs/tags/')`, and GitHub
+    # materializes a step's secrets env when the step STARTS, so gating inside
+    # the script would still expose the values on main pushes. pull_request
+    # events skip the job entirely (untrusted PR code never gets near signing
+    # material; GitHub also withholds secrets from fork PRs). Main pushes keep
+    # a sideloadable DEBUG-signed APK artifact — no secrets in that path.
     if: github.event_name == 'push'
-    name: Android release APK (aarch64, sideloadable)
+    name: Android APK (aarch64 — signed release on tags, debug on main)
     # Issue #96 phase 3: installable APK for the arm64-v8a proof-on-device step.
     # Builds the RELEASE variant (opt-level 3, thin LTO, stripped .so per
     # [profile.release]) signed with the stable sideload key below — not a
@@ -216,7 +220,10 @@ jobs:
           fi
           grep -qF 'BackgroundSync.schedule' "$MA" || { echo "schedule wiring failed"; exit 1; }
 
-      # Release signing: an unsigned release APK is not installable. Decode the
+      # Release signing: TAG PUSHES ONLY (#205) — an unsigned release APK is not
+      # installable, but only tagged builds are ever signed; main pushes get the
+      # debug variant instead and this step (with all three secrets) never runs.
+      # Decode the
       # STABLE sideload key from the repo secret into RUNNER_TEMP and wire it
       # into the generated scaffold by appending an additive android{} block
       # (Kotlin DSL merges repeated extension configuration). Paths and
@@ -230,7 +237,8 @@ jobs:
       # / VSK_ANDROID_KEY_PASSWORD) — no password literals in tracked source —
       # and are never echoed back into logs. Rotation procedure that keeps the
       # SAME certificate (installed apps can still upgrade): docs/android-signing.md.
-      - name: Wire release signing into scaffold
+      - name: Wire release signing into scaffold (tag pushes only, #205)
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           KEYSTORE_B64: ${{ secrets.VSK_ANDROID_RELEASE_KEYSTORE }}
           KEY_STORE_PASSWORD: ${{ secrets.VSK_ANDROID_KEY_STORE_PASSWORD }}
@@ -272,14 +280,19 @@ jobs:
       # Tauri 2.13's gradle plugin refuses standalone `gradlew assembleRelease`
       # (it needs the CLI options server), so the tauri CLI drives the build;
       # the release flag name is probed from --help so one command spans 2.x.
-      - name: Build RELEASE APK (aarch64, signed)
+      # Tag pushes build the signed RELEASE variant (#205); main pushes build
+      # the DEBUG variant — same scaffold wiring, no signing material anywhere.
+      - name: Build APK (aarch64 — release on tags, debug on main)
         working-directory: crates/valkyriessh-gui
         run: |
-          if cargo tauri android build --help 2>&1 | grep -q -- '--release'; then
-            REL="--release"
-          else
-            REL=""
-          fi
+          REL=""
+          case "$GITHUB_REF" in
+            refs/tags/*)
+              if cargo tauri android build --help 2>&1 | grep -q -- '--release'; then
+                REL="--release"
+              fi
+              ;;
+          esac
           cargo tauri android build $REL --target aarch64
           find gen/android/app/build/outputs -name '*.apk' -exec ls -la {} \;
           echo "=== launcher icon resources in scaffold ==="
@@ -289,29 +302,46 @@ jobs:
 
       # Ship it under a human name: Valkyriessh(<workspace version>).apk — the
       # version comes from Cargo.toml so every bump renames automatically.
-      # Release output ONLY: a debug APK here would silently masquerade as the
-      # release build, so fail loudly instead of falling back.
-      - name: Package Valkyriessh(version).apk (release)
+      # Tag pushes package the RELEASE output ONLY (a debug APK must never
+      # masquerade as the release build — fail loudly instead of falling back);
+      # main pushes package the DEBUG output under an explicit -debug name (#205).
+      - name: Package APK (release on tags, debug-named on main)
         run: |
           VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           mkdir -p apk-out
-          SRC=$(ls crates/valkyriessh-gui/gen/android/app/build/outputs/apk/universal/release/*.apk 2>/dev/null | head -1)
-          if [ -z "$SRC" ]; then
-            echo "NO RELEASE APK produced — all outputs:"
-            find crates/valkyriessh-gui/gen/android/app/build/outputs -type f || true
-            exit 1
-          fi
-          cp "$SRC" "apk-out/Valkyriessh(${VER}).apk"
+          case "$GITHUB_REF" in
+            refs/tags/*)
+              SRC=$(ls crates/valkyriessh-gui/gen/android/app/build/outputs/apk/universal/release/*.apk 2>/dev/null | head -1)
+              if [ -z "$SRC" ]; then
+                echo "NO RELEASE APK produced — all outputs:"
+                find crates/valkyriessh-gui/gen/android/app/build/outputs -type f || true
+                exit 1
+              fi
+              cp "$SRC" "apk-out/Valkyriessh(${VER}).apk"
+              ;;
+            *)
+              SRC=$(ls crates/valkyriessh-gui/gen/android/app/build/outputs/apk/universal/debug/*.apk 2>/dev/null | head -1)
+              if [ -z "$SRC" ]; then
+                echo "NO DEBUG APK produced — all outputs:"
+                find crates/valkyriessh-gui/gen/android/app/build/outputs -type f || true
+                exit 1
+              fi
+              cp "$SRC" "apk-out/Valkyriessh-debug(${VER}).apk"
+              ;;
+          esac
           ls -la apk-out
 
       # Issue #171: prove WHICH certificate signed the APK, and fail on mismatch.
+      # Tag pushes only (#205): the debug APK carries the public debug key, so
+      # fingerprint enforcement is meaningless there — this step never runs.
       # Only public digests are printed — no key material, no passwords. Set the
       # repo variable VSK_ANDROID_RELEASE_CERT_SHA256 (Settings → Secrets and
       # variables → Variables) to enforce; while unset this step records the
       # digest as a workflow notice instead of blocking.
       # Issue #200: apksigner is taken from the pinned build-tools installed by
       # the NDK step above — absence fails loudly instead of skipping.
-      - name: Verify release signing certificate (public digest only)
+      - name: Verify release signing certificate (public digest only, tag pushes)
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           EXPECTED_SHA256: ${{ vars.VSK_ANDROID_RELEASE_CERT_SHA256 }}
         run: |
@@ -343,10 +373,18 @@ jobs:
             echo "::notice::VSK_ANDROID_RELEASE_CERT_SHA256 repo variable not set — record this digest and set it to enforce (#171)"
           fi
 
-      - name: Upload release APK
+      - name: Upload signed release APK (tag pushes)
+        if: startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: valkyriessh-release-apk-aarch64
+          path: apk-out/*.apk
+
+      - name: Upload debug APK (main pushes — sideload for on-device proof)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: valkyriessh-debug-apk-aarch64
           path: apk-out/*.apk
 
       # Tag pushes only: attach the signed APK to the GitHub release so it shows
