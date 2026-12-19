@@ -25,6 +25,13 @@ pub struct AppConfig {
     /// Security-sensitive opt-ins (issue #59). Holds the master switch that gates
     /// sudo auto-fill; default off — see [`SecurityConfig`].
     pub security: SecurityConfig,
+    /// Optional scheduled fleet scans (#223, phase F4 of #189). Off by default so
+    /// configs written by older versions stay valid and behaviour-neutral. Entries
+    /// are secret-free by construction — label + optional host tag + interval only;
+    /// no command, key path or password exists in this section (enforced by tests
+    /// below). Scans run while the app is open; nothing fires from an OS scheduler.
+    /// See `docs/design/fleet-operations.md` §6.
+    pub schedules: ScheduleConfig,
 }
 
 /// Security-sensitive opt-in behaviors. Every field defaults to false, so a
@@ -699,6 +706,108 @@ pub fn save_cloud_sync_config(cloud_sync: &CloudSyncConfig) -> anyhow::Result<()
     persist_config(move |config| config.cloud_sync = cloud_sync)
 }
 
+// ---------------------------------------------------------------------------
+// Scheduled fleet scans (#223, phase F4 of #189)
+// ---------------------------------------------------------------------------
+
+/// Minimum interval between scheduled scans. Anything shorter is almost
+/// certainly a typo, and hammering SSH auth every few seconds is not what this
+/// feature is for; such entries are dropped (with the reason shown in the UI)
+/// rather than failing config load.
+pub const MIN_SCHEDULE_INTERVAL_SECS: u64 = 60;
+
+/// Optional recurring scheduled scans (#223). Off by default so configs written
+/// by older versions stay valid and behaviour-neutral — nothing is scanned until
+/// the section AND each entry are opted in. Lifecycle decision (design doc §6):
+/// scans run while the app is open; there is no OS scheduler and no stored
+/// credential involved anywhere in this path.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleConfig {
+    /// Master switch for scheduled scans; off unless explicitly enabled.
+    pub enabled: bool,
+    /// The schedule definitions. Secret-free by construction — see [`ScheduleEntry`].
+    pub entries: Vec<ScheduleEntry>,
+}
+
+/// One recurring scan definition. Deliberately carries no command, key path or
+/// password: scheduled work is always the read-only fleet health scan over the
+/// hosts matching `host_tag` (`None` = all saved hosts). The approval-gated
+/// operation path (#222) is unreachable from a schedule by type, not by policy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleEntry {
+    /// Human-readable label; also the bookkeeping identity for "last run".
+    pub label: String,
+    /// Optional exact-match host tag narrowing the scope; mirrors the dashboard rule.
+    pub host_tag: Option<String>,
+    /// Seconds between runs; at least [`MIN_SCHEDULE_INTERVAL_SECS`].
+    pub interval_secs: u64,
+    /// Per-entry on/off. Defaults to true — a listed entry is meant to run; the
+    /// section-level `enabled` still gates everything.
+    pub enabled: bool,
+}
+
+impl Default for ScheduleEntry {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            host_tag: None,
+            // 0 is below the minimum on purpose: an entry without an explicit
+            // interval is a typo and gets dropped by sanitize, not guessed at.
+            interval_secs: 0,
+            enabled: true,
+        }
+    }
+}
+
+impl ScheduleEntry {
+    /// Whether this entry is well-formed enough to run. Empty labels and
+    /// sub-minimum intervals are treated as typos (see [`sanitize_schedule_entries`]).
+    pub fn is_valid(&self) -> bool {
+        !self.label.trim().is_empty() && self.interval_secs >= MIN_SCHEDULE_INTERVAL_SECS
+    }
+}
+
+/// Split entries into (kept, dropped-with-reasons) so the fleet screen can show
+/// broken config instead of silently ignoring it.
+pub fn sanitize_schedule_entries(
+    entries: &[ScheduleEntry],
+) -> (Vec<ScheduleEntry>, Vec<(String, String)>) {
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for entry in entries {
+        if entry.is_valid() {
+            kept.push(entry.clone());
+        } else {
+            let label = if entry.label.trim().is_empty() {
+                "(unnamed)".to_string()
+            } else {
+                entry.label.clone()
+            };
+            dropped.push((
+                label,
+                format!("interval must be at least {} s", MIN_SCHEDULE_INTERVAL_SECS),
+            ));
+        }
+    }
+    (kept, dropped)
+}
+
+/// Whether a schedule should fire now. A never-fired schedule counts from
+/// `launch`, so the first run happens one interval after app start — several
+/// schedules defined never produce a startup burst. After firing, the next due
+/// time is one interval after the last fire. Pure: `now` is a parameter, so
+/// tests drive it with synthetic instants.
+pub fn schedule_is_due(
+    last_fire: Option<std::time::Instant>,
+    launch: std::time::Instant,
+    interval_secs: u64,
+    now: std::time::Instant,
+) -> bool {
+    now >= last_fire.unwrap_or(launch) + std::time::Duration::from_secs(interval_secs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1121,5 +1230,104 @@ mod tests {
         let text = toml::to_string(&on).expect("serializes");
         let back: AppConfig = toml::from_str(&text).expect("round-trips");
         assert!(back.security.sudo_autofill_enabled);
+    }
+
+    // --- Scheduled fleet scans (#223) ----------------------------------------
+
+    #[test]
+    fn schedules_section_defaults_keep_old_configs_neutral() {
+        let cfg: AppConfig = toml::from_str("").expect("empty config parses");
+        assert!(!cfg.schedules.enabled);
+        assert!(cfg.schedules.entries.is_empty());
+    }
+
+    #[test]
+    fn schedule_config_round_trips_through_toml() {
+        let mut cfg = AppConfig::default();
+        cfg.schedules.enabled = true;
+        cfg.schedules.entries.push(ScheduleEntry {
+            label: "nightly".into(),
+            host_tag: Some("prod".into()),
+            interval_secs: 3600,
+            enabled: true,
+        });
+        let text = toml::to_string(&cfg).expect("serializes");
+        let back: AppConfig = toml::from_str(&text).expect("round-trips");
+        assert!(back.schedules.enabled);
+        assert_eq!(back.schedules.entries.len(), 1);
+        let e = &back.schedules.entries[0];
+        assert_eq!(e.label, "nightly");
+        assert_eq!(e.host_tag.as_deref(), Some("prod"));
+        assert_eq!(e.interval_secs, 3600);
+        assert!(e.enabled);
+    }
+
+    #[test]
+    fn schedule_entries_carry_no_secret_bearing_fields() {
+        // Scheduled work must stay read-only by construction: the serialized
+        // form of a fully populated entry may contain nothing else. If a
+        // command/key field is ever added to ScheduleEntry, this fails loudly.
+        let e = ScheduleEntry {
+            label: "l".into(),
+            host_tag: Some("t".into()),
+            interval_secs: 120,
+            enabled: true,
+        };
+        let text = toml::to_string(&e).expect("serializes");
+        for forbidden in ["command", "path", "password", "secret", "user", "key"] {
+            assert!(
+                !text.contains(forbidden),
+                "schedule entry serialization leaks `{forbidden}`: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_drops_typo_intervals_and_unnamed_entries() {
+        let entries = vec![
+            ScheduleEntry {
+                label: "ok".into(),
+                host_tag: None,
+                interval_secs: 60,
+                enabled: true,
+            },
+            ScheduleEntry {
+                label: "too-fast".into(),
+                host_tag: None,
+                interval_secs: 5,
+                enabled: true,
+            },
+            ScheduleEntry {
+                label: "  ".into(),
+                host_tag: None,
+                interval_secs: 900,
+                enabled: true,
+            },
+        ];
+        let (kept, dropped) = sanitize_schedule_entries(&entries);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].label, "ok");
+        assert_eq!(dropped.len(), 2);
+        assert_eq!(dropped[0].0, "too-fast");
+        assert_eq!(dropped[1].0, "(unnamed)");
+    }
+
+    #[test]
+    fn due_logic_fires_one_interval_after_launch_then_after_last_fire() {
+        let launch = std::time::Instant::now();
+        // Never fired: not due before one interval has elapsed …
+        assert!(!schedule_is_due(None, launch, 600, launch));
+        // … and due exactly at/after the first-interval boundary.
+        let later = launch + std::time::Duration::from_secs(601);
+        assert!(schedule_is_due(None, launch, 600, later));
+        // After firing, the clock restarts from the last fire.
+        let fired = launch + std::time::Duration::from_secs(600);
+        assert!(!schedule_is_due(Some(fired), launch, 600, later));
+        assert!(schedule_is_due(
+            Some(fired),
+            launch,
+            600,
+            fired + std::time::Duration::from_secs(600)
+        ));
     }
 }

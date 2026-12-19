@@ -104,11 +104,20 @@ writes to the remote host, AI-assistant integration (explicitly out unless user 
   persisted through the **allowlist pattern** (no credentials, redacted like
   `DiagnosticReport::redacted_text`).
 
-## 6. Phase F4 — schedules (tracked, deliberately last)
+## 6. Phase F4 — schedules (shipped, #223)
 
-Optional recurring scans stored in app config (secret-free), with manual runs always
-available. Requires a lifecycle decision (scan while app open only vs. OS-level
-scheduler) — parked until F1/F2 usage shows demand; #189 lists it as optional.
+**Lifecycle decision: scan while the app is open only.** No OS-level scheduler
+(no cron/launchd round-trip), so nothing runs unattended, no lifecycle plumbing or
+stored credentials are involved, and closing the app ends all scheduling. Optional
+recurring scans live in app config (`[schedules]`, secret-free by construction — a
+schedule entry is label + optional host tag + interval only; the approval-gated
+operation path from F3 is unreachable from a schedule by type). Rules: master switch
+off by default so old configs stay behaviour-neutral; entries with empty labels or
+intervals below the 60 s minimum are dropped with the reason shown in the fleet
+screen's schedules popup (`l`); a never-fired entry first runs one interval after
+launch, so defining several schedules never produces a startup burst; an in-flight
+scan defers due entries instead of overlapping. Manual runs (`r`) always remain
+available.
 
 ## 7. Acceptance-criteria map (#189)
 

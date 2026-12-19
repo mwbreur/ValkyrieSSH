@@ -89,6 +89,12 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState)
     if view.fleet_view.op_preview.is_some() {
         render_op_preview(frame, area, state, view);
     }
+
+    // Schedules popup (#223) floats the same way while open. Read-only view:
+    // nothing rendered here can start anything on its own.
+    if view.fleet_view.schedules_open {
+        render_schedules(frame, area, view);
+    }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState) {
@@ -357,6 +363,18 @@ fn detail_lines(r: &HostResult, view: &ViewState) -> Vec<Line<'static>> {
 /// Key handling for the fleet screen. Selection moves unclamped (render clamps)
 /// because the row count lives in `AppState`, not the view.
 pub fn handle_input(key: KeyEvent, view: &mut ViewState) -> Option<AppAction> {
+    // Schedules popup (#223): while open, keys belong to the popup — `l`,
+    // `Esc` or `q` close it; everything else is ignored. Read-only view: no
+    // key here can ever produce an action.
+    if view.fleet_view.schedules_open {
+        match key.code {
+            KeyCode::Char('l') | KeyCode::Esc | KeyCode::Char('q') => {
+                view.fleet_view.schedules_open = false;
+            }
+            _ => {}
+        }
+        return None;
+    }
     // Fleet-op preview popup (#222): while it is open, every key belongs to
     // the popup — j/k switch snippets, y/Enter confirm (twice for risky),
     // Esc/n backs out without running anything.
@@ -430,7 +448,113 @@ pub fn handle_input(key: KeyEvent, view: &mut ViewState) -> Option<AppAction> {
                 Some(AppAction::CancelFleetScan)
             }
         }
+        // Open the schedules popup (#223). While it is open the gate above
+        // swallows every key, so this arm only ever runs while it is closed.
+        KeyCode::Char('l') => {
+            view.fleet_view.schedules_open = true;
+            None
+        }
         _ => None,
+    }
+}
+
+/// Schedules popup (#223): what may run on its own, at which cadence and over
+/// which scope, plus any entries dropped as config typos. Pure rendering; the
+/// firing decision lives in `App::maybe_run_due_fleet_scans`.
+fn render_schedules(frame: &mut Frame, area: Rect, view: &ViewState) {
+    let fv = &view.fleet_view;
+    let muted = Style::default().fg(view.theme.text_muted);
+    let secondary = Style::default().fg(view.theme.text_secondary);
+
+    let mut lines = Vec::new();
+    if !fv.schedules_enabled {
+        lines.push(Line::styled(
+            "Scheduled scans are OFF.",
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        lines.push(Line::from(vec![
+            Span::styled("enable in config:", muted),
+            Span::raw("  [schedules] enabled = true"),
+        ]));
+    } else if fv.sched_entries.is_empty() {
+        lines.push(Line::styled(
+            "No schedules defined.",
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        lines.push(Line::from(vec![
+            Span::styled("add one in config:", muted),
+            Span::raw("  [[schedules.entries]]"),
+        ]));
+    } else {
+        let now = std::time::Instant::now();
+        for (i, entry) in fv.sched_entries.iter().enumerate() {
+            let last = fv.sched_last_fire.get(i).copied().flatten();
+            let last_txt = match last {
+                Some(t) => format!("{} ago", human_elapsed(now.saturating_duration_since(t))),
+                None => "never (first run one interval after launch)".to_string(),
+            };
+            let scope = entry.host_tag.as_deref().unwrap_or("all hosts");
+            let cadence = human_elapsed(std::time::Duration::from_secs(entry.interval_secs));
+            let mut spans = vec![
+                Span::styled(
+                    trunc(&entry.label, 18),
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  every {cadence} · {scope}"), muted),
+            ];
+            if !entry.enabled {
+                spans.push(Span::styled(
+                    " (off)",
+                    Style::default().fg(view.theme.text_warning),
+                ));
+            }
+            lines.push(Line::from(spans));
+            lines.push(Line::from(vec![Span::styled(
+                format!("  last: {last_txt}"),
+                muted,
+            )]));
+        }
+        for (label, why) in &fv.sched_dropped {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    trunc(label, 18),
+                    Style::default().fg(view.theme.text_warning),
+                ),
+                Span::styled(format!("  skipped — {why}"), muted),
+            ]));
+        }
+    }
+    lines.push(Line::styled(
+        "runs while ValkyrieSSH is open · manual scan via r · Esc closes",
+        secondary,
+    ));
+
+    let width = ((area.width as u32 * 7 / 10).clamp(34, area.width as u32)) as u16;
+    let height = (lines.len() as u16 + 2).clamp(6, area.height.saturating_sub(2));
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Scheduled scans ");
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+}
+
+/// Compact duration for schedule labels ("15 m", "2 h 30 m", "3 d").
+fn human_elapsed(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 {
+        format!("{secs} s")
+    } else if secs < 3600 {
+        format!("{} m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{} h {} m", secs / 3600, (secs % 3600) / 60)
+    } else {
+        format!("{} d", secs / 86_400)
     }
 }
 

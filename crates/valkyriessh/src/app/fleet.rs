@@ -1,14 +1,17 @@
 //! Fleet health matrix screen logic (#220 — F1 of #189).
 //!
-//! Manual-run only, per the design doc's decision: a scan starts on an
-//! explicit key press over the hosts currently in scope (dashboard tag filter
-//! included), and can be cancelled in flight. Cancellation goes through a
+//! Scans start on an explicit key press over the hosts currently in scope
+//! (dashboard tag filter included) and can be cancelled in flight; since #223
+//! an opt-in schedule may also start one while the app is open (config-only,
+//! secret-free — see `maybe_run_due_fleet_scans`). Cancellation goes through a
 //! `watch` channel that the engine turns into [`HostState::Cancelled`] for
 //! every host that had not reported yet — nothing is silently dropped.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::watch;
+use valkyriessh_core::config::app_config::schedule_is_due;
 use valkyriessh_core::config::snippets::{Snippet, SnippetRisk};
 use valkyriessh_core::ssh::client::Host;
 use valkyriessh_core::ssh::client::{check_fleet_op_approval, FleetOpApproval};
@@ -33,6 +36,18 @@ pub struct FleetView {
     pub op_preview: Option<FleetOpPreview>,
     /// Live cancel handle for an in-flight operation; `None` while idle.
     pub op_cancel_tx: Option<watch::Sender<bool>>,
+    /// Per-entry last-fire instants for scheduled scans (#223), parallel to the
+    /// sanitized schedule entries; `None` = never fired (counts from app launch).
+    /// Main-thread only, like every other view field.
+    pub sched_last_fire: Vec<Option<Instant>>,
+    /// Startup snapshot of the `[schedules]` config section (#223): master
+    /// switch, kept entries, and dropped-with-reason pairs. Config is fixed for
+    /// the session (no TUI settings screen), so this never goes stale.
+    pub schedules_enabled: bool,
+    pub sched_entries: Vec<valkyriessh_core::config::app_config::ScheduleEntry>,
+    pub sched_dropped: Vec<(String, String)>,
+    /// Whether the schedules popup is open (`l` on the fleet screen toggles).
+    pub schedules_open: bool,
 }
 
 /// The hosts a fleet scan would cover right now: everything the dashboard's
@@ -116,16 +131,33 @@ pub fn history_summary_from(
 }
 
 impl App {
-    /// Start a manual fleet scan over the current host scope (#220). The
-    /// engine call runs in a background task; results land in
-    /// `AppState.fleet_report` for the UI to render.
+    /// Start a manual fleet scan over the current host scope (#220): the
+    /// dashboard tag filter decides scope, so what gets scanned is always what
+    /// the fleet screen shows. The engine call runs in a background task;
+    /// results land in `AppState.fleet_report` for the UI to render.
     pub(crate) async fn start_fleet_scan(&mut self) {
+        let tag = self.view.host_list.tag_filter.clone();
+        self.start_fleet_scan_scoped(tag, None).await;
+    }
+
+    /// The scan engine behind both manual runs and due scheduled scans (#223).
+    /// `tag` overrides the scope (`None` = all saved hosts); `note` labels the
+    /// status line so a scheduled run is visibly distinct from a key press.
+    /// Read-only by construction: this path can only ever probe, never execute.
+    pub(crate) async fn start_fleet_scan_scoped(
+        &mut self,
+        tag: Option<String>,
+        note: Option<String>,
+    ) {
         let hosts = {
             let state = self.state.read().await;
-            fleet_targets(&state.hosts, self.view.host_list.tag_filter.as_deref())
+            fleet_targets(&state.hosts, tag.as_deref())
         };
         if hosts.is_empty() {
-            self.view.status_message = Some("No saved hosts in scope to scan".to_string());
+            self.view.status_message = Some(match note {
+                Some(label) => format!("Scheduled scan ({label}): no saved hosts in scope"),
+                None => "No saved hosts in scope to scan".to_string(),
+            });
             return;
         }
 
@@ -149,11 +181,13 @@ impl App {
             guard.fleet_running = false;
         });
 
-        self.view.status_message = Some(format!(
-            "Scanning {} host{}… (x to cancel)",
-            scope_count,
-            if scope_count == 1 { "" } else { "s" }
-        ));
+        let hosts_word = if scope_count == 1 { "" } else { "s" };
+        self.view.status_message = Some(match note {
+            Some(label) => format!(
+                "Scheduled scan ({label}): scanning {scope_count} host{hosts_word}… (x to cancel)"
+            ),
+            None => format!("Scanning {scope_count} host{hosts_word}… (x to cancel)"),
+        });
     }
 
     /// Signal an in-flight scan to stop. Hosts that had not reported yet come
@@ -164,6 +198,54 @@ impl App {
             let _ = tx.send(true);
             self.view.status_message = Some("Cancelling fleet scan…".to_string());
         }
+    }
+
+    /// Fire due scheduled fleet scans (#223). Called from the event loop's Tick
+    /// branch. Deferral rules: master switch off → nothing; an in-flight scan
+    /// owns the single scan slot → retry on a later tick (the entry stays due
+    /// because its last-fire timestamp never moved). At most one schedule fires
+    /// per tick, so stacked dues surface one at a time instead of as a burst.
+    /// Scheduled work is always this read-only scan — `ScheduleEntry` carries no
+    /// command to run, by type not by policy.
+    pub(crate) async fn maybe_run_due_fleet_scans(&mut self) {
+        if !self.view.fleet_view.schedules_enabled || self.view.fleet_view.sched_entries.is_empty()
+        {
+            return;
+        }
+        let busy = { self.state.read().await.fleet_running };
+        if busy {
+            return;
+        }
+        let count = self.view.fleet_view.sched_entries.len();
+        if self.view.fleet_view.sched_last_fire.len() < count {
+            self.view.fleet_view.sched_last_fire.resize(count, None);
+        }
+        let now = Instant::now();
+        let due = self
+            .view
+            .fleet_view
+            .sched_entries
+            .iter()
+            .enumerate()
+            .position(|(i, entry)| {
+                entry.enabled
+                    && schedule_is_due(
+                        self.view.fleet_view.sched_last_fire[i],
+                        self.launched_at,
+                        entry.interval_secs,
+                        now,
+                    )
+            });
+        let Some(idx) = due else {
+            return;
+        };
+        // Snapshot the entry before the mutable calls below re-borrow the view.
+        let (tag, label) = {
+            let entry = &self.view.fleet_view.sched_entries[idx];
+            (entry.host_tag.clone(), entry.label.clone())
+        };
+        self.view.fleet_view.sched_last_fire[idx] = Some(now);
+        self.start_fleet_scan_scoped(tag, Some(label)).await;
     }
 
     /// Open the fleet-op preview popup over the saved snippets (#222). Opens
@@ -409,5 +491,85 @@ mod tests {
         // One chatty host cannot bloat the log past the cap.
         assert_eq!(outputs[0].1.chars().count(), 2_000);
         assert_eq!(outputs[2].1, "partial");
+    }
+
+    // --- Scheduled fleet scans (#223) ----------------------------------------
+
+    fn sched(
+        label: &str,
+        interval_secs: u64,
+    ) -> valkyriessh_core::config::app_config::ScheduleEntry {
+        valkyriessh_core::config::app_config::ScheduleEntry {
+            label: label.to_string(),
+            host_tag: None,
+            interval_secs,
+            enabled: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_never_fired_schedule_waits_one_interval_before_its_first_run() {
+        let mut app = App::default();
+        app.view.fleet_view.schedules_enabled = true;
+        app.view.fleet_view.sched_entries.push(sched("nightly", 60));
+        // Fresh launch: nothing is due yet, so no scan and no status noise.
+        app.maybe_run_due_fleet_scans().await;
+        assert!(app.view.status_message.is_none());
+        assert!(!{ app.state.read().await.fleet_running });
+    }
+
+    #[tokio::test]
+    async fn a_due_schedule_reaches_the_scan_path_with_its_label() {
+        let mut app = App::default();
+        app.view.fleet_view.schedules_enabled = true;
+        app.view.fleet_view.sched_entries.push(sched("nightly", 60));
+        // Backdate the last fire past the interval: now due. No saved hosts, so
+        // the scoped path reports the scheduled label instead of spawning —
+        // proof the scheduler reached the engine entry point with its note.
+        app.view
+            .fleet_view
+            .sched_last_fire
+            .push(Some(Instant::now() - std::time::Duration::from_secs(61)));
+        app.maybe_run_due_fleet_scans().await;
+        assert!(app
+            .view
+            .status_message
+            .as_deref()
+            .is_some_and(|m| m.contains("Scheduled scan (nightly)")));
+    }
+
+    #[tokio::test]
+    async fn master_switch_off_or_entry_disabled_never_fires() {
+        let mut app = App::default();
+        let backdated = Instant::now() - std::time::Duration::from_secs(121);
+        app.view.fleet_view.sched_entries.push(sched("nightly", 60));
+        app.view.fleet_view.sched_last_fire.push(Some(backdated));
+        // Master switch off: the overdue entry stays untouched.
+        app.maybe_run_due_fleet_scans().await;
+        assert!(app.view.status_message.is_none());
+        // Master on, entry disabled: still nothing.
+        app.view.fleet_view.schedules_enabled = true;
+        app.view.fleet_view.sched_entries[0].enabled = false;
+        app.maybe_run_due_fleet_scans().await;
+        assert!(app.view.status_message.is_none());
+        assert_eq!(app.view.fleet_view.sched_last_fire[0], Some(backdated));
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_scan_defers_a_due_schedule() {
+        let mut app = App::default();
+        let backdated = Instant::now() - std::time::Duration::from_secs(121);
+        app.view.fleet_view.schedules_enabled = true;
+        app.view.fleet_view.sched_entries.push(sched("nightly", 60));
+        app.view.fleet_view.sched_last_fire.push(Some(backdated));
+        {
+            let mut state = app.state.write().await;
+            state.fleet_running = true;
+        }
+        app.maybe_run_due_fleet_scans().await;
+        assert!(app.view.status_message.is_none());
+        // The deferral must not consume the entry: last fire is untouched, so
+        // it fires as soon as the scan slot frees up.
+        assert_eq!(app.view.fleet_view.sched_last_fire[0], Some(backdated));
     }
 }

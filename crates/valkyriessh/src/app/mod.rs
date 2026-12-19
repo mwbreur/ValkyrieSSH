@@ -24,7 +24,7 @@ use crate::keybindings::ParsedKeybindings;
 use crate::ui;
 use crate::ui::theme::Theme;
 use valkyriessh_core::config;
-use valkyriessh_core::config::app_config::{AppConfig, ThresholdConfig};
+use valkyriessh_core::config::app_config::{sanitize_schedule_entries, AppConfig, ThresholdConfig};
 use valkyriessh_core::config::snippets::Snippet;
 use valkyriessh_core::config::vault::{FileVault, SecretStore};
 use valkyriessh_core::event::{CoreEvent, Metrics, ServiceKind, TransferId};
@@ -366,6 +366,9 @@ pub struct App {
     pub(crate) terminal_input_paused: Arc<AtomicBool>,
     /// Application config — retained so update preferences can be persisted.
     config: AppConfig,
+    /// Wall-clock start of this session (#223). Scheduled fleet scans count
+    /// their first interval from here, so launching never fires a burst.
+    launched_at: std::time::Instant,
     /// The credential vault, present once created or unlocked this session.
     /// Shared behind a mutex so terminal sessions can look up their host's
     /// stored secret for sudo auto-fill (issue #59) without borrowing the App.
@@ -386,7 +389,13 @@ impl App {
         let theme = Theme::from_name(&config.ui.theme);
         let keybindings = ParsedKeybindings::from_config(&config.keybindings);
         let tunnel_manager = TunnelManager::new(core_tx.clone());
-        Self {
+        // Schedule snapshot (#223): the TUI has no in-app settings screen, so
+        // config is fixed for the session — copy the sanitized definitions into
+        // the fleet view once, exactly like thresholds and keybindings. Taken
+        // before `config` moves into the struct below.
+        let schedules_enabled = config.schedules.enabled;
+        let (sched_entries, sched_dropped) = sanitize_schedule_entries(&config.schedules.entries);
+        let mut app = Self {
             state: Arc::new(RwLock::new(AppState::default())),
             view: ViewState {
                 theme,
@@ -412,7 +421,12 @@ impl App {
             terminal_input_pause_requested: Arc::new(AtomicBool::new(false)),
             terminal_input_paused: Arc::new(AtomicBool::new(false)),
             config,
-        }
+            launched_at: std::time::Instant::now(),
+        };
+        app.view.fleet_view.schedules_enabled = schedules_enabled;
+        app.view.fleet_view.sched_entries = sched_entries;
+        app.view.fleet_view.sched_dropped = sched_dropped;
+        app
     }
 }
 
@@ -684,6 +698,10 @@ impl App {
                 AppEvent::Tick => {
                     // Increment tick counter for spinner animation.
                     self.view.tick_count = self.view.tick_count.wrapping_add(1);
+                    // Scheduled fleet scans (#223) ride the same tick: due entries
+                    // start a read-only scan; nothing else becomes reachable from a
+                    // schedule by type (core::ScheduleEntry carries no command).
+                    self.maybe_run_due_fleet_scans().await;
                 }
 
                 AppEvent::TermScroll(delta) => {

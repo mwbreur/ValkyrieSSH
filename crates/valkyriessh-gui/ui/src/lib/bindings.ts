@@ -1676,7 +1676,12 @@ export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; 
 /**
  * OSC 52 clipboard writes from remote apps are honoured (#58); false = opt out.
  */
-osc52Enabled: boolean }
+osc52Enabled: boolean; 
+/**
+ * Redacted fleet-op history persistence (#222 — F3); mirrors the core default (ON).
+ * Absent in older inbound payloads → treated as true.
+ */
+fleetHistoryEnabled?: boolean | null }
 /**
  * One restore point for the settings list — the non-secret sidecar fields only.
  * `None` per category means that category was not part of the generation;
@@ -1931,7 +1936,11 @@ export type SftpScanDone = { sessionId: number; path: string; files: SyncFileMet
  * so it derives `Deserialize` too. Optional fields are omitted when absent, matching
  * the sparse `snippets.toml` the TUI writes.
  */
-export type SnippetDto = { name: string; command: string; scope: SnippetScopeDto; host?: string | null; tags?: string[] | null; params?: string[] | null }
+export type SnippetDto = { name: string; command: string; scope: SnippetScopeDto; host?: string | null; tags?: string[] | null; params?: string[] | null; 
+/**
+ * Risk tag driving confirmation strength in fleet ops (#222); omitted when absent.
+ */
+risk?: SnippetRiskDto | null }
 /**
  * One completed stdout line from a **streaming** snippet run (issue #153, tech-gui.md
  * §4.3). Emitted while `execute_snippet` runs in stream mode; `run_id` ties every
@@ -1948,6 +1957,12 @@ export type SnippetOutput = { runId: number; hostName: string; snippetName: stri
  * flattened to `ok` + `output` (stdout on success, the error message on failure).
  */
 export type SnippetResult = { hostName: string; snippetName: string; ok: boolean; output: string }
+/**
+ * Snippet risk classification (#222 — F3), mirrors core `SnippetRisk`; wire names are
+ * lowercase (`low`, `normal`, `destructive`, `privileged`). Absent on legacy snippets —
+ * behaves like `low` on both sides of the boundary.
+ */
+export type SnippetRiskDto = "low" | "normal" | "destructive" | "privileged"
 /**
  * Snippet scope, mirrors `valkyriessh_core::config::snippets::SnippetScope`. Wire
  * names are lowercase (`global`, `host`).
