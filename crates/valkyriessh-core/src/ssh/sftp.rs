@@ -3118,4 +3118,266 @@ mod tests {
         let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         assert!(local_roots().contains(&format!("{}\\", system.to_uppercase())));
     }
+
+    // Handle-recycling regression for issue #264. russh-sftp up to 2.4.0 leaked an
+    // open-handle slot per dropped File/ReadDir; a server advertising a small
+    // `limits@openssh.com` cap would then kill recursive copies with "Limit exceeded:
+    // handle limit reached". The mock below advertises cap 2, so even ONE leaked slot
+    // makes the second open fail — this fails against 2.4.0 and passes against
+    // 3.0.1+/4.0.0+, where every drop releases its slot (close_nowait decrements at
+    // send time; ReadDir closes on drop).
+
+    struct CapsServer {
+        handles: std::collections::HashMap<Vec<u8>, MockState>,
+        next: u32,
+    }
+
+    enum MockState {
+        File(std::path::PathBuf),
+        Dir {
+            entries: Vec<russh_sftp::protocol::File>,
+            cursor: usize,
+        },
+    }
+
+    impl CapsServer {
+        fn alloc(&mut self) -> russh_sftp::protocol::SftpHandle {
+            self.next += 1;
+            let bytes = self.next.to_be_bytes();
+            russh_sftp::protocol::SftpHandle::from(&bytes)
+        }
+    }
+
+    impl russh_sftp::server::Handler for CapsServer {
+        type Error = russh_sftp::protocol::StatusCode;
+
+        fn unimplemented(&self) -> Self::Error {
+            russh_sftp::protocol::StatusCode::OpUnsupported
+        }
+
+        fn init(
+            &mut self,
+            _version: u32,
+            _extensions: std::collections::HashMap<String, String>,
+        ) -> impl std::future::Future<Output = Result<russh_sftp::protocol::Version, Self::Error>> + Send
+        {
+            async move {
+                Ok(russh_sftp::protocol::Version {
+                    version: 3,
+                    extensions: [("limits@openssh.com".to_string(), "1".to_string())]
+                        .into_iter()
+                        .collect(),
+                })
+            }
+        }
+
+        fn extended(
+            &mut self,
+            id: u32,
+            request: String,
+            _data: Vec<u8>,
+        ) -> impl std::future::Future<Output = Result<russh_sftp::protocol::Packet, Self::Error>> + Send
+        {
+            async move {
+                if request != "limits@openssh.com" {
+                    return Err(russh_sftp::protocol::StatusCode::OpUnsupported);
+                }
+                let payload = russh_sftp::ser::to_bytes(&russh_sftp::extensions::LimitsExtension {
+                    max_packet_len: 0,
+                    max_read_len: 0,
+                    max_write_len: 0,
+                    max_open_handles: 2,
+                })
+                .map_err(|_| russh_sftp::protocol::StatusCode::Failure)?;
+                Ok(russh_sftp::protocol::Packet::ExtendedReply(
+                    russh_sftp::protocol::ExtendedReply {
+                        id,
+                        data: payload.to_vec(),
+                    },
+                ))
+            }
+        }
+
+        fn stat(
+            &mut self,
+            id: u32,
+            path: String,
+        ) -> impl std::future::Future<Output = Result<russh_sftp::protocol::Attrs, Self::Error>> + Send
+        {
+            async move {
+                use std::os::unix::fs::PermissionsExt;
+                let p = std::path::PathBuf::from(path.as_str());
+                let meta = std::fs::metadata(&p)
+                    .map_err(|_| russh_sftp::protocol::StatusCode::NoSuchFile)?;
+                Ok(russh_sftp::protocol::Attrs {
+                    id,
+                    attrs: attrs(meta.permissions().mode(), meta.len()),
+                })
+            }
+        }
+
+        fn opendir(
+            &mut self,
+            id: u32,
+            path: String,
+        ) -> impl std::future::Future<Output = Result<russh_sftp::protocol::Handle, Self::Error>> + Send
+        {
+            async move {
+                use std::os::unix::fs::PermissionsExt;
+                let p = std::path::PathBuf::from(path.as_str());
+                let rd = std::fs::read_dir(&p)
+                    .map_err(|_| russh_sftp::protocol::StatusCode::NoSuchFile)?;
+                let mut entries = Vec::new();
+                for entry in rd {
+                    let entry = entry.map_err(|_| russh_sftp::protocol::StatusCode::Failure)?;
+                    let meta = entry
+                        .metadata()
+                        .map_err(|_| russh_sftp::protocol::StatusCode::Failure)?;
+                    entries.push(russh_sftp::protocol::File {
+                        filename: entry.file_name().to_string_lossy().into_owned(),
+                        longname: String::new(),
+                        attrs: attrs(meta.permissions().mode(), meta.len()),
+                    });
+                }
+                let handle = self.alloc();
+                self.handles.insert(
+                    handle.as_bytes().to_vec(),
+                    MockState::Dir { entries, cursor: 0 },
+                );
+                Ok(russh_sftp::protocol::Handle { id, handle })
+            }
+        }
+
+        fn readdir(
+            &mut self,
+            id: u32,
+            handle: russh_sftp::protocol::SftpHandle,
+        ) -> impl std::future::Future<Output = Result<russh_sftp::protocol::Name, Self::Error>> + Send
+        {
+            async move {
+                match self.handles.get_mut(handle.as_bytes()) {
+                    Some(MockState::Dir { entries, cursor }) => {
+                        // russh-sftp 4.0.0's read_dir() loop only terminates on an
+                        // Eof status; an empty NAME batch is polled forever. Signal it
+                        // exactly like the crate's own examples/server.rs does.
+                        if *cursor >= entries.len() {
+                            return Err(russh_sftp::protocol::StatusCode::Eof);
+                        }
+                        let files = entries.drain(*cursor..).collect();
+                        *cursor = entries.len();
+                        Ok(russh_sftp::protocol::Name { id, files })
+                    }
+                    _ => Err(russh_sftp::protocol::StatusCode::NoSuchFile),
+                }
+            }
+        }
+
+        fn open(
+            &mut self,
+            id: u32,
+            filename: String,
+            _pflags: russh_sftp::protocol::OpenFlags,
+            _attrs: russh_sftp::protocol::FileAttributes,
+        ) -> impl std::future::Future<Output = Result<russh_sftp::protocol::Handle, Self::Error>> + Send
+        {
+            async move {
+                let p = std::path::PathBuf::from(filename.as_str());
+                std::fs::metadata(&p).map_err(|_| russh_sftp::protocol::StatusCode::NoSuchFile)?;
+                let handle = self.alloc();
+                self.handles
+                    .insert(handle.as_bytes().to_vec(), MockState::File(p));
+                Ok(russh_sftp::protocol::Handle { id, handle })
+            }
+        }
+
+        fn read(
+            &mut self,
+            id: u32,
+            handle: russh_sftp::protocol::SftpHandle,
+            offset: u64,
+            len: u32,
+        ) -> impl std::future::Future<Output = Result<russh_sftp::protocol::Data, Self::Error>> + Send
+        {
+            async move {
+                let path = match self.handles.get(handle.as_bytes()) {
+                    Some(MockState::File(p)) => p.clone(),
+                    _ => return Err(russh_sftp::protocol::StatusCode::NoSuchFile),
+                };
+                use std::os::unix::fs::FileExt;
+                let file = std::fs::File::open(&path)
+                    .map_err(|_| russh_sftp::protocol::StatusCode::NoSuchFile)?;
+                let mut buf = vec![0u8; len as usize];
+                let n = file
+                    .read_at(&mut buf, offset)
+                    .map_err(|_| russh_sftp::protocol::StatusCode::Failure)?;
+                buf.truncate(n);
+                Ok(russh_sftp::protocol::Data { id, data: buf })
+            }
+        }
+
+        fn close(
+            &mut self,
+            id: u32,
+            handle: russh_sftp::protocol::SftpHandle,
+        ) -> impl std::future::Future<Output = Result<russh_sftp::protocol::Status, Self::Error>> + Send
+        {
+            async move {
+                self.handles.remove(handle.as_bytes());
+                Ok(russh_sftp::protocol::Status {
+                    id,
+                    status_code: russh_sftp::protocol::StatusCode::Ok,
+                    error_message: String::new(),
+                    language_tag: String::new(),
+                })
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn download_recycles_handles_under_a_tight_server_cap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).expect("mkdir");
+        for i in 0u8..5 {
+            std::fs::write(src.join(format!("f{i}.bin")), vec![i; 4096]).expect("write");
+        }
+        let dst = tmp.path().join("dst");
+
+        // The advertised cap is applied to the session automatically at connect.
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        tokio::spawn(russh_sftp::server::run(
+            server_io,
+            CapsServer {
+                handles: Default::default(),
+                next: 0,
+            },
+        ));
+        let sftp = russh_sftp::client::SftpSession::new(client_io)
+            .await
+            .expect("mock session");
+
+        // Five sequential file downloads pass only if every dropped File released its
+        // handle slot; on 2.4.0 the second open fails with "Limit exceeded".
+        let cancels = Cancels::default();
+        let (tx, mut rx) = mpsc::channel(64);
+        do_download(
+            &sftp,
+            src.to_str().expect("utf-8 temp dir"),
+            dst.to_str().expect("utf-8 temp dir"),
+            1,
+            &tx,
+            &no_cancel(&cancels),
+        )
+        .await
+        .expect("downloaded");
+
+        for i in 0u8..5 {
+            assert_eq!(
+                std::fs::read(dst.join(format!("f{i}.bin"))).expect("read"),
+                vec![i; 4096],
+                "file {i} intact"
+            );
+        }
+        while rx.try_recv().is_ok() {}
+    }
 }
