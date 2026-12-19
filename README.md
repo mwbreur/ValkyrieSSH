@@ -65,6 +65,16 @@ No account, no login screen, no telemetry. The app opens with an empty dashboard
 
 ---
 
+## Enterprise direction (in development)
+
+ValkyrieSSH is being designed to retain its **local-first Community / Personal experience** while adding an optional self-hosted Enterprise mode for organizations. Planned capabilities include SSO, team and host-level permissions, centrally enforced security policies, auditable approvals, shared credential-provider integrations and staged fleet operations.
+
+**These enterprise capabilities are roadmap items, not currently shipped features.** The current local encrypted vault, optional encrypted config sync and local fleet operations do not provide centralized identity, tenant isolation or organization-wide governance.
+
+- [Enterprise user roadmap](docs/wiki/Enterprise-Roadmap.md)
+- [Engineering architecture and release gates](docs/design/enterprise-architecture.md)
+- [Enterprise tracking issue #229](https://github.com/mwbreur/ValkyrieSSH/issues/229)
+
 ## What it does
 
 You add a server once. After that it sits on the dashboard as a card with live CPU, RAM and disk, uptime, distro, the top processes eating your CPU, and a badge for what runs on it. One click on `sh` drops you into a real PTY terminal. One click on `files` opens a two panel SFTP browser. Ten servers fit on one screen and refresh on their own.
