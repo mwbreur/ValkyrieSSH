@@ -38,7 +38,7 @@ pub fn terminal_write(
     session_id: u64,
     data: Vec<u8>,
 ) -> Result<(), CommandError> {
-    state.write_terminal(session_id, &data);
+    state.write_terminal(session_id, &data)?;
     Ok(())
 }
 
@@ -51,7 +51,7 @@ pub fn terminal_resize(
     cols: u16,
     rows: u16,
 ) -> Result<(), CommandError> {
-    state.resize_terminal(session_id, cols, rows);
+    state.resize_terminal(session_id, cols, rows)?;
     Ok(())
 }
 

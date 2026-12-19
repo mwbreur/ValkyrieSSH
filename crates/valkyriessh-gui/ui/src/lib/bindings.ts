@@ -774,8 +774,9 @@ async setTrayBehavior(minimizeToTray: boolean, closeToTray: boolean) : Promise<R
 }
 },
 /**
- * Query GitHub for a newer release (tech-gui.md §4.2). `None` means up to date — the
- * core swallows network/parse errors so a failed check never disrupts.
+ * Query GitHub for a newer release (tech-gui.md §4.2). `Ok(None)` means up to date;
+ * a failed check returns `Err` so the Settings screen shows the failure instead of
+ * passing it off as up-to-date (issue #251) — its `checkNow` error branch renders it.
  */
 async checkUpdate() : Promise<Result<UpdateInfoDto | null, CommandError>> {
     try {

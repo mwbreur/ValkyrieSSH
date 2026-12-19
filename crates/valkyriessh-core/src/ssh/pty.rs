@@ -655,10 +655,15 @@ impl PtyManager {
     /// Sends raw bytes to the session identified by `id`. Unknown id is a no-op.
     ///
     /// # Errors
-    /// Infallible in practice; a dropped task is ignored like a closed session.
+    /// Returns an error when the session exists but its control task is gone,
+    /// so keystrokes cannot vanish silently (#251). The failure is logged at
+    /// warn level and propagated to the caller.
     pub fn write(&mut self, id: SessionId, data: &[u8]) -> Result<()> {
         if let Some(s) = self.sessions.iter().find(|s| s.id == id) {
-            let _ = s.ctrl_tx.send(Ctrl::Input(data.to_vec()));
+            s.ctrl_tx.send(Ctrl::Input(data.to_vec())).map_err(|e| {
+                tracing::warn!("terminal session {id}: input send failed: {e}");
+                anyhow::anyhow!("terminal session {id}: control task unreachable ({e})")
+            })?;
         }
         Ok(())
     }
@@ -669,10 +674,14 @@ impl PtyManager {
     /// `window_change` to the server.
     ///
     /// # Errors
-    /// Infallible; kept fallible to preserve the public signature.
+    /// Returns an error when the session exists but its control task is gone
+    /// (#251), logged at warn level and propagated to the caller.
     pub fn resize(&mut self, id: SessionId, cols: u16, rows: u16) -> Result<()> {
         if let Some(s) = self.sessions.iter().find(|s| s.id == id) {
-            let _ = s.ctrl_tx.send(Ctrl::Resize { cols, rows });
+            s.ctrl_tx.send(Ctrl::Resize { cols, rows }).map_err(|e| {
+                tracing::warn!("terminal session {id}: resize send failed: {e}");
+                anyhow::anyhow!("terminal session {id}: control task unreachable ({e})")
+            })?;
         }
         Ok(())
     }
@@ -845,6 +854,22 @@ mod tests {
         assert!(mgr.resize(999, 80, 24).is_ok());
     }
 
+    #[tokio::test]
+    async fn write_and_resize_fail_once_the_control_task_is_gone() {
+        // #251: a mapped-but-dead session must surface the failure instead of
+        // dropping keystrokes/resizes silently. Dropping the receiving half
+        // simulates the control task having exited.
+        let mut mgr = PtyManager::new();
+        let (tx, rx) = mpsc::unbounded_channel::<Ctrl>();
+        drop(rx);
+        mgr.sessions.push(PtySession {
+            id: 42,
+            parser: Arc::new(Mutex::new(vt100::Parser::new(24, 80, 0))),
+            ctrl_tx: tx,
+        });
+        assert!(mgr.write(42, b"x").is_err());
+        assert!(mgr.resize(42, 80, 24).is_err());
+    }
     #[tokio::test]
     async fn parser_for_returns_open_session_only() {
         let mut mgr = PtyManager::new();
