@@ -207,6 +207,13 @@ test('settings: reachable from the collapsed rail; nothing overflows', async ({ 
   await expectNoHorizontalOverflow(page);
 });
 
+test('fleet: reachable from the collapsed rail; nothing overflows', async ({ page }) => {
+  await bootDashboard(page);
+  await page.getByRole('button', { name: 'Fleet' }).click();
+  await expect(page.getByRole('heading', { name: 'Fleet' })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});
+
 test('host editor: opens from the dashboard; nothing overflows', async ({ page }) => {
   await bootDashboard(page);
   await page.getByRole('button', { name: 'Add host' }).click();

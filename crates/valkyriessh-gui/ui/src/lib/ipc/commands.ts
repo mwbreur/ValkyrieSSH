@@ -17,6 +17,7 @@ import type {
   ConfirmationsConfigDto,
   CloudSyncStatusDto,
   DiagnosticsReportDto,
+  FleetReportDto,
   FileEntryDto,
   GeneralConfigDto,
   GenerationMetaDto,
@@ -947,4 +948,18 @@ export async function quickCheck(hostName: string): Promise<AddressProbeDto[]> {
   const res = await commands.quickCheck(hostName);
   if (res.status === "error") throw new Error(res.error.message);
   return res.data;
+}
+
+/** Start a manual fleet health scan over the hosts in scope (#221). One run at a
+ *  time; an empty tag filter scans every saved host (dashboard chip rule). */
+export async function fleetScanRun(tagFilter: string[] | null): Promise<FleetReportDto> {
+  const res = await commands.fleetScanRun(tagFilter);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Signal an in-flight fleet scan to cancel (#221). No-op success while idle. */
+export async function fleetScanCancel(): Promise<void> {
+  const res = await commands.fleetScanCancel();
+  if (res.status === "error") throw new Error(res.error.message);
 }

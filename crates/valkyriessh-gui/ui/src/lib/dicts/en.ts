@@ -7,6 +7,7 @@ export const en = {
   'nav.dashboard': 'Dashboard',
   'nav.snippets': 'Snippets',
   'nav.assistant': 'Assistant',
+  'nav.fleet': 'Fleet',
   'nav.sftp': 'SFTP',
   'nav.terminal': 'Terminal',
   'sidebar.expand': 'Expand sidebar (⌘B)',

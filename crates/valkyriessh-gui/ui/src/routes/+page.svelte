@@ -20,6 +20,7 @@
   import Dashboard from '#lib/screens/Dashboard.svelte';
   import Snippets from '#lib/screens/Snippets.svelte';
   import Assistant from '#lib/screens/Assistant.svelte';
+  import FleetMatrix from '#lib/screens/FleetMatrix.svelte';
   import Settings from '#lib/screens/Settings.svelte';
   import TerminalView from '#lib/screens/TerminalView.svelte';
   import SftpView from '#lib/screens/SftpView.svelte';
@@ -50,6 +51,7 @@
     $activeEntity.kind === 'dashboard' ||
       $activeEntity.kind === 'snippets' ||
       $activeEntity.kind === 'assistant' ||
+      $activeEntity.kind === 'fleet' ||
       $activeEntity.kind === 'settings'
   );
 
@@ -315,6 +317,8 @@
             <Snippets />
           {:else if $activeEntity.kind === 'assistant'}
             <Assistant />
+          {:else if $activeEntity.kind === 'fleet'}
+            <FleetMatrix />
           {:else if $activeEntity.kind === 'settings'}
             <Settings />
           {/if}

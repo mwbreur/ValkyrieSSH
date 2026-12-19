@@ -28,6 +28,7 @@ use commands::ai::{
 use commands::auth::{answer_host_key, answer_kbd_challenge, answer_password, unlock_identity};
 use commands::clipboard::{clipboard_read_text, clipboard_write_text};
 use commands::diagnostics::{quick_check, test_connection};
+use commands::fleet::{fleet_scan_cancel, fleet_scan_run};
 use commands::hosts::{delete_host, list_hosts, refresh_metrics, reload_hosts, save_host};
 use commands::keysetup::start_key_setup;
 use commands::ops::{
@@ -233,6 +234,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             // Connection diagnostics (#105): user-triggered health checks.
             test_connection,
             quick_check,
+            // Fleet health matrix (#221, F2 of #189): manual scan over the scoped hosts.
+            fleet_scan_run,
+            fleet_scan_cancel,
             ai_health,
             ai_chat,
             // Provider controls + deterministic help (issue 107): persist the [ai]

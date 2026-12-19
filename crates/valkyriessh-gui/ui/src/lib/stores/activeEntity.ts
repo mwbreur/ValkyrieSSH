@@ -9,6 +9,7 @@ export type ActiveEntity =
   | { kind: 'dashboard' }
   | { kind: 'snippets' }
   | { kind: 'assistant' }
+  | { kind: 'fleet' }
   | { kind: 'settings' }
   | { kind: 'session'; id: number };
 
@@ -20,6 +21,8 @@ function createActiveEntity() {
     selectSnippets: () => set({ kind: 'snippets' }),
     // The AI assistant screen (#17, Phase-2b) — a selector like the others.
     selectAssistant: () => set({ kind: 'assistant' }),
+    // Fleet health matrix (#221, F2 of #189) — a selector like the others.
+    selectFleet: () => set({ kind: 'fleet' }),
     selectSettings: () => set({ kind: 'settings' }),
     activateSession: (id: number) => set({ kind: 'session', id })
   };

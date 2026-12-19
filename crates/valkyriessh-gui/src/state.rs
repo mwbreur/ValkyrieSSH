@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tauri::ipc::Channel;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use valkyriessh_core::config::vault::{FileVault, SecretStore};
 use valkyriessh_core::event::{CoreEvent, SessionId, TransferId};
 use valkyriessh_core::ssh::client::Host;
@@ -125,6 +125,11 @@ pub struct GuiState {
     /// TUI's single-popup model — a second run would race a second `hosts.toml` write
     /// and clobber the progress panel (§4.2).
     key_setup: Mutex<Option<String>>,
+    /// Live cancel handle for an in-flight fleet scan (#221, F2): only `Some` while
+    /// a scan runs. `fleet_scan_cancel` takes the handle and fires `true`, so hosts
+    /// that had not reported yet come back `HostState::Cancelled`; the slot is cleared
+    /// when the run settles. One scan at a time, mirroring the TUI (#224).
+    pub fleet_cancel: Mutex<Option<watch::Sender<bool>>>,
     /// Public id <-> inner handle mapping for all sessions.
     sessions: Mutex<SessionRegistry>,
     /// Every host's port-forwarding tunnel. Unlike the pollers it is never rebuilt on
@@ -180,6 +185,7 @@ impl GuiState {
             next_transfer_id: AtomicU64::new(0),
             update_check_started: AtomicBool::new(false),
             key_setup: Mutex::new(None),
+            fleet_cancel: Mutex::new(None),
             sessions: Mutex::new(SessionRegistry::default()),
             tunnels: Mutex::new(TunnelManager::new(engine_tx.clone())),
             tunnels_autostarted: AtomicBool::new(false),
@@ -288,6 +294,15 @@ impl GuiState {
             .iter()
             .map(HostDto::from)
             .collect()
+    }
+
+    /// Snapshot of every cached host record, secret material included — backend-only,
+    /// never crosses IPC. The fleet scan resolves its scope from here (#221).
+    pub fn all_hosts(&self) -> Vec<Host> {
+        self.hosts
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Resolve `names` to their full `Host` records for a backend-only op (snippet

@@ -1165,6 +1165,32 @@ async quickCheck(hostName: string) : Promise<Result<AddressProbeDto[], CommandEr
 }
 },
 /**
+ * Start a manual fleet scan over the current host scope (#221). One run at a time:
+ * a second click while a scan is in flight is rejected, mirroring the TUI's model.
+ * Cancel via [`fleet_scan_cancel`]; unreported hosts come back `Cancelled`.
+ */
+async fleetScanRun(tagFilter: string[] | null) : Promise<Result<FleetReportDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("fleet_scan_run", { tagFilter }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Signal an in-flight scan to stop. Hosts that had not reported yet come back as
+ * `HostState::Cancelled` instead of being dropped. No-op success while idle — the
+ * sender is taken, so a stray cancel can never fire against a future run.
+ */
+async fleetScanCancel() : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("fleet_scan_cancel") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Health snapshot for the (future) assistant screen (#17). Deterministic — this never
  * touches the network, so it is safe to call at any time.
  */
@@ -1639,6 +1665,11 @@ export type FilePreview = { sessionId: number; path: string; content: string }
  */
 export type FileWriteDone = { sessionId: number; path: string; ok: boolean; error?: string | null }
 /**
+ * The full sweep outcome. `elapsed_ms` is wall time for the whole scan; the core's
+ * `Duration` would cross IPC as a `{secs, nanos}` struct, so it is flattened here.
+ */
+export type FleetReportDto = { elapsedMs: number; results: HostResultDto[] }
+/**
  * General application preferences shared by both TUI and GUI.
  */
 export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; sshCommand: string; maxConcurrentConnections: number; externalEditor: string; largeFileMb: number; promptLargeFiles: boolean; autoUploadExternal: boolean; 
@@ -1672,6 +1703,19 @@ settings: number | null;
  * Vault-reference name count in the sealed payload.
  */
 vaultRefs: number | null }
+/**
+ * Read-only snapshot of one host; every field degrades to `None` when the probe
+ * missed a section — the frontend renders those as an em-dash, never blank.
+ */
+export type HealthSnapshotDto = { os: string | null; uptime: string | null; cpuPercent: number | null; memPercent: number | null; diskPercent: number | null; loadavg: string | null; 
+/**
+ * Container runtimes found on the host (`docker`, `podman`).
+ */
+runtimes: string[]; 
+/**
+ * Failed systemd unit names; empty when none or systemd is absent.
+ */
+failedServices: string[] }
 /**
  * A host as the frontend sees it — password and private-key material omitted
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;
@@ -1721,9 +1765,23 @@ renameFrom?: string | null }
  */
 export type HostKeyVerificationRequired = { requestId: number; host: string; port: number; algorithm: string; fingerprint: string }
 /**
+ * Result for exactly one host — a scan always returns one row per requested host,
+ * in request order, even when that host panicked or timed out.
+ */
+export type HostResultDto = { name: string; state: HostStateDto; snapshot: HealthSnapshotDto | null; 
+/**
+ * Set when the host could not be probed (unreachable); shown verbatim.
+ */
+error: string | null }
+/**
  * Host origin, mirrors `valkyriessh_core::ssh::client::HostSource`.
  */
 export type HostSourceDto = "sshConfig" | "manual"
+/**
+ * Per-host health outcome as the UI sees it — same vocabulary as the core enum,
+ * camelCase on the wire like every other DTO.
+ */
+export type HostStateDto = "healthy" | "warning" | "critical" | "unreachable" | "cancelled"
 /**
  * A host's connection status changed (tech-gui.md §4.3).
  */

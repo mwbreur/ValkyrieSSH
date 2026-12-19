@@ -39,7 +39,7 @@
   }
 
   type Selector = {
-    kind: 'dashboard' | 'snippets' | 'assistant';
+    kind: 'dashboard' | 'snippets' | 'assistant' | 'fleet';
     key: MessageKey;
     icon: IconName;
   };
@@ -51,12 +51,15 @@
     // AI assistant (#17, Phase-2b): a selector entry like the others. The screen
     // itself is clearly disabled while `[ai]` is disabled/unconfigured — the
     // entry stays visible so the state is discoverable, not hidden away.
-    { kind: 'assistant', key: 'nav.assistant', icon: 'shield' }
+    { kind: 'assistant', key: 'nav.assistant', icon: 'shield' },
+    // Fleet health matrix (issue 221, F2 of 189): manual read-only scan over the scoped hosts.
+    { kind: 'fleet', key: 'nav.fleet', icon: 'layers' }
   ];
   const selectorActions: Record<Selector['kind'], () => void> = {
     dashboard: () => activeEntity.selectDashboard(),
     snippets: () => activeEntity.selectSnippets(),
-    assistant: () => activeEntity.selectAssistant()
+    assistant: () => activeEntity.selectAssistant(),
+    fleet: () => activeEntity.selectFleet()
   };
   const spawners: Spawner[] = [
     { kind: 'sftp', key: 'nav.sftp', icon: 'sftp' },

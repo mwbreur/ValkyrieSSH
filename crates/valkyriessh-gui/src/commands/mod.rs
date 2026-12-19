@@ -9,6 +9,9 @@ pub mod clipboard;
 /// Connection diagnostics (#105): user-triggered health checks over the core
 /// `diagnostics` probes. Nothing is scheduled here — every run is one click.
 pub mod diagnostics;
+/// Fleet health matrix (#221, F2 of #189): manual read-only scan over the scoped
+/// hosts; cancel rides a watch handle held in GuiState while a run is in flight.
+pub mod fleet;
 pub mod hosts;
 pub mod keysetup;
 pub mod ops;

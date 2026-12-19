@@ -7,6 +7,7 @@ export const zhCN: Partial<Record<MessageKey, string>> = {
   'nav.dashboard': '仪表盘',
   'nav.snippets': '代码片段',
   'nav.assistant': '助手',
+  'nav.fleet': '主机概览',
   'nav.sftp': 'SFTP',
   'nav.terminal': '终端',
   'sidebar.expand': '展开侧边栏 (⌘B)',
