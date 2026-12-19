@@ -17,6 +17,12 @@ pub enum AppAction {
     StartFleetScan,
     /// Signal an in-flight fleet scan to stop; untouched hosts report Cancelled.
     CancelFleetScan,
+    /// Open the fleet-operation preview popup over the saved snippets (#222).
+    OpenFleetOpPreview,
+    /// Run the previewed snippet on every host in scope (#222).
+    ConfirmFleetOp,
+    /// Signal an in-flight fleet operation to stop; unfinished hosts report Cancelled.
+    CancelFleetOp,
     /// Connect to `AppState.hosts[idx]` using the system SSH binary.
     ConnectAt(usize),
     /// Open the edit popup pre-filled with the currently selected host.

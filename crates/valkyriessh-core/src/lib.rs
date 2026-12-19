@@ -12,6 +12,7 @@ pub mod ai;
 pub mod config;
 pub mod diagnostics;
 pub mod event;
+pub mod fleet_history;
 /// Platform-neutral secret storage (#96 phase 2): a `SecretStore` trait, a volatile
 /// in-memory backend for tests/desktop fallback, and an Android Keystore adapter
 /// behind `cfg(target_os = "android")`. Production consumer (issue #172): the

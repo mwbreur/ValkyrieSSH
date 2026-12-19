@@ -8,7 +8,7 @@ use valkyriessh_core::ai::{AiDiagnostics, AiError, Capabilities};
 use valkyriessh_core::config::app_config::{
     ConfirmationsConfig, GeneralConfig, ThresholdConfig, UpdateConfig,
 };
-use valkyriessh_core::config::snippets::{Snippet, SnippetScope};
+use valkyriessh_core::config::snippets::{Snippet, SnippetRisk, SnippetScope};
 use valkyriessh_core::event::{
     DetectedService, MetricValue, Metrics, ProcessInfo, ServiceKind, ServiceMetric,
 };
@@ -313,6 +313,19 @@ pub enum SnippetScopeDto {
     Host,
 }
 
+/// Snippet risk classification (#222 — F3), mirrors core `SnippetRisk`; wire names are
+/// lowercase (`low`, `normal`, `destructive`, `privileged`). Absent on legacy snippets —
+/// behaves like `low` on both sides of the boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum SnippetRiskDto {
+    #[default]
+    Low,
+    Normal,
+    Destructive,
+    Privileged,
+}
+
 /// A saved command snippet as the frontend sees it (tech-gui.md §4.1). Crosses the
 /// boundary both ways — outbound for `list_snippets`, inbound for `save_snippet` —
 /// so it derives `Deserialize` too. Optional fields are omitted when absent, matching
@@ -329,6 +342,9 @@ pub struct SnippetDto {
     pub tags: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<Vec<String>>,
+    /// Risk tag driving confirmation strength in fleet ops (#222); omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<SnippetRiskDto>,
 }
 
 /// A file or directory in an SFTP panel listing (tech-gui.md §4.1). Maps from the
@@ -405,6 +421,10 @@ pub struct GeneralConfigDto {
     pub auto_upload_external: bool,
     /// OSC 52 clipboard writes from remote apps are honoured (#58); false = opt out.
     pub osc52_enabled: bool,
+    /// Redacted fleet-op history persistence (#222 — F3); mirrors the core default (ON).
+    /// Absent in older inbound payloads → treated as true.
+    #[serde(default)]
+    pub fleet_history_enabled: Option<bool>,
 }
 
 /// Update-checker preferences, mirrors core `UpdateConfig` (tech-gui.md §4.3). Crosses
@@ -700,6 +720,28 @@ impl From<&SnippetScopeDto> for SnippetScope {
     }
 }
 
+impl From<&SnippetRisk> for SnippetRiskDto {
+    fn from(risk: &SnippetRisk) -> Self {
+        match risk {
+            SnippetRisk::Low => Self::Low,
+            SnippetRisk::Normal => Self::Normal,
+            SnippetRisk::Destructive => Self::Destructive,
+            SnippetRisk::Privileged => Self::Privileged,
+        }
+    }
+}
+
+impl From<&SnippetRiskDto> for SnippetRisk {
+    fn from(risk: &SnippetRiskDto) -> Self {
+        match risk {
+            SnippetRiskDto::Low => Self::Low,
+            SnippetRiskDto::Normal => Self::Normal,
+            SnippetRiskDto::Destructive => Self::Destructive,
+            SnippetRiskDto::Privileged => Self::Privileged,
+        }
+    }
+}
+
 impl From<&Snippet> for SnippetDto {
     fn from(snippet: &Snippet) -> Self {
         Self {
@@ -709,6 +751,7 @@ impl From<&Snippet> for SnippetDto {
             host: snippet.host.clone(),
             tags: snippet.tags.clone(),
             params: snippet.params.clone(),
+            risk: snippet.risk.as_ref().map(SnippetRiskDto::from),
         }
     }
 }
@@ -722,6 +765,7 @@ impl From<SnippetDto> for Snippet {
             host: dto.host,
             tags: dto.tags,
             params: dto.params,
+            risk: dto.risk.as_ref().map(SnippetRisk::from),
         }
     }
 }
@@ -814,6 +858,7 @@ impl From<&GeneralConfig> for GeneralConfigDto {
             prompt_large_files: config.prompt_large_files,
             auto_upload_external: config.auto_upload_external,
             osc52_enabled: config.osc52_enabled,
+            fleet_history_enabled: Some(config.fleet_history_enabled),
         }
     }
 }
@@ -831,6 +876,7 @@ impl From<GeneralConfigDto> for GeneralConfig {
             prompt_large_files: dto.prompt_large_files,
             auto_upload_external: dto.auto_upload_external,
             osc52_enabled: dto.osc52_enabled,
+            fleet_history_enabled: dto.fleet_history_enabled.unwrap_or(true),
         }
     }
 }
@@ -1389,6 +1435,7 @@ mod tests {
             host: Some("web-1".to_string()),
             tags: Some(vec!["ops".to_string()]),
             params: Some(vec!["service".to_string()]),
+            risk: Some(SnippetRisk::Normal),
         }
     }
 
@@ -1401,6 +1448,7 @@ mod tests {
         assert_eq!(dto.host.as_deref(), Some("web-1"));
         assert_eq!(dto.tags, Some(vec!["ops".to_string()]));
         assert_eq!(dto.params, Some(vec!["service".to_string()]));
+        assert_eq!(dto.risk, Some(SnippetRiskDto::Normal));
     }
 
     #[test]
@@ -1410,6 +1458,9 @@ mod tests {
         assert_eq!(global, r#""global""#);
         let host = serde_json::to_string(&SnippetScopeDto::Host).unwrap();
         assert_eq!(host, r#""host""#);
+        // Risk tags use the same lowercase wire convention (#222).
+        let normal = serde_json::to_string(&SnippetRiskDto::Normal).unwrap();
+        assert_eq!(normal, r#""normal""#);
     }
 
     #[test]
@@ -1421,6 +1472,7 @@ mod tests {
             host: None,
             tags: None,
             params: None,
+            risk: None,
         });
         let json = serde_json::to_string(&dto).unwrap();
         assert_eq!(json, r#"{"name":"ls","command":"ls -la","scope":"global"}"#);
@@ -1436,6 +1488,7 @@ mod tests {
         assert_eq!(back.host, original.host);
         assert_eq!(back.tags, original.tags);
         assert_eq!(back.params, original.params);
+        assert_eq!(back.risk, original.risk);
     }
 
     #[test]

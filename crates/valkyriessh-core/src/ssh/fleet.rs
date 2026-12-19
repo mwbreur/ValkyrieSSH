@@ -225,7 +225,7 @@ fn dropped_result(name: &str, state: HostState, error: Option<String>) -> HostRe
 /// errors immediately on disconnect, so returning there would make select! take
 /// the cancel branch spuriously. A parked branch costs nothing until its select
 /// partner resolves and drops it.
-async fn cancel_fired(rx: &watch::Receiver<bool>) -> bool {
+pub(crate) async fn cancel_fired(rx: &watch::Receiver<bool>) -> bool {
     let mut rx = rx.clone();
     loop {
         if *rx.borrow_and_update() {

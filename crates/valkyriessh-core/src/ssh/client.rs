@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::config::snippets::SnippetRisk;
 use crate::ssh::tunnel::LocalForward;
 
 /// Indicates where a host entry originated.
@@ -65,6 +66,13 @@ pub enum MultiHostPolicyError {
     ReadOnlyHosts(Vec<String>),
     /// One or more selected hosts are marked Production and require explicit confirmation.
     ProductionConfirmationRequired(Vec<String>),
+    /// The operation was never explicitly approved (#222): the preview with
+    /// the exact target list and command must be confirmed before anything runs.
+    ApprovalRequired(String),
+    /// A risky (destructive/privileged) snippet needs the stronger separate
+    /// confirmation (#222). A plain preview approval is never enough — risky
+    /// snippets can never auto-run or be scheduled.
+    RiskyConfirmationRequired(String),
 }
 
 impl std::fmt::Display for MultiHostPolicyError {
@@ -79,6 +87,15 @@ impl std::fmt::Display for MultiHostPolicyError {
                 f,
                 "Confirmation required: target selection includes production host(s) ({})",
                 names.join(", ")
+            ),
+            Self::ApprovalRequired(description) => write!(
+                f,
+                "Approval required: {description} — confirm the preview before running"
+            ),
+            Self::RiskyConfirmationRequired(description) => write!(
+                f,
+                "Extra confirmation required: {description} is risky (destructive/privileged) \
+                 and can never run automatically"
             ),
         }
     }
@@ -104,6 +121,51 @@ pub fn check_multi_host_policy(
         .collect();
     if !prod.is_empty() && !confirm_production {
         return Err(MultiHostPolicyError::ProductionConfirmationRequired(prod));
+    }
+    Ok(())
+}
+
+/// The user's explicit decisions for one multi-host operation (#222).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FleetOpApproval {
+    /// The user saw the preview (exact target list + command) and confirmed it.
+    pub approved: bool,
+    /// The user additionally passed the stronger confirmation that risky
+    /// snippets require. Meaningless unless `approved`.
+    pub risk_confirmed: bool,
+}
+
+/// Extends [`check_multi_host_policy`] with operation-level approval rules
+/// (#222 — F3 of #189).
+///
+/// Order of enforcement (denial paths are typed errors, never silent passes):
+///
+/// 1. the existing host-level rules run first — read-only hosts stay an
+///    absolute refusal (kept clearly distinct from the state-changing-op
+///    path), and production hosts need the explicit confirmation, which
+///    `approval.approved` carries here;
+/// 2. every state-changing operation needs explicit approval of its preview —
+///    unapproved ops are refused with [`MultiHostPolicyError::ApprovalRequired`];
+/// 3. risky snippets (destructive/privileged) demand the stronger separate
+///    confirmation even when the preview was approved —
+///    [`MultiHostPolicyError::RiskyConfirmationRequired`] — so they can never
+///    auto-run.
+pub fn check_fleet_op_approval(
+    hosts: &[Host],
+    risk: SnippetRisk,
+    approval: &FleetOpApproval,
+    description: &str,
+) -> Result<(), MultiHostPolicyError> {
+    check_multi_host_policy(hosts, approval.approved)?;
+    if !approval.approved {
+        return Err(MultiHostPolicyError::ApprovalRequired(
+            description.to_string(),
+        ));
+    }
+    if risk.is_risky() && !approval.risk_confirmed {
+        return Err(MultiHostPolicyError::RiskyConfirmationRequired(
+            description.to_string(),
+        ));
     }
     Ok(())
 }
@@ -549,6 +611,127 @@ mod tests {
             check_multi_host_policy(&[prod, ro], true),
             Err(MultiHostPolicyError::ReadOnlyHosts(vec!["ro-1".into()]))
         );
+    }
+
+    /// #222: state-changing multi-host operations need explicit approval —
+    /// the denial path is a typed error, never a silent pass.
+    #[test]
+    fn fleet_op_requires_explicit_approval() {
+        let dev = Host {
+            name: "dev-1".into(),
+            environment: HostEnvironment::Development,
+            ..Host::default()
+        };
+        let err = check_fleet_op_approval(
+            std::slice::from_ref(&dev),
+            SnippetRisk::Normal,
+            &FleetOpApproval::default(),
+            "restart nginx",
+        );
+        assert!(matches!(
+            err,
+            Err(MultiHostPolicyError::ApprovalRequired(_))
+        ));
+
+        // With the preview confirmed, a normal snippet on a dev host passes.
+        let ok = check_fleet_op_approval(
+            std::slice::from_ref(&dev),
+            SnippetRisk::Normal,
+            &FleetOpApproval {
+                approved: true,
+                risk_confirmed: false,
+            },
+            "restart nginx",
+        );
+        assert!(ok.is_ok());
+    }
+
+    /// #222: read-only hosts stay an absolute refusal even with full approval —
+    /// the read-only check remains distinct from the state-changing-op path.
+    #[test]
+    fn fleet_op_read_only_hosts_are_never_approved_through() {
+        let ro = Host {
+            name: "ro-1".into(),
+            read_only: true,
+            ..Host::default()
+        };
+        let err = check_fleet_op_approval(
+            std::slice::from_ref(&ro),
+            SnippetRisk::Low,
+            &FleetOpApproval {
+                approved: true,
+                risk_confirmed: true,
+            },
+            "df -h",
+        );
+        assert_eq!(
+            err,
+            Err(MultiHostPolicyError::ReadOnlyHosts(vec!["ro-1".into()]))
+        );
+    }
+
+    /// #222: risky snippets demand the stronger separate confirmation — a plain
+    /// preview approval is never enough (they can never auto-run).
+    #[test]
+    fn risky_fleet_ops_need_the_stronger_confirmation() {
+        let dev = Host {
+            name: "dev-1".into(),
+            ..Host::default()
+        };
+        let hosts = [dev];
+        for risk in [SnippetRisk::Destructive, SnippetRisk::Privileged] {
+            let err = check_fleet_op_approval(
+                &hosts,
+                risk,
+                &FleetOpApproval {
+                    approved: true,
+                    risk_confirmed: false,
+                },
+                "wipe data",
+            );
+            assert!(
+                matches!(err, Err(MultiHostPolicyError::RiskyConfirmationRequired(_))),
+                "{risk:?} must demand the stronger confirmation"
+            );
+        }
+        let ok = check_fleet_op_approval(
+            &hosts,
+            SnippetRisk::Privileged,
+            &FleetOpApproval {
+                approved: true,
+                risk_confirmed: true,
+            },
+            "wipe data",
+        );
+        assert!(ok.is_ok());
+    }
+
+    /// #222: production hosts keep routing through the existing confirmation
+    /// rule — unapproved ops on production are denied, approved ones pass.
+    #[test]
+    fn fleet_op_production_hosts_require_confirmation() {
+        let prod = Host {
+            name: "prod-1".into(),
+            environment: HostEnvironment::Production,
+            ..Host::default()
+        };
+        let err = check_fleet_op_approval(
+            std::slice::from_ref(&prod),
+            SnippetRisk::Low,
+            &FleetOpApproval::default(),
+            "uptime",
+        );
+        assert!(err.is_err(), "unapproved op on production must be denied");
+        let ok = check_fleet_op_approval(
+            std::slice::from_ref(&prod),
+            SnippetRisk::Low,
+            &FleetOpApproval {
+                approved: true,
+                risk_confirmed: false,
+            },
+            "uptime",
+        );
+        assert!(ok.is_ok());
     }
 
     /// Every entry written before `addresses` existed — manual hosts and ssh-config
