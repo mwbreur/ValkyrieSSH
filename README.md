@@ -92,7 +92,7 @@ Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidi
 
 ### Approved fleet operations (terminal app)
 - **Preview → confirm before anything is sent:** press `o` on the fleet screen and a popup shows the exact saved-snippet command plus the exact hosts it would run on — the same tag-filtered scope as the health scan. `j`/`k` cycle entries, `y`/`Enter` confirms, `Esc` backs out cleanly.
-- **Risk tags gate destructive commands:** snippets tagged Destructive or Privileged need a second confirmation press — the acknowledgement resets whenever you switch entries, so every risky snippet gets its own explicit consent — and approval is re-checked in the Rust backend before the run starts; read-only hosts still refuse automated execution (#222).
+- **Risk tags gate destructive commands:** snippets tagged Destructive or Privileged — plus any legacy entry not yet explicitly classified, shown as **Unclassified** — need a second confirmation press; the acknowledgement resets whenever you switch entries, so every risky snippet gets its own explicit consent — and approval is re-checked in the Rust backend before the run starts; read-only hosts still refuse automated execution (#222, #237).
 - **Cancel without losing evidence:** `x` cancels an in-flight operation; hosts that had not finished report Cancelled with whatever partial output they collected rather than being silently dropped.
 - **Redacted local history:** completed operations summarise on the fleet screen's header line and — opt-out via config — append to a local history file holding only the snippet label, host names and outcome counts. Command lines and addresses are never written; per-host output is capped at 2,000 characters (#189, #222).
 

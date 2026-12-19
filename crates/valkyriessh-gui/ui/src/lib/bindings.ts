@@ -1959,10 +1959,10 @@ export type SnippetOutput = { runId: number; hostName: string; snippetName: stri
 export type SnippetResult = { hostName: string; snippetName: string; ok: boolean; output: string }
 /**
  * Snippet risk classification (#222 — F3), mirrors core `SnippetRisk`; wire names are
- * lowercase (`low`, `normal`, `destructive`, `privileged`). Absent on legacy snippets —
- * behaves like `low` on both sides of the boundary.
+ * lowercase (`unclassified`, `low`, `normal`, `destructive`, `privileged`). Absent on
+ * legacy snippets — behaves like `unclassified` (stronger confirmation) on both sides.
  */
-export type SnippetRiskDto = "low" | "normal" | "destructive" | "privileged"
+export type SnippetRiskDto = "unclassified" | "low" | "normal" | "destructive" | "privileged"
 /**
  * Snippet scope, mirrors `valkyriessh_core::config::snippets::SnippetScope`. Wire
  * names are lowercase (`global`, `host`).

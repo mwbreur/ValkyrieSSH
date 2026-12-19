@@ -314,12 +314,13 @@ pub enum SnippetScopeDto {
 }
 
 /// Snippet risk classification (#222 — F3), mirrors core `SnippetRisk`; wire names are
-/// lowercase (`low`, `normal`, `destructive`, `privileged`). Absent on legacy snippets —
-/// behaves like `low` on both sides of the boundary.
+/// lowercase (`unclassified`, `low`, `normal`, `destructive`, `privileged`). Absent on
+/// legacy snippets — behaves like `unclassified` (stronger confirmation) on both sides.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum SnippetRiskDto {
     #[default]
+    Unclassified,
     Low,
     Normal,
     Destructive,
@@ -723,6 +724,7 @@ impl From<&SnippetScopeDto> for SnippetScope {
 impl From<&SnippetRisk> for SnippetRiskDto {
     fn from(risk: &SnippetRisk) -> Self {
         match risk {
+            SnippetRisk::Unclassified => Self::Unclassified,
             SnippetRisk::Low => Self::Low,
             SnippetRisk::Normal => Self::Normal,
             SnippetRisk::Destructive => Self::Destructive,
@@ -734,6 +736,7 @@ impl From<&SnippetRisk> for SnippetRiskDto {
 impl From<&SnippetRiskDto> for SnippetRisk {
     fn from(risk: &SnippetRiskDto) -> Self {
         match risk {
+            SnippetRiskDto::Unclassified => Self::Unclassified,
             SnippetRiskDto::Low => Self::Low,
             SnippetRiskDto::Normal => Self::Normal,
             SnippetRiskDto::Destructive => Self::Destructive,
