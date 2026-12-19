@@ -253,65 +253,72 @@ where
 {
     let started = Instant::now();
     let sem = Arc::new(tokio::sync::Semaphore::new(opts.max_concurrent.max(1)));
-    let mut handles: Vec<tokio::task::JoinHandle<HostOpResult>> = Vec::with_capacity(hosts.len());
+    // Each handle carries its slot's host name (#254): a panicked worker's
+    // JoinError carries no identity, so the fallback row needs it out-of-band.
+    let mut handles: Vec<(String, tokio::task::JoinHandle<HostOpResult>)> =
+        Vec::with_capacity(hosts.len());
 
     for host in hosts {
+        let slot_name = host.name.clone();
         let sem = Arc::clone(&sem);
         let worker = worker.clone();
         let cancel = cancel.clone();
         let events = events.clone();
         let timeout = opts.per_host_timeout;
-        handles.push(tokio::spawn(async move {
-            let name = host.name.clone();
+        handles.push((
+            slot_name,
+            tokio::spawn(async move {
+                let name = host.name.clone();
 
-            // Wait for a concurrency slot, honouring cancellation while queued.
-            // `biased` polls the cancel branch first: a fired cancel
-            // deterministically beats a free permit instead of racing select!'s
-            // random order (same fix as the scan engine, PR #219).
-            let permit = tokio::select! {
-                biased;
-                _ = cancel_fired(&cancel) => None,
-                acquired = sem.clone().acquire_owned() => acquired.ok(),
-            };
-            let Some(_permit) = permit else {
-                let result = cancelled_result(&name);
-                emit(&events, result.clone()).await;
-                return result;
-            };
+                // Wait for a concurrency slot, honouring cancellation while queued.
+                // `biased` polls the cancel branch first: a fired cancel
+                // deterministically beats a free permit instead of racing select!'s
+                // random order (same fix as the scan engine, PR #219).
+                let permit = tokio::select! {
+                    biased;
+                    _ = cancel_fired(&cancel) => None,
+                    acquired = sem.clone().acquire_owned() => acquired.ok(),
+                };
+                let Some(_permit) = permit else {
+                    let result = cancelled_result(&name);
+                    emit(&events, result.clone()).await;
+                    return result;
+                };
 
-            // Run with a hard per-host timeout; cancellation drops the session.
-            let result = tokio::select! {
-                biased;
-                _ = cancel_fired(&cancel) => cancelled_result(&name),
-                outcome = tokio::time::timeout(timeout, worker(host)) => match outcome {
-                    Ok(result) => result,
-                    Err(_) => HostOpResult {
-                        name,
-                        outcome: OpOutcome::Failed,
-                        output: String::new(),
-                        exit_status: None,
-                        error: Some(format!(
-                            "no answer within {}s",
-                            timeout.as_secs()
-                        )),
+                // Run with a hard per-host timeout; cancellation drops the session.
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel_fired(&cancel) => cancelled_result(&name),
+                    outcome = tokio::time::timeout(timeout, worker(host)) => match outcome {
+                        Ok(result) => result,
+                        Err(_) => HostOpResult {
+                            name,
+                            outcome: OpOutcome::Failed,
+                            output: String::new(),
+                            exit_status: None,
+                            error: Some(format!(
+                                "no answer within {}s",
+                                timeout.as_secs()
+                            )),
+                        },
                     },
-                },
-            };
-            emit(&events, result.clone()).await;
-            result
-        }));
+                };
+                emit(&events, result.clone()).await;
+                result
+            }),
+        ));
     }
 
     let mut results = Vec::with_capacity(handles.len());
-    for handle in handles {
+    for (name, handle) in handles {
         match handle.await {
             Ok(result) => results.push(result),
             // A panicked worker must not sink the operation (failure isolation).
-            // JoinError carries no host name; report it against its slot — and
-            // still emit an event so streamed consumers see nothing dropped.
+            // The slot name rode alongside the handle, so the fallback row —
+            // and the streamed event — identify the affected host (#254).
             Err(join_err) => {
                 let result = HostOpResult {
-                    name: String::new(),
+                    name,
                     outcome: OpOutcome::Failed,
                     output: String::new(),
                     exit_status: None,
@@ -534,12 +541,21 @@ mod tests {
         .await;
 
         assert_eq!(report.results.len(), 2);
-        let boom = report.results.iter().find(|r| {
-            r.error
+        // #254: exactly one failed row, attributed to the panicking host —
+        // an empty-name fallback used to break attribution.
+        let boom = report
+            .results
+            .iter()
+            .find(|r| r.outcome == OpOutcome::Failed)
+            .expect("the panicked host still gets a row");
+        assert_eq!(boom.name, "boom");
+        assert!(
+            boom.error
                 .as_ref()
-                .is_some_and(|e| e.contains("op task failed"))
-        });
-        assert!(boom.is_some(), "the panicked host still gets a row");
+                .is_some_and(|e| e.contains("op task failed")),
+            "failure reads as a task failure: {:?}",
+            boom.error
+        );
         assert_eq!(report.count(OpOutcome::Completed), 1);
     }
 
