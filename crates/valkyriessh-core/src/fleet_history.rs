@@ -72,8 +72,7 @@ fn now_unix() -> i64 {
 fn atomic_write_json(path: &Path, value: &serde_json::Value) -> io::Result<()> {
     let body = serde_json::to_vec_pretty(value)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    crate::config::write_private_file(path, &body)
-        .map_err(io::Error::other)
+    crate::config::write_private_file(path, &body).map_err(io::Error::other)
 }
 
 /// Persist one entry under `dir`, redacting excerpts first. Returns the file.
@@ -153,9 +152,7 @@ pub fn prune_history(dir: &Path, keep: usize) -> io::Result<usize> {
             p.file_stem()
                 .and_then(|s| s.to_str())
                 .and_then(|s| s.split_once('-'))
-                .map(|(seconds, nanos)| {
-                    (seconds.parse().unwrap_or(0), nanos.parse().unwrap_or(0))
-                })
+                .map(|(seconds, nanos)| (seconds.parse().unwrap_or(0), nanos.parse().unwrap_or(0)))
                 .unwrap_or((0, 0))
         };
         key(b).cmp(&key(a))
@@ -266,7 +263,6 @@ mod tests {
         assert_eq!(listed[0].hosts, vec!["h4".to_string()]);
     }
 
-
     #[cfg(unix)]
     #[test]
     fn history_directory_and_file_are_private_on_unix() {
@@ -276,8 +272,14 @@ mod tests {
         let dir = root.path().join("private").join("ops-history");
         let path = record_entry(&dir, &sample("private-host")).unwrap();
 
-        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
@@ -294,24 +296,31 @@ mod tests {
         fs::write(
             dir.path().join("1700000000-999999999.json"),
             serde_json::to_vec(&old).unwrap(),
-        ).unwrap();
+        )
+        .unwrap();
         fs::write(
             dir.path().join("1700000001-000000001.json"),
             serde_json::to_vec(&new).unwrap(),
-        ).unwrap();
+        )
+        .unwrap();
         let mut oldest = old.clone();
         oldest.timestamp_unix -= 1;
         oldest.hosts = vec!["oldest".to_string()];
         fs::write(
             dir.path().join("1699999999-888888888.json"),
             serde_json::to_vec(&oldest).unwrap(),
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(prune_history(dir.path(), 2).unwrap(), 1);
         let remaining = list_history(dir.path());
         assert_eq!(remaining.len(), 2);
-        assert!(remaining.iter().any(|entry| entry.hosts == vec!["newer".to_string()]));
-        assert!(!remaining.iter().any(|entry| entry.hosts == vec!["oldest".to_string()]));
+        assert!(remaining
+            .iter()
+            .any(|entry| entry.hosts == vec!["newer".to_string()]));
+        assert!(!remaining
+            .iter()
+            .any(|entry| entry.hosts == vec!["oldest".to_string()]));
     }
 
     #[test]

@@ -36,9 +36,13 @@ pub enum SnippetRisk {
 
 impl SnippetRisk {
     /// True when fleet operations must demand the stronger separate
-    /// confirmation (#222): destructive or privileged commands only.
+    /// confirmation (#222, #237): unclassified legacy entries — which are
+    /// never proven read-only-safe — plus destructive or privileged commands.
     pub fn is_risky(self) -> bool {
-        matches!(self, Self::Unclassified | Self::Destructive | Self::Privileged)
+        matches!(
+            self,
+            Self::Unclassified | Self::Destructive | Self::Privileged
+        )
     }
 }
 
