@@ -1,6 +1,6 @@
 # Fleet health scans
 
-Fleet health scans give you a read-only snapshot of every host in scope at once. The scan engine and the matrix screen ship in the terminal app (TUI); GUI layouts are tracked as follow-up work (#221).
+Fleet health scans give you a read-only snapshot of every host in scope at once. The scan engine and the matrix screen ship in the terminal app (TUI), and the desktop app carries the same matrix with dedicated layouts (#221).
 
 ## How to run a scan
 
@@ -17,5 +17,4 @@ Fleet health scans give you a read-only snapshot of every host in scope at once.
 
 ## What's next
 
-- A GUI health matrix for desktop and phone layouts (#221).
 - Approved multi-host operations with preview → confirm, risk tags and history (#222).

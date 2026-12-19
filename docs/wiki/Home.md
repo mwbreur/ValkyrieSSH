@@ -6,7 +6,7 @@ ValkyrieSSH is a Rust + Tauri SSH client and server manager with a desktop GUI a
 
 - [Getting started](Getting-Started.md) — install, import SSH hosts and make your first connection.
 - [SSH hosts and connections](SSH-Hosts-and-Connections.md) — OpenSSH config, host keys, keys, bastions and tunnels.
-- [Fleet health scans](Fleet-Health.md) — read-only multi-host health snapshots from the terminal app.
+- [Fleet health scans](Fleet-Health.md) — read-only multi-host health snapshots in the terminal app and desktop GUI.
 - [Security and credential vault](Security-and-Vault.md) — trust prompts, encrypted local secrets and safe operation.
 - [Cloud configuration sync](Cloud-Sync.md) — optional Local/WebDAV sync, encryption, previews and restore history.
 - [Android](Android.md) — experimental sideload APK, known limitations and installation.

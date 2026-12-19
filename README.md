@@ -77,7 +77,7 @@ Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidi
 - **Flexible fleet organization:** clickable tag filter chips, **Online only** filter, hide/unhide individual hosts, host rename, multi-address IP failover (`addresses` fallback on connect errors), sorting, and drag-and-drop card ordering.
 
 ### Fleet health snapshots (terminal app)
-- **Multi-host health scan:** press `5`/`F5`, then `r`, and every host in scope — the dashboard's tag filter decides scope — is probed and rendered as a status matrix; `Enter` drills into one host, `x` cancels an in-flight scan, `Esc` returns to the dashboard. Read-only by design: manual-run only, bounded fan-out with short probe timeouts, reusing the dashboard's warn/critical thresholds, and no command execution anywhere on this path. Approved multi-host actions and a GUI fleet matrix are tracked as follow-ups (#221).
+- **Multi-host health scan:** press `5`/`F5`, then `r`, and every host in scope — the dashboard's tag filter decides scope — is probed and rendered as a status matrix; `Enter` drills into one host, `x` cancels an in-flight scan, `Esc` returns to the dashboard. Read-only by design: manual-run only, bounded fan-out with short probe timeouts, reusing the dashboard's warn/critical thresholds, and no command execution anywhere on this path. The desktop app carries the same matrix with its own layouts (#221); approved multi-host operations remain tracked (#222).
 
 ### Split-pane terminals, reconnect & `tmux`
 Full GPU-accelerated (WebGL with automatic DOM fallback) PTY sessions with:
