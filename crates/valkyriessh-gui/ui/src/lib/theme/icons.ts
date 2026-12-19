@@ -6,6 +6,7 @@ export type IconName =
   | 'command'
   | 'search'
   | 'eye'
+  | 'palette'
   | 'dashboard'
   | 'snippets'
   | 'sftp'

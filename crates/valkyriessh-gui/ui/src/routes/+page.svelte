@@ -148,7 +148,7 @@
 </script>
 
 <AppShell>
-  <div class="relative flex h-full flex-col bg-surface">
+  <div class="relative flex h-full flex-col">
     {#if terminalWorkspaceActive}
       <!-- Compact terminal workspace toolbar (layout switcher + broadcast toggle). -->
       <div
@@ -309,7 +309,7 @@
     {#if selectorActive}
       <!-- Inset the scroll container (not the content) below the macOS title-bar strip,
            so selector content scrolls within its pane and never under the traffic lights. -->
-      <div class="absolute inset-0 z-30 bg-surface pt-[var(--titlebar-h)]">
+      <div class="absolute inset-0 z-30 pt-[var(--titlebar-h)]">
         <div class="h-full overflow-auto overscroll-contain">
           {#if $activeEntity.kind === 'dashboard'}
             <Dashboard />

@@ -13,6 +13,7 @@ export default {
       current: 'currentColor',
       inherit: 'inherit',
       bg: 'var(--bg)',
+      window: 'var(--window-bg)',
       surface: 'var(--surface)',
       'surface-raised': 'var(--surface-raised)',
       'surface-inset': 'var(--surface-inset)',

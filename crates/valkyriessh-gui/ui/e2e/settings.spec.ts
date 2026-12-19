@@ -130,6 +130,43 @@ test('the footer gear opens Settings; theme, interval, and update prefs work', a
   await expect(page.getByText('Update available — v2.0.0')).toBeVisible();
 });
 
+test('window background colour and opacity update the shell and reset', async ({ page }) => {
+  await boot(page, { fireUpdateOnBoot: false });
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+
+  const rootVar = () =>
+    page.evaluate(() => document.documentElement.style.getPropertyValue('--window-bg'));
+  const pageBg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+
+  // Defaults follow the dark --bg token at full opacity, painted on the page itself.
+  expect(await rootVar()).toBe('rgba(11, 15, 26, 1)');
+  expect(await pageBg()).toBe('rgb(11, 15, 26)');
+
+  await page.getByLabel('Window background colour hex value').fill('#112233');
+  await expect.poll(rootVar).toBe('rgba(17, 34, 51, 1)');
+  await expect.poll(pageBg).toBe('rgb(17, 34, 51)');
+
+  const opacity = page.getByLabel('Window background opacity');
+  await opacity.evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.value = '60';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect.poll(rootVar).toBe('rgba(17, 34, 51, 0.6)');
+  await expect.poll(pageBg).toBe('rgba(17, 34, 51, 0.6)');
+  expect(await page.evaluate(() => localStorage.getItem('valkyriessh-window-bg'))).toBe(
+    JSON.stringify({ color: '#112233', opacity: 60 })
+  );
+
+  await page.getByRole('button', { name: 'Reset window background' }).click();
+  await expect.poll(rootVar).toBe('rgba(11, 15, 26, 1)');
+  await expect.poll(pageBg).toBe('rgb(11, 15, 26)');
+  expect(await page.evaluate(() => localStorage.getItem('valkyriessh-window-bg'))).toBe(
+    JSON.stringify({ color: null, opacity: 100 })
+  );
+});
+
 test('About shows the installed version, selectable for a bug report', async ({ page }) => {
   await boot(page, { fireUpdateOnBoot: false });
   await page.getByRole('button', { name: 'Settings' }).click();

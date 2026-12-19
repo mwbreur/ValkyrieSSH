@@ -39,6 +39,7 @@ async function boot(page: Page, seed: Array<Record<string, unknown>> = HOSTS): P
               // Upsert by name as a manual host; the outbound view (HostDto) omits the
               // secret fields the input carried, mirroring the backend map (§3.4).
               const h = args.input as Record<string, unknown> & { name: string; identityFile?: string };
+              win.__savedHost = h;
               const view = {
                 name: h.name,
                 hostname: h.hostname,
@@ -50,7 +51,8 @@ async function boot(page: Page, seed: Array<Record<string, unknown>> = HOSTS): P
                 hasKey: !!h.identityFile,
                 localForwards: h.localForwards,
                 tunnelAutostart: h.tunnelAutostart,
-                forwardAgent: h.forwardAgent
+                forwardAgent: h.forwardAgent,
+                terminalBackground: h.terminalBackground ?? null
               };
               const i = state.hosts.findIndex((x) => (x as { name: string }).name === view.name);
               if (i >= 0) state.hosts[i] = { ...state.hosts[i], ...view };
@@ -120,6 +122,34 @@ test('edits a manual host in place', async ({ page }) => {
 
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByTitle('deploy@web-1b.example.com:22')).toBeVisible();
+});
+
+test('sets a connection-default terminal background from the host editor', async ({ page }) => {
+  await boot(page);
+
+  await page.getByRole('button', { name: 'Edit web-1' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await expect(editor).toBeVisible();
+
+  const toggle = editor.getByRole('switch', { name: 'Custom terminal background' });
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+
+  await editor.getByLabel('Background colour hex value').fill('#445566');
+  await editor.getByLabel('Background opacity').evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.value = '75';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await editor.getByRole('button', { name: 'Save' }).click();
+
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const saved = await page.evaluate(
+    () =>
+      (window as unknown as { __savedHost?: Record<string, unknown> }).__savedHost
+  );
+  expect(saved?.terminalBackground).toEqual({ color: '#445566', opacity: 75 });
 });
 
 test("keeps an imported host's name locked on edit", async ({ page }) => {

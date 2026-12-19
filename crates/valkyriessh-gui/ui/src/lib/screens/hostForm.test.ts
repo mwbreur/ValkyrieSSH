@@ -144,8 +144,37 @@ describe('formFromHost', () => {
       environment: 'standard',
       readOnly: false,
       defaultTmuxSession: undefined,
+      terminalBackground: null,
       monitorPort: undefined
     });
+  });
+});
+
+describe('formToInput — connection terminal background', () => {
+  it('defaults off and emits null so a save clears any stored override', () => {
+    expect(emptyForm().terminalBackground).toBeNull();
+    const r = formToInput(fields({ name: 'web', hostname: 'h' }));
+    expect(r.ok && r.input.terminalBackground).toBeNull();
+  });
+
+  it('round-trips a normalized custom background through the edit form', () => {
+    const original = host({ terminalBackground: { color: '#ABC', opacity: 42 } });
+    const f = formFromHost(original);
+    expect(f.terminalBackground).toEqual({ color: '#aabbcc', opacity: 42 });
+    const r = formToInput(f);
+    expect(r.ok && r.input.terminalBackground).toEqual({ color: '#aabbcc', opacity: 42 });
+  });
+
+  it('sanitizes an invalid persisted background to null', () => {
+    expect(
+      formFromHost(host({ terminalBackground: { color: 'not-a-hex', opacity: 50 } }))
+        .terminalBackground
+    ).toBeNull();
+    expect(formFromHost(host({ terminalBackground: null })).terminalBackground).toBeNull();
+    const r = formToInput(
+      fields({ name: 'web', hostname: 'h', terminalBackground: { color: 'bad', opacity: 50 } })
+    );
+    expect(r.ok && r.input.terminalBackground).toBeNull();
   });
 });
 

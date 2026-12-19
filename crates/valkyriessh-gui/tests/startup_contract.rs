@@ -21,9 +21,11 @@ fn release_builds_link_as_a_windows_gui_binary() {
     );
 }
 
-/// The window is revealed only once the page is up, so the launch never shows the
-/// webview's blank base colour. The background is what the fallback reveal paints
-/// when the frontend is slow, so it has to match the app's own dark surface.
+/// The window is revealed only once the page is up, and is created transparent so
+/// the CSS shell/terminal background (and its alpha) can reveal the desktop. The
+/// native backgroundColor stays the opaque dark fallback so a failed/slow page load
+/// never shows a see-through blank window; the frontend makes the native layer clear
+/// only when the chosen window opacity is below 100%.
 #[test]
 fn the_window_starts_hidden_on_the_dark_background() {
     let config: serde_json::Value =
@@ -37,9 +39,14 @@ fn the_window_starts_hidden_on_the_dark_background() {
         "the main window must be created hidden and revealed on page load"
     );
     assert_eq!(
+        window["transparent"],
+        serde_json::json!(true),
+        "the main window must be created transparent so CSS alpha can reveal the desktop"
+    );
+    assert_eq!(
         window["backgroundColor"].as_str().map(str::to_lowercase),
         Some(dark_background_token()),
-        "the native window background drifted from the dark --bg token"
+        "the native fallback window background drifted from the dark --bg token"
     );
 }
 

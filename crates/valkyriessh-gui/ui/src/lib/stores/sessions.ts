@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store';
 import type { Status } from '#lib/theme';
+import type { TerminalBackgroundOverride } from '#lib/theme/background';
 import {
   parseSavedTabs,
   sanitizeTmuxSessionName,
@@ -68,6 +69,9 @@ export interface Session {
   termId?: number;
   /** Optional remembered tmux session name for reattachment (non-secret metadata). */
   tmuxSession?: string;
+  /** Ephemeral per-terminal instance background override. In-memory only: never
+   *  persisted with saved tabs, cleared when the session closes. */
+  background?: TerminalBackgroundOverride;
   /** True when restored on startup; stays disconnected until the user clicks Reconnect. */
   restored?: boolean;
 }
@@ -150,6 +154,19 @@ function createSessions() {
     /** Clear the restored flag once the user explicitly reconnects a restored tab. */
     clearRestored(id: number): void {
       update((list) => list.map((s) => (s.id === id ? { ...s, restored: false } : s)));
+    },
+    /** Set or clear a terminal instance's ephemeral background override. Deliberately
+     *  does not saveList: the override lives only while this session is open. */
+    setBackground(id: number, background: TerminalBackgroundOverride | undefined): void {
+      update((list) =>
+        list.map((s) => {
+          if (s.id !== id) return s;
+          const next = { ...s };
+          if (background === undefined) delete next.background;
+          else next.background = { ...background };
+          return next;
+        })
+      );
     },
     close(id: number): void {
       userMutated = true;

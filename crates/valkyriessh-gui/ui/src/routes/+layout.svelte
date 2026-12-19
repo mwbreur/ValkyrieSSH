@@ -14,6 +14,7 @@
   import { thresholdsStore } from '#lib/stores/thresholds';
   import { alertPrefs } from '#lib/stores/metricAlerts';
   import { terminalFont } from '#lib/stores/terminalFont';
+  import { windowBackground, terminalBackground } from '#lib/stores/background';
   import { workspaceLayout } from '#lib/stores/workspaceLayout';
   import { sessions } from '#lib/stores/sessions';
   import { lastError, notificationTimeout } from '#lib/stores/notifications';
@@ -42,6 +43,8 @@
     void thresholdsStore.load();
     void alertPrefs.hydrate();
     void terminalFont.hydrate();
+    void windowBackground.hydrate();
+    void terminalBackground.hydrate();
     void workspaceLayout.hydrate();
     void sessions.hydrateSavedTabs();
     void confirmQuit.hydrate();

@@ -13,7 +13,7 @@ use valkyriessh_core::event::{
     DetectedService, MetricValue, Metrics, ProcessInfo, ServiceKind, ServiceMetric,
 };
 use valkyriessh_core::ssh::client::{
-    ConnectionStatus, Host, HostEnvironment, HostSource, MonitorMode,
+    ConnectionStatus, Host, HostEnvironment, HostSource, MonitorMode, TerminalBackground,
 };
 use valkyriessh_core::ssh::key_setup::KeySetupStep;
 use valkyriessh_core::ssh::sftp::FileEntry;
@@ -124,6 +124,18 @@ pub struct HostDto {
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_tmux_session: Option<String>,
+    /// Optional connection-default terminal background (color + opacity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_background: Option<TerminalBackgroundDto>,
+}
+
+/// Connection-default terminal background, mirrors `valkyriessh_core::ssh::client::TerminalBackground`.
+/// `color` is `#rrggbb`; `opacity` is a percentage in `0..=100`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalBackgroundDto {
+    pub color: String,
+    pub opacity: u8,
 }
 
 /// One session parsed from a PuTTY saved-session registry export (issue #88) —
@@ -210,6 +222,9 @@ pub struct HostInputDto {
     pub read_only: Option<bool>,
     #[serde(default)]
     pub default_tmux_session: Option<String>,
+    /// Optional connection-default terminal background; absent clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_background: Option<TerminalBackgroundDto>,
     /// Issue #55: the name this host had before an in-place edit, present only when it
     /// changed. The backend moves the record — and its vault entry — under `name`, so a
     /// rename never drops the stored secret or backend-only fields (§3.4: the secret is
@@ -512,6 +527,25 @@ impl From<&Host> for HostDto {
             environment: host.environment.into(),
             read_only: host.read_only,
             default_tmux_session: host.default_tmux_session.clone(),
+            terminal_background: host.terminal_background.as_ref().map(Into::into),
+        }
+    }
+}
+
+impl From<&TerminalBackground> for TerminalBackgroundDto {
+    fn from(background: &TerminalBackground) -> Self {
+        Self {
+            color: background.color.clone(),
+            opacity: background.opacity,
+        }
+    }
+}
+
+impl From<TerminalBackgroundDto> for TerminalBackground {
+    fn from(dto: TerminalBackgroundDto) -> Self {
+        Self {
+            color: dto.color,
+            opacity: dto.opacity,
         }
     }
 }
@@ -620,6 +654,7 @@ impl From<HostInputDto> for Host {
             environment: dto.environment.map(Into::into).unwrap_or_default(),
             read_only: dto.read_only.unwrap_or(false),
             default_tmux_session: non_empty(dto.default_tmux_session),
+            terminal_background: dto.terminal_background.map(Into::into),
             key_setup_date: None,
             password_auth_disabled: None,
         }
@@ -1210,6 +1245,7 @@ mod tests {
             environment: None,
             read_only: None,
             default_tmux_session: None,
+            terminal_background: None,
             rename_from: None,
         }
     }
@@ -1258,6 +1294,63 @@ mod tests {
     }
 
     #[test]
+    fn terminal_background_crosses_both_ways_and_round_trips() {
+        let mut input = full_input();
+        input.terminal_background = Some(TerminalBackgroundDto {
+            color: "#1a2b3c".to_string(),
+            opacity: 85,
+        });
+        let host = Host::from(input);
+        assert_eq!(
+            host.terminal_background,
+            Some(TerminalBackground {
+                color: "#1a2b3c".to_string(),
+                opacity: 85,
+            })
+        );
+
+        let dto = HostDto::from(&host);
+        assert_eq!(
+            dto.terminal_background,
+            Some(TerminalBackgroundDto {
+                color: "#1a2b3c".to_string(),
+                opacity: 85,
+            })
+        );
+        let json = serde_json::to_string(&dto).expect("serialise HostDto");
+        assert!(
+            json.contains(r##""terminalBackground":{"color":"#1a2b3c","opacity":85}"##),
+            "background missing from wire form: {json}"
+        );
+        let parsed: HostDto = serde_json::from_str(&json).expect("deserialise HostDto");
+        assert_eq!(parsed.terminal_background, dto.terminal_background);
+    }
+
+    #[test]
+    fn absent_terminal_background_is_omitted_and_defaults_to_none() {
+        let input: HostInputDto = serde_json::from_value(serde_json::json!({
+            "name": "web",
+            "hostname": "10.0.0.1",
+            "user": "root",
+            "port": 22,
+            "tags": [],
+            "localForwards": [],
+            "tunnelAutostart": false,
+            "forwardAgent": false,
+        }))
+        .expect("deserialise HostInputDto without terminalBackground");
+        assert_eq!(input.terminal_background, None);
+        assert_eq!(Host::from(input).terminal_background, None);
+
+        let dto = HostDto::from(&Host::default());
+        let json = serde_json::to_string(&dto).expect("serialise HostDto");
+        assert!(
+            !json.contains("terminalBackground"),
+            "unset background should be omitted: {json}"
+        );
+    }
+
+    #[test]
     fn host_input_keeps_the_password_backend_side() {
         // The password rides inbound into the backend `Host`, then the outbound
         // `HostDto` must drop it: it never reaches the webview (§3.4).
@@ -1293,6 +1386,7 @@ mod tests {
             environment: None,
             read_only: None,
             default_tmux_session: None,
+            terminal_background: None,
             rename_from: None,
         });
         assert!(host.identity_file.is_none());

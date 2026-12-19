@@ -356,6 +356,9 @@ impl HostForm {
             environment: Default::default(),
             read_only: false,
             default_tmux_session: None,
+            // The form exposes no terminal-background field yet; the edit path
+            // carries the stored value over.
+            terminal_background: None,
             notes,
             source,
             original_ssh_host: None,
@@ -796,6 +799,10 @@ impl App {
                         // Nor a field for the #59 sudo-autofill opt-in; losing it would
                         // silently revoke an explicit per-host decision.
                         host.sudo_autofill = old_host.is_some_and(|h| h.sudo_autofill);
+                        // Nor a terminal-background field yet; an edit keeps any
+                        // connection-default background the host already carries.
+                        host.terminal_background =
+                            old_host.and_then(|h| h.terminal_background.clone());
 
                         // An import is adopted under the name it was imported by; a copy
                         // already adopted keeps the one it carries. Dropping it brings the

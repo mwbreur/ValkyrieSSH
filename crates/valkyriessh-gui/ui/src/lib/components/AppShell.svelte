@@ -63,7 +63,7 @@
      status/nav bars via viewport-fit=cover) while pushing all chrome clear of them;
      env() insets are 0 on desktop, so Windows/macOS/Linux layouts are untouched. -->
 <div
-  class="app-shell relative grid h-screen grid-rows-[1fr_auto] overflow-hidden bg-bg text-fg transition-[grid-template-columns] duration-200 ease-out pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] {$sidebarEffectiveCollapsed
+  class="app-shell relative grid h-screen grid-rows-[1fr_auto] overflow-hidden text-fg transition-[grid-template-columns] duration-200 ease-out pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] {$sidebarEffectiveCollapsed
     ? 'grid-cols-[var(--rail-w)_1fr]'
     : 'grid-cols-[15rem_1fr]'}"
 >

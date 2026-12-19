@@ -5,6 +5,9 @@ export const isMac = /Mac/.test(navigator.userAgent);
 export const isWindows = /Windows/.test(navigator.userAgent);
 // Android WebView reports its OS in the UA; phones get touch-first layout tweaks.
 export const isAndroid = /Android/.test(navigator.userAgent);
+/** iOS uses WKWebView too; Tauri's desktop-only window transparency API is unavailable. */
+export const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+export const isMobile = isAndroid || isIOS;
 
 /** An OS drag-and-drop position in CSS pixels. Tauri passes on what the webview
  *  reports: WebView2 counts physical pixels, WKWebView and WebKitGTK the window's

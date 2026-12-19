@@ -71,6 +71,10 @@
    app.html pre-paint script so there is no layout shift. */
 :root {
   --titlebar-h: 0px;
+  /* Window shell fallback: follows the active theme's --bg until the background
+     store / pre-paint script sets an explicit rgba. --bg itself is also the text
+     colour token and must not be replaced here. */
+  --window-bg: var(--bg);
   /* Collapsed sidebar width. The macOS traffic lights are anchored to the window, not
      to the layout, and the cluster runs to x=69px — past a 3.5rem rail, whose right
      border lands on the green button's left edge and leaves it over the content pane.
@@ -85,15 +89,16 @@
 html,
 body {
   height: 100%;
-  /* The shell is a fixed viewport: content scrolls inside its own panes, the
-     window itself never scrolls or rubber-bands (no empty gap on overscroll). */
+  /* Paint the window shell on the document canvas itself (not only a child div):
+     default/failed loads stay opaque dark, and a translucent --window-bg alpha
+     reveals the desktop through the transparent native window exactly once. */
+  background-color: var(--window-bg);
   overflow: hidden;
   overscroll-behavior: none;
 }
 
 body {
   margin: 0;
-  background: var(--bg);
   color: var(--text);
   font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;

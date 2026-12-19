@@ -8,8 +8,12 @@
   import { Button, Icon } from '#lib/theme';
   import Modal from '#lib/components/Modal.svelte';
   import Select from '#lib/components/Select.svelte';
+  import BackgroundControls from '#lib/components/BackgroundControls.svelte';
   import { isWindows } from '#lib/platform';
   import { maskAddress, maskHostname, maskText, streamerMode } from '#lib/stores/streamer';
+  import { theme } from '#lib/stores/theme';
+  import { terminalBackground } from '#lib/stores/background';
+  import { resolveTerminalBackground } from '#lib/theme/background';
   import { bracketed, emptyForwardRow, formToInput, type HostFormFields } from './hostForm';
 
   let {
@@ -111,6 +115,26 @@
   // On edit the DTO omits identity/password (§3.4), so the fields start blank and mean
   // "keep the stored value"; on add they mean "none".
   const secretHint = $derived(mode === 'edit' ? 'Leave blank to keep the current value' : undefined);
+
+  // Connection-default terminal background is opt-in: toggling on seeds the editor
+  // from the current effective global/theme terminal background, and toggling off
+  // resets to null so a save clears any stored connection override.
+  function toggleTerminalBackground(): void {
+    if (fields.terminalBackground !== null) {
+      fields.terminalBackground = null;
+      return;
+    }
+    const resolved = resolveTerminalBackground($theme, $terminalBackground, null, null);
+    fields.terminalBackground = { color: resolved.color, opacity: resolved.opacity };
+  }
+
+  function changeTerminalBackground(color: string, opacity: number): void {
+    fields.terminalBackground = { color, opacity };
+  }
+
+  function resetTerminalBackground(): void {
+    fields.terminalBackground = null;
+  }
 
   // Issue #55: an SSH-config import keeps its `~/.ssh/config` name — ValkyrieSSH never
   // writes that file, so a rename there is not possible. Manual hosts rename in place.
@@ -350,6 +374,45 @@
       <p id="host-remote-command-hint" class="text-xs text-faint">
         Open terminals by running this command directly instead of a login shell, like <span class="font-mono">ssh host 'command'</span>.
       </p>
+
+      <div class="space-y-2 border-t border-default pt-3.5">
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-4 max-[480px]:gap-2">
+          <div class="min-w-0">
+            <p class="text-sm text-fg">Custom terminal background</p>
+            <p class="text-xs text-faint">
+              Default for new terminals on this connection; running terminals without their own override also follow it.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={fields.terminalBackground !== null}
+            aria-label="Custom terminal background"
+            onclick={toggleTerminalBackground}
+            class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 {fields.terminalBackground !== null
+              ? 'bg-accent'
+              : 'bg-surface-inset'}"
+          >
+            <span
+              class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {fields.terminalBackground !== null
+                ? 'left-[1.375rem]'
+                : 'left-0.5'}"
+            ></span>
+          </button>
+        </div>
+        {#if fields.terminalBackground}
+          {@const background = fields.terminalBackground}
+          <div class="min-w-0 max-w-full">
+            <BackgroundControls
+              color={background.color}
+              opacity={background.opacity}
+              onChange={changeTerminalBackground}
+              onReset={resetTerminalBackground}
+              resetLabel="Use global"
+            />
+          </div>
+        {/if}
+      </div>
 
       <div class="flex min-w-0 flex-wrap items-center justify-between gap-4 border-t border-default pt-3.5 max-[480px]:gap-2">
         <div class="min-w-0">

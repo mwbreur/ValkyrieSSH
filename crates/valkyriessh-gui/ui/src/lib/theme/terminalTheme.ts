@@ -58,9 +58,32 @@ const light: ITheme = {
 
 const THEMES: Record<Theme, ITheme> = { dark, light };
 
-/** The xterm theme object for the app theme; applied to every open terminal on toggle. */
-export function xtermTheme(theme: Theme): ITheme {
-  return THEMES[theme];
+/** Transparent xterm background: TerminalView's wrapper owns the single alpha layer
+ *  (resolved terminal background), so xterm itself must not paint a second one. */
+export const XTERM_TRANSPARENT_BACKGROUND = 'rgba(0,0,0,0)';
+
+/** Optional xterm background override: a CSS colour string, or an object carrying
+ *  a `background`/`css` colour (e.g. a ResolvedBackground). */
+export type XtermBackgroundOverride =
+  | string
+  | { background?: string; css?: string }
+  | null;
+
+/**
+ * The xterm theme object for the app theme; applied to every open terminal on toggle.
+ * An optional background override lets TerminalView keep xterm transparent while the
+ * wrapper paints the resolved (possibly alpha-blended) background; omitted keeps the
+ * original opaque theme surface for callers/tests.
+ */
+export function xtermTheme(theme: Theme, backgroundOverride?: XtermBackgroundOverride): ITheme {
+  const base = THEMES[theme];
+  if (backgroundOverride === undefined || backgroundOverride === null) return base;
+  const background =
+    typeof backgroundOverride === 'string'
+      ? backgroundOverride
+      : backgroundOverride.background ?? backgroundOverride.css;
+  if (typeof background !== 'string' || background === '') return base;
+  return { ...base, background };
 }
 
 /** Find-bar match highlights: the --status-warn yellow, muted for every match and full

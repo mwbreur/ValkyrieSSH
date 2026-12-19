@@ -13,7 +13,15 @@
   } from '#lib/bindings';
   import { Surface, Icon } from '#lib/theme';
   import Select from '#lib/components/Select.svelte';
+  import BackgroundControls from '#lib/components/BackgroundControls.svelte';
   import { theme } from '#lib/stores/theme';
+  import { windowBackground, terminalBackground } from '#lib/stores/background';
+  import {
+    DEFAULT_BACKGROUND,
+    normalizeHex,
+    resolveTerminalBackground,
+    resolveWindowBackground
+  } from '#lib/theme/background';
   import {
     FONT_PRESETS,
     MAX_TERMINAL_FONT_SIZE,
@@ -25,7 +33,7 @@
   import { traySupport, trayBehavior } from '#lib/stores/tray';
   import { clipboardPrefs, type RightClick } from '#lib/stores/clipboard';
   import { confirmQuit } from '#lib/stores/quit';
-  import { isMac } from '#lib/platform';
+  import { isMac, isMobile } from '#lib/platform';
   import { offerUpdate } from '#lib/stores/update';
   import {
     lastError,
@@ -58,6 +66,41 @@
 
   // Reactive translate function (#63): re-binds whenever the language store changes.
   const tr = $derived($t);
+
+  // Effective appearance previews for the global window/terminal background rows.
+  // The stores keep `color: null` to follow the light/dark theme; only an explicit
+  // user pick stores a concrete hex, while slider moves preserve the null default.
+  const windowResolved = $derived(resolveWindowBackground($theme, $windowBackground));
+  const terminalGlobalResolved = $derived(
+    resolveTerminalBackground($theme, $terminalBackground)
+  );
+  const windowBackgroundIsDefault = $derived(
+    $windowBackground.color === null && $windowBackground.opacity === DEFAULT_BACKGROUND.opacity
+  );
+  const terminalBackgroundIsDefault = $derived(
+    $terminalBackground.color === null &&
+      $terminalBackground.opacity === DEFAULT_BACKGROUND.opacity
+  );
+
+  function changeWindowBackground(color: string, opacity: number): void {
+    const followsTheme =
+      $windowBackground.color === null && normalizeHex(color) === windowResolved.color;
+    windowBackground.update({ color: followsTheme ? null : color, opacity });
+  }
+
+  function changeTerminalBackground(color: string, opacity: number): void {
+    const followsTheme =
+      $terminalBackground.color === null && normalizeHex(color) === terminalGlobalResolved.color;
+    terminalBackground.update({ color: followsTheme ? null : color, opacity });
+  }
+
+  function resetWindowBackground(): void {
+    windowBackground.set({ ...DEFAULT_BACKGROUND });
+  }
+
+  function resetTerminalBackground(): void {
+    terminalBackground.set({ ...DEFAULT_BACKGROUND });
+  }
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   const formatInterval = (secs: number): string => (secs < 60 ? `${secs}s` : `${secs / 60}m`);
@@ -617,6 +660,46 @@ async function saveGeneral() {
           <option value="en">{LANG_LABELS.en}</option>
           <option value="zhCN">{LANG_LABELS.zhCN}</option>
         </Select>
+      </div>
+      {#if !isMobile}
+        <div class="mt-4 flex min-w-0 flex-wrap items-start justify-between gap-4 border-t border-default pt-4 max-sm:gap-2">
+          <div class="min-w-0 max-w-full">
+            <p class="text-sm">{tr('settings.windowBackground')}</p>
+            <p class="text-xs text-muted">{tr('settings.windowBackgroundHint')}</p>
+          </div>
+          <div class="min-w-0 max-w-full">
+            <BackgroundControls
+              color={windowResolved.color}
+              opacity={windowResolved.opacity}
+              colorLabel={tr('settings.windowBackgroundColorLabel')}
+              hexLabel={tr('settings.windowBackgroundHexLabel')}
+              opacityLabel={tr('settings.windowBackgroundOpacityLabel')}
+              resetLabel={tr('settings.windowBackgroundReset')}
+              resetDisabled={windowBackgroundIsDefault}
+              onChange={changeWindowBackground}
+              onReset={resetWindowBackground}
+            />
+          </div>
+        </div>
+      {/if}
+      <div class="mt-4 flex min-w-0 flex-wrap items-start justify-between gap-4 border-t border-default pt-4 max-sm:gap-2">
+        <div class="min-w-0 max-w-full">
+          <p class="text-sm">{tr('settings.terminalBackground')}</p>
+          <p class="text-xs text-muted">{tr('settings.terminalBackgroundHint')}</p>
+        </div>
+        <div class="min-w-0 max-w-full">
+          <BackgroundControls
+            color={terminalGlobalResolved.color}
+            opacity={terminalGlobalResolved.opacity}
+            colorLabel={tr('settings.terminalBackgroundColorLabel')}
+            hexLabel={tr('settings.terminalBackgroundHexLabel')}
+            opacityLabel={tr('settings.terminalBackgroundOpacityLabel')}
+            resetLabel={tr('settings.terminalBackgroundReset')}
+            resetDisabled={terminalBackgroundIsDefault}
+            onChange={changeTerminalBackground}
+            onReset={resetTerminalBackground}
+          />
+        </div>
       </div>
     </Surface>
 

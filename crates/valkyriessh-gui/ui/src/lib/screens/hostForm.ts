@@ -10,6 +10,10 @@ import type {
   LocalForwardDto,
   MonitorModeDto
 } from '#lib/bindings';
+import {
+  sanitizeCustomBackground,
+  type TerminalBackgroundOverride
+} from '#lib/theme/background';
 import { sanitizeTmuxSessionName } from './terminalReconnect';
 
 /** One port-forward row as typed: listen on `[address:]port` here, reach
@@ -45,6 +49,8 @@ export interface HostFormFields {
   environment: HostEnvironmentDto;
   readOnly: boolean;
   defaultTmuxSession: string;
+  /** Connection-default terminal background; null follows the global/theme default. */
+  terminalBackground: TerminalBackgroundOverride | null;
 }
 
 export function emptyForm(): HostFormFields {
@@ -69,7 +75,8 @@ export function emptyForm(): HostFormFields {
     forceTty: false,
     environment: 'standard',
     readOnly: false,
-    defaultTmuxSession: ''
+    defaultTmuxSession: '',
+    terminalBackground: null
   };
 }
 
@@ -112,7 +119,8 @@ export function formFromHost(h: HostDto): HostFormFields {
     forceTty: h.forceTty ?? false,
     environment: h.environment ?? 'standard',
     readOnly: h.readOnly ?? false,
-    defaultTmuxSession: h.defaultTmuxSession ?? ''
+    defaultTmuxSession: h.defaultTmuxSession ?? '',
+    terminalBackground: sanitizeCustomBackground(h.terminalBackground)
   };
 }
 
@@ -256,7 +264,10 @@ export function formToInput(f: HostFormFields): HostFormResult {
       forceTty: f.forceTty,
       environment: f.environment,
       readOnly: f.readOnly,
-      defaultTmuxSession
+      defaultTmuxSession,
+      // Explicit null clears a stored connection background on edit; valid values
+      // are normalized the same way as the DTO loaded into the form.
+      terminalBackground: sanitizeCustomBackground(f.terminalBackground)
     }
   };
 }

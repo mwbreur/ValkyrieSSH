@@ -1158,11 +1158,13 @@ async function uploadExternalEdit(): Promise<void> {
   </div>
 {/if}
 
-<!-- bg-surface fills behind the macOS traffic lights (no seam); the pt insets the
-     panes below them. The select-none while dragging keeps the drag from selecting text. -->
+<!-- The shell paints the window background behind this view; the root stays
+     transparent so its alpha shows through, while the browser and preview panes keep
+     their own opaque surface. The pt insets below the macOS traffic lights. The
+     select-none while dragging keeps the drag from selecting text. -->
 <div
   bind:this={root}
-  class="absolute inset-0 flex flex-col bg-surface pt-[var(--titlebar-h)]
+  class="absolute inset-0 flex flex-col pt-[var(--titlebar-h)]
     {active ? '' : 'hidden'} {drag ? 'cursor-grabbing select-none' : ''}"
 >
   {#if openError}
@@ -1318,7 +1320,7 @@ async function uploadExternalEdit(): Promise<void> {
     >
       <!-- Local + Remote browser -->
       <div
-        class="grid min-h-0 divide-x divide-default max-[480px]:!grid-cols-1 max-[480px]:!grid-rows-2 max-[480px]:divide-x-0 max-[480px]:divide-y"
+        class="grid min-h-0 bg-surface divide-x divide-default max-[480px]:!grid-cols-1 max-[480px]:!grid-rows-2 max-[480px]:divide-x-0 max-[480px]:divide-y"
         style={$narrowViewport
           ? `width: ${editorOpen ? `${split}%` : '100%'}; grid-template-columns: minmax(0, 1fr);`
           : `width: ${editorOpen ? `${split}%` : '100%'}; grid-template-columns: repeat(2, minmax(0, 1fr));`}

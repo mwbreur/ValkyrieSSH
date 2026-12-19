@@ -170,6 +170,14 @@ pub fn check_fleet_op_approval(
     Ok(())
 }
 
+/// Connection-default terminal background, overriding the global terminal style.
+/// `color` is a `#rrggbb` hex colour; `opacity` is a percentage in `0..=100`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalBackground {
+    pub color: String,
+    pub opacity: u8,
+}
+
 /// A single host entry used for SSH connections.
 ///
 /// Populated either from `~/.ssh/config` (via the parser) or from
@@ -234,6 +242,10 @@ pub struct Host {
     /// Optional default tmux session name to attach/create when opening a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_tmux_session: Option<String>,
+    /// Optional connection-default terminal background (color + opacity); unset
+    /// falls back to the global terminal settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_background: Option<TerminalBackground>,
     /// Free-text notes about this host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -317,6 +329,7 @@ impl std::fmt::Debug for Host {
             .field("environment", &self.environment)
             .field("read_only", &self.read_only)
             .field("default_tmux_session", &self.default_tmux_session)
+            .field("terminal_background", &self.terminal_background)
             .field("notes", &self.notes)
             .field("source", &self.source)
             .field("original_ssh_host", &self.original_ssh_host)
@@ -375,6 +388,7 @@ impl Default for Host {
             environment: HostEnvironment::default(),
             read_only: false,
             default_tmux_session: None,
+            terminal_background: None,
             notes: None,
             source: HostSource::default(),
             original_ssh_host: None,
@@ -783,6 +797,37 @@ mod tests {
             toml::from_str("name = \"y\"\nhostname = \"h\"\naddresses = [\"\", \" \"]\n")
                 .expect("parses");
         assert_eq!(blank.connect_candidates(), vec!["h".to_string()]);
+    }
+
+    /// An old `hosts.toml` without the terminal background still parses as unset
+    /// and re-saves without gaining the key; a configured one round-trips.
+    #[test]
+    fn terminal_background_round_trips_and_stays_absent_when_unset() {
+        let host: Host = toml::from_str("name = \"web\"\nhostname = \"10.0.0.1\"\n")
+            .expect("a host without the terminal background still parses");
+        assert_eq!(host.terminal_background, None);
+
+        let written = toml::to_string(&host).expect("serialize");
+        assert!(!written.contains("terminal_background"), "{written}");
+        let round_tripped: Host = toml::from_str(&written).expect("parse back");
+        assert_eq!(round_tripped.terminal_background, None);
+
+        let host = Host {
+            terminal_background: Some(TerminalBackground {
+                color: String::from("#1a2b3c"),
+                opacity: 85,
+            }),
+            ..Host::default()
+        };
+        let written = toml::to_string(&host).expect("serialize");
+        let back: Host = toml::from_str(&written).expect("parse back");
+        assert_eq!(
+            back.terminal_background,
+            Some(TerminalBackground {
+                color: String::from("#1a2b3c"),
+                opacity: 85,
+            })
+        );
     }
 
     /// #205: the stored password must never appear in Debug output (logs, panics).

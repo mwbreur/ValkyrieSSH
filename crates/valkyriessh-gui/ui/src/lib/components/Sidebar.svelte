@@ -4,8 +4,10 @@
   // sessions list, and the footer (palette + theme toggle, §5.1). The active
   // highlight is the brand's accent inversion, so exactly one filled row — a
   // selector or a session — is visible at any moment (the §2 invariant, made legible).
+  import { tick } from 'svelte';
   import Logo from './Logo.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
+  import BackgroundControls from './BackgroundControls.svelte';
   import { Button, Icon, StatusDot, type IconName } from '#lib/theme';
   import { activeEntity } from '#lib/stores/activeEntity';
   import {
@@ -17,6 +19,15 @@
   } from '#lib/stores/sessions';
   import { derived } from 'svelte/store';
   import { sidebarEffectiveCollapsed, toggleSidebar } from '#lib/stores/ui';
+  import { hosts } from '#lib/stores/hosts';
+  import { theme, type Theme } from '#lib/stores/theme';
+  import { terminalBackground } from '#lib/stores/background';
+  import {
+    rgbaFromHex,
+    resolveTerminalBackground,
+    sanitizeCustomBackground,
+    type TerminalBackgroundOverride
+  } from '#lib/theme/background';
 
   // issue 167: the rail/label split follows the *effective* width — auto-collapsed to the
   // icon rail on phone viewports (compact navigation that stays reachable while
@@ -77,7 +88,115 @@
     active
       ? 'bg-[var(--nav-active-bg)] text-fg border border-[var(--nav-active-border)] font-medium'
       : 'border border-transparent text-muted hover:bg-surface-inset hover:text-fg';
+
+  // Per-terminal background override popover (terminal rows only). It is rendered
+  // as a fixed sibling of the sidebar so the scroll list's overflow never clips it.
+  let bgPopoverSessionId: number | null = null;
+  let bgPopoverLeft = 0;
+  let bgPopoverTop = 0;
+  let bgPopoverEl: HTMLDivElement | undefined;
+  let bgPopoverTrigger: HTMLButtonElement | undefined;
+
+  function effectiveBackground(
+    activeTheme: Theme,
+    globalSetting: unknown,
+    override: TerminalBackgroundOverride | undefined,
+    connectionSetting: unknown
+  ): TerminalBackgroundOverride {
+    const custom = sanitizeCustomBackground(override);
+    if (custom) return custom;
+    const resolved = resolveTerminalBackground(activeTheme, globalSetting, connectionSetting, null);
+    return { color: resolved.color, opacity: resolved.opacity };
+  }
+
+  $: bgPopoverSession =
+    bgPopoverSessionId === null
+      ? undefined
+      : $sessions.find((s) => s.id === bgPopoverSessionId && s.kind === 'terminal');
+  $: bgPopoverHost = bgPopoverSession
+    ? $hosts.find((h) => h.name === bgPopoverSession.hostName)
+    : undefined;
+  $: bgPopoverBackground = bgPopoverSession
+    ? effectiveBackground(
+        $theme,
+        $terminalBackground,
+        bgPopoverSession.background,
+        bgPopoverHost?.terminalBackground ?? null
+      )
+    : null;
+
+  // Collapsing the sidebar or closing the session dismisses the popover.
+  $: if ($sidebarCollapsed && bgPopoverSessionId !== null) closeBackgroundPopover();
+  $: if (bgPopoverSessionId !== null && !bgPopoverSession) closeBackgroundPopover();
+
+  function closeBackgroundPopover(): void {
+    bgPopoverSessionId = null;
+    bgPopoverTrigger = undefined;
+  }
+
+  function positionBackgroundPopover(): void {
+    if (!bgPopoverTrigger || !bgPopoverEl) return;
+    const margin = 8;
+    const rect = bgPopoverTrigger.getBoundingClientRect();
+    const width = bgPopoverEl.offsetWidth;
+    const height = bgPopoverEl.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let left = rect.right + margin;
+    if (left + width > vw - margin) left = rect.left - width - margin;
+    left = Math.max(margin, Math.min(left, vw - width - margin));
+    const top = Math.max(margin, Math.min(rect.top, vh - height - margin));
+    bgPopoverLeft = left;
+    bgPopoverTop = top;
+  }
+
+  async function toggleBackgroundPopover(sessionId: number, e: MouseEvent): Promise<void> {
+    if (bgPopoverSessionId === sessionId) {
+      closeBackgroundPopover();
+      return;
+    }
+    const trigger = e.currentTarget as HTMLButtonElement;
+    bgPopoverSessionId = sessionId;
+    bgPopoverTrigger = trigger;
+    const rect = trigger.getBoundingClientRect();
+    bgPopoverLeft = Math.max(8, rect.right + 8);
+    bgPopoverTop = Math.max(8, rect.top);
+    await tick();
+    positionBackgroundPopover();
+  }
+
+  function changePopoverBackground(color: string, opacity: number): void {
+    if (bgPopoverSessionId === null) return;
+    sessions.setBackground(bgPopoverSessionId, { color, opacity });
+  }
+
+  function resetPopoverBackground(): void {
+    if (bgPopoverSessionId === null) return;
+    sessions.setBackground(bgPopoverSessionId, undefined);
+  }
+
+  function onWindowPointerDown(e: PointerEvent): void {
+    if (bgPopoverSessionId === null) return;
+    const target = e.target as Node | null;
+    if (!target) return;
+    if (bgPopoverEl?.contains(target) || bgPopoverTrigger?.contains(target)) return;
+    closeBackgroundPopover();
+  }
+
+  function onWindowKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || bgPopoverSessionId === null) return;
+    e.preventDefault();
+    const trigger = bgPopoverTrigger;
+    closeBackgroundPopover();
+    trigger?.focus();
+  }
+
+  function onWindowResize(): void {
+    if (bgPopoverSessionId !== null) positionBackgroundPopover();
+  }
 </script>
+
+<svelte:window onkeydown={onWindowKeydown} onpointerdown={onWindowPointerDown} onresize={onWindowResize} />
 
 <aside
   class="app-sidebar col-start-1 row-start-1 flex h-full min-w-0 flex-col overflow-hidden border-r border-default bg-surface pt-[var(--titlebar-h)]"
@@ -177,6 +296,30 @@
                 {/if}
               </button>
               {#if !$sidebarCollapsed}
+                {#if s.kind === 'terminal'}
+                  <button
+                    type="button"
+                    class="inline-flex shrink-0 items-center justify-center rounded p-1 opacity-60 transition hover:opacity-100 {focusRing}"
+                    title="Terminal background for {sessionLabel(s)}"
+                    aria-label="Terminal background for {sessionLabel(s)}"
+                    aria-haspopup="dialog"
+                    aria-expanded={bgPopoverSessionId === s.id}
+                    aria-controls={bgPopoverSessionId === s.id
+                      ? 'sidebar-terminal-background-popover'
+                      : undefined}
+                    onclick={(e) => void toggleBackgroundPopover(s.id, e)}
+                  >
+                    {#if s.background}
+                      <span
+                        class="block h-3.5 w-3.5 rounded-full border border-default"
+                        style="background-color: {rgbaFromHex(s.background.color, s.background.opacity)};"
+                        aria-hidden="true"
+                      ></span>
+                    {:else}
+                      <Icon name="palette" size={14} />
+                    {/if}
+                  </button>
+                {/if}
                 <button
                   type="button"
                   class="shrink-0 rounded p-1 opacity-60 transition hover:opacity-100 {focusRing}"
@@ -232,3 +375,29 @@
   </footer>
   </div>
 </aside>
+
+{#if bgPopoverSession && bgPopoverBackground}
+  <div
+    bind:this={bgPopoverEl}
+    id="sidebar-terminal-background-popover"
+    role="dialog"
+    aria-label="Terminal background for {sessionLabel(bgPopoverSession)}"
+    class="fixed z-40 w-72 max-w-[calc(100vw-1rem)] space-y-2 rounded-xl border border-default bg-surface-raised p-3 shadow-soft max-[320px]:p-2"
+    style="left: {bgPopoverLeft}px; top: {bgPopoverTop}px;"
+  >
+    <div class="min-w-0">
+      <p class="truncate text-sm font-semibold">{sessionLabel(bgPopoverSession)}</p>
+      <p class="text-xs text-muted">
+        {sessionTitle(bgPopoverSession)} · Terminal background
+      </p>
+    </div>
+    <BackgroundControls
+      color={bgPopoverBackground.color}
+      opacity={bgPopoverBackground.opacity}
+      resetLabel="Use connection default"
+      onChange={changePopoverBackground}
+      onReset={resetPopoverBackground}
+      hint="Applies to this terminal until it is closed."
+    />
+  </div>
+{/if}

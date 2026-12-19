@@ -8,7 +8,7 @@ import { expect, test, type Page } from '@playwright/test';
 // no picker) is the load-bearing flow the stage requires.
 const HOSTS = [
   { name: 'web-1', hostname: 'web-1.example.com', user: 'deploy', port: 22, tags: ['prod'], source: 'manual', hasKey: true, localForwards: [], tunnelAutostart: false, forwardAgent: false },
-  { name: 'db-1', hostname: 'db-1.example.com', user: 'root', port: 22, tags: [], source: 'manual', hasKey: false, localForwards: [], tunnelAutostart: false, forwardAgent: false }
+  { name: 'db-1', hostname: 'db-1.example.com', user: 'root', port: 22, tags: [], source: 'manual', hasKey: false, localForwards: [], tunnelAutostart: false, forwardAgent: false, terminalBackground: { color: '#334455', opacity: 40 } }
 ];
 
 async function boot(page: Page): Promise<void> {
@@ -208,14 +208,21 @@ test('toggling the theme re-themes a live terminal (§5.1)', async ({ page }) =>
   await page.getByTitle('Terminal on web-1').click();
   await expect(page.locator('.xterm-rows')).toContainText('valkyriessh-ready');
 
-  // xterm paints its scrollable viewport inline with theme.background; find that
-  // element's computed colour rather than assume a class (robust across versions).
+  // TerminalView's wrapper paints the resolved background; xterm itself stays
+  // transparent so an alpha background is composited only once. Walk outward from
+  // .xterm past xterm's own transparent inline styles to that wrapper.
   const paintedBg = () =>
     page.evaluate(() => {
-      const root = document.querySelector('.xterm');
-      const els = root ? Array.from(root.querySelectorAll<HTMLElement>('*')) : [];
-      const painted = els.find((el) => el.style.backgroundColor);
-      return painted ? getComputedStyle(painted).backgroundColor : '';
+      const root = Array.from(document.querySelectorAll('.xterm')).find(
+        (candidate) => candidate.getClientRects().length > 0
+      ) as HTMLElement | undefined;
+      let el: HTMLElement | null = root ?? null;
+      while (el) {
+        const inline = el.style.backgroundColor;
+        if (inline && inline !== 'rgba(0, 0, 0, 0)') return getComputedStyle(el).backgroundColor;
+        el = el.parentElement;
+      }
+      return '';
     });
 
   // App defaults to dark → the dark surface (#121826, terminalTheme.ts).
@@ -224,6 +231,134 @@ test('toggling the theme re-themes a live terminal (§5.1)', async ({ page }) =>
   // The #1 theme-regression guard: flipping the store re-themes the OPEN terminal.
   await page.getByTitle('Switch to light theme').click();
   await expect.poll(paintedBg).toBe('rgb(255, 255, 255)');
+});
+
+test('global terminal background updates a live terminal and resets', async ({ page }) => {
+  await boot(page);
+  await page.getByTitle('Terminal on web-1').click();
+  await expect(page.locator('.xterm-rows')).toContainText('valkyriessh-ready');
+
+  // The wrapper carries the chosen background; xterm's own layers must not paint over
+  // it. xterm.css gives the legacy .xterm-viewport an opaque #000 background, which
+  // would hide the wrapper everywhere except its padding.
+  const xtermLayerBackgrounds = () =>
+    page.evaluate(() => {
+      const root = Array.from(document.querySelectorAll('.xterm')).find(
+        (candidate) => candidate.getClientRects().length > 0
+      );
+      const bg = (selector: string) => {
+        const el = root?.querySelector<HTMLElement>(selector);
+        return el ? getComputedStyle(el).backgroundColor : '';
+      };
+      return [bg('.xterm-viewport'), bg('.xterm-scrollable-element')];
+    });
+  await expect.poll(xtermLayerBackgrounds).toEqual([
+    'rgba(0, 0, 0, 0)',
+    'rgba(0, 0, 0, 0)'
+  ]);
+
+  const terminalBg = () =>
+    page.evaluate(() => {
+      const root = Array.from(document.querySelectorAll('.xterm')).find(
+        (candidate) => candidate.getClientRects().length > 0
+      ) as HTMLElement | undefined;
+      let el: HTMLElement | null = root ?? null;
+      while (el) {
+        const inline = el.style.backgroundColor;
+        if (inline && inline !== 'rgba(0, 0, 0, 0)') return getComputedStyle(el).backgroundColor;
+        el = el.parentElement;
+      }
+      return '';
+    });
+
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page
+    .getByLabel('Global terminal background colour hex value')
+    .fill('#223344');
+  const opacity = page.getByLabel('Global terminal background opacity');
+  await opacity.evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.value = '50';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  expect(await page.evaluate(() => localStorage.getItem('valkyriessh-terminal-bg'))).toBe(
+    JSON.stringify({ color: '#223344', opacity: 50 })
+  );
+
+  // Returning to the already-open terminal reflects the global setting live.
+  await page.getByRole('button', { name: 'web-1 · terminal', exact: true }).click();
+  await expect.poll(terminalBg).toBe('rgba(34, 51, 68, 0.5)');
+
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Reset terminal background' }).click();
+  expect(await page.evaluate(() => localStorage.getItem('valkyriessh-terminal-bg'))).toBe(
+    JSON.stringify({ color: null, opacity: 100 })
+  );
+  await page.getByRole('button', { name: 'web-1 · terminal', exact: true }).click();
+  await expect.poll(terminalBg).toBe('rgb(18, 24, 38)');
+});
+
+test('connection default applies to new terminals; sidebar override is per-instance', async ({
+  page
+}) => {
+  await boot(page);
+  const terminalBg = () =>
+    page.evaluate(() => {
+      const root = Array.from(document.querySelectorAll('.xterm')).find(
+        (candidate) => candidate.getClientRects().length > 0
+      ) as HTMLElement | undefined;
+      if (!root) return '';
+      let el: HTMLElement | null = root;
+      while (el) {
+        const inline = el.style.backgroundColor;
+        if (inline && inline !== 'rgba(0, 0, 0, 0)') return getComputedStyle(el).backgroundColor;
+        el = el.parentElement;
+      }
+      return '';
+    });
+
+  // db-1 carries a connection default (#334455 @ 40%).
+  await page.getByTitle('Terminal on db-1').click();
+  await expect(page.getByRole('button', { name: 'db-1 · terminal', exact: true })).toBeVisible();
+  await expect.poll(terminalBg).toBe('rgba(51, 68, 85, 0.4)');
+
+  // A terminal on a connection without a default follows the global dark default.
+  await page.getByRole('complementary').getByRole('button', { name: 'Terminal', exact: true }).click();
+  await page.getByRole('dialog').getByText('web-1', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'web-1 · terminal', exact: true })).toBeVisible();
+  await expect.poll(terminalBg).toBe('rgb(18, 24, 38)');
+
+  // Switch back to db-1 and override its background from its sidebar entry.
+  await page.getByRole('button', { name: 'db-1 · terminal', exact: true }).click();
+  await page.getByRole('button', { name: 'Terminal background for db-1' }).click();
+  const popover = page.getByRole('dialog', { name: 'Terminal background for db-1' });
+  await expect(popover).toBeVisible();
+  await expect(popover.getByLabel('Background colour hex value')).toHaveValue('#334455');
+  await popover.getByLabel('Background colour hex value').fill('#abcdef');
+  await expect.poll(terminalBg).toBe('rgba(171, 205, 239, 0.4)');
+
+  // Resetting drops back to the connection default.
+  await popover.getByRole('button', { name: 'Use connection default' }).click();
+  await expect.poll(terminalBg).toBe('rgba(51, 68, 85, 0.4)');
+
+  // Set a fresh instance override, close the popover, and prove it is isolated.
+  await popover.getByLabel('Background colour hex value').fill('#fedcba');
+  await expect.poll(terminalBg).toBe('rgba(254, 220, 186, 0.4)');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'web-1 · terminal', exact: true }).click();
+  await expect.poll(terminalBg).toBe('rgb(18, 24, 38)');
+
+  // Closing the overridden db-1 tab discards its override; a new tab uses the
+  // connection default again.
+  await page.getByRole('button', { name: 'db-1 · terminal', exact: true }).click();
+  await expect.poll(terminalBg).toBe('rgba(254, 220, 186, 0.4)');
+  await page.getByRole('button', { name: 'Close db-1' }).click();
+  await expect(page.getByRole('button', { name: 'db-1 · terminal', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Dashboard' }).click();
+  await page.getByTitle('Terminal on db-1').click();
+  await expect(page.getByRole('button', { name: 'db-1 · terminal', exact: true })).toBeVisible();
+  await expect.poll(terminalBg).toBe('rgba(51, 68, 85, 0.4)');
 });
 
 type ExitStub = {

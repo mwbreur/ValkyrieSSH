@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { sessions, sessionLabel, sessionTitle, sessionStatusDot } from './sessions';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 // The sessions list backs the sidebar rows and the terminal layer (tech-gui.md §2,
 // §3.1). Ids are monotonic (never reused) and each session carries the backend
@@ -42,6 +46,52 @@ describe('sessions store', () => {
     const ids = get(sessions).map((s) => s.id);
     expect(ids).toContain(b.id);
     expect(ids).not.toContain(a.id);
+    sessions.close(b.id);
+  });
+
+  it('keeps a terminal background override in memory only, isolated per session', () => {
+    const storage = { getItem: vi.fn(() => null), setItem: vi.fn(), removeItem: vi.fn() };
+    vi.stubGlobal('localStorage', storage);
+
+    const a = sessions.spawn('terminal', 'web-1');
+    const b = sessions.spawn('terminal', 'db-1');
+    storage.setItem.mockClear();
+
+    sessions.setBackground(a.id, { color: '#112233', opacity: 40 });
+    // Ephemeral: changing it never writes the saved-tabs list.
+    expect(storage.setItem).not.toHaveBeenCalled();
+
+    let list = get(sessions);
+    expect(list.find((s) => s.id === a.id)?.background).toEqual({ color: '#112233', opacity: 40 });
+    expect(list.find((s) => s.id === b.id)?.background).toBeUndefined();
+
+    // Unrelated updates (exactly what reconnecting does) keep the override.
+    sessions.setStatus(a.id, 'connected');
+    sessions.setTermId(a.id, 7);
+    expect(get(sessions).find((s) => s.id === a.id)?.background).toEqual({
+      color: '#112233',
+      opacity: 40
+    });
+
+    // Normal saved-tab persistence still omits the override entirely.
+    sessions.setTmuxSession(a.id, 'main');
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(storage.setItem.mock.calls[0][1] as string);
+    expect(saved).toEqual([{ hostName: 'web-1', tmuxSession: 'main' }, { hostName: 'db-1' }]);
+    expect(saved[0]).not.toHaveProperty('background');
+
+    // Clearing with undefined returns the session to the inherited default.
+    storage.setItem.mockClear();
+    sessions.setBackground(a.id, undefined);
+    expect(get(sessions).find((s) => s.id === a.id)?.background).toBeUndefined();
+    expect(storage.setItem).not.toHaveBeenCalled();
+
+    // Closing the session removes its ephemeral override with the row.
+    sessions.setBackground(a.id, { color: '#445566', opacity: 70 });
+    sessions.close(a.id);
+    list = get(sessions);
+    expect(list.find((s) => s.id === a.id)).toBeUndefined();
+    expect(list.find((s) => s.id === b.id)?.background).toBeUndefined();
     sessions.close(b.id);
   });
 

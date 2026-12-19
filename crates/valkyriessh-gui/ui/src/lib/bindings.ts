@@ -1734,7 +1734,11 @@ remoteCommand?: string | null;
 /**
  * Allocate a pseudo-terminal even when running `remote_command` (issue #163).
  */
-forceTty?: boolean; environment?: HostEnvironmentDto; readOnly?: boolean; defaultTmuxSession?: string | null }
+forceTty?: boolean; environment?: HostEnvironmentDto; readOnly?: boolean; defaultTmuxSession?: string | null; 
+/**
+ * Optional connection-default terminal background (color + opacity).
+ */
+terminalBackground?: TerminalBackgroundDto | null }
 /**
  * Host environment tier for production safeguards (issue 16).
  */
@@ -1756,6 +1760,10 @@ remoteCommand?: string | null;
  * Issue #163: force a pseudo-terminal for the remote command.
  */
 forceTty?: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null; 
+/**
+ * Optional connection-default terminal background; absent clears it.
+ */
+terminalBackground?: TerminalBackgroundDto | null; 
 /**
  * Issue #55: the name this host had before an in-place edit, present only when it
  * changed. The backend moves the record — and its vault entry — under `name`, so a
@@ -2145,6 +2153,11 @@ url: string;
 username: string }
 export type SystemdListDto = { available: boolean; units: SystemdUnitDto[] }
 export type SystemdUnitDto = { name: string; loadState: string; activeState: string; subState: string; description: string }
+/**
+ * Connection-default terminal background, mirrors `valkyriessh_core::ssh::client::TerminalBackground`.
+ * `color` is `#rrggbb`; `opacity` is a percentage in `0..=100`.
+ */
+export type TerminalBackgroundDto = { color: string; opacity: number }
 /**
  * Raw PTY output bytes for a terminal session's per-session `Channel` (tech-gui.md
  * §3.3/§3.6). Deliberately **not** `Serialize`: that dodges the blanket

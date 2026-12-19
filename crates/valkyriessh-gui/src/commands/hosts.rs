@@ -304,8 +304,8 @@ pub(crate) async fn persist(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::MonitorModeDto;
-    use valkyriessh_core::ssh::client::{HostSource, MonitorMode};
+    use crate::dto::{MonitorModeDto, TerminalBackgroundDto};
+    use valkyriessh_core::ssh::client::{HostSource, MonitorMode, TerminalBackground};
 
     fn input(name: &str) -> HostInputDto {
         HostInputDto {
@@ -329,6 +329,7 @@ mod tests {
             environment: None,
             read_only: None,
             default_tmux_session: None,
+            terminal_background: None,
             rename_from: None,
         }
     }
@@ -664,5 +665,87 @@ mod tests {
         on.forward_agent = true;
         upsert(&mut hosts, on, None);
         assert!(hosts[0].forward_agent);
+    }
+
+    #[test]
+    fn upsert_stores_a_terminal_background_on_a_new_host() {
+        let mut hosts = vec![];
+        let mut new_host = input("web");
+        new_host.terminal_background = Some(TerminalBackgroundDto {
+            color: "#112233".to_string(),
+            opacity: 80,
+        });
+        upsert(&mut hosts, new_host, None);
+        assert_eq!(
+            hosts[0].terminal_background,
+            Some(TerminalBackground {
+                color: "#112233".to_string(),
+                opacity: 80,
+            })
+        );
+    }
+
+    #[test]
+    fn upsert_updates_a_terminal_background_on_edit() {
+        let mut hosts = vec![Host {
+            name: "web".to_string(),
+            terminal_background: Some(TerminalBackground {
+                color: "#112233".to_string(),
+                opacity: 80,
+            }),
+            ..Host::default()
+        }];
+        let mut edit = input("web");
+        edit.terminal_background = Some(TerminalBackgroundDto {
+            color: "#445566".to_string(),
+            opacity: 35,
+        });
+        upsert(&mut hosts, edit, None);
+        assert_eq!(
+            hosts[0].terminal_background,
+            Some(TerminalBackground {
+                color: "#445566".to_string(),
+                opacity: 35,
+            })
+        );
+    }
+
+    #[test]
+    fn upsert_clears_a_terminal_background_when_the_edit_sends_none() {
+        let mut hosts = vec![Host {
+            name: "web".to_string(),
+            terminal_background: Some(TerminalBackground {
+                color: "#112233".to_string(),
+                opacity: 80,
+            }),
+            ..Host::default()
+        }];
+        upsert(&mut hosts, input("web"), None);
+        assert_eq!(hosts[0].terminal_background, None);
+    }
+
+    #[test]
+    fn rename_writes_the_incoming_terminal_background() {
+        let mut hosts = vec![Host {
+            name: "old-name".to_string(),
+            terminal_background: Some(TerminalBackground {
+                color: "#112233".to_string(),
+                opacity: 80,
+            }),
+            ..Host::default()
+        }];
+        let mut edit = input("new-name");
+        edit.terminal_background = Some(TerminalBackgroundDto {
+            color: "#778899".to_string(),
+            opacity: 60,
+        });
+        assert!(rename(&mut hosts, edit, "old-name").is_ok());
+        assert_eq!(
+            hosts[0].terminal_background,
+            Some(TerminalBackground {
+                color: "#778899".to_string(),
+                opacity: 60,
+            })
+        );
     }
 }

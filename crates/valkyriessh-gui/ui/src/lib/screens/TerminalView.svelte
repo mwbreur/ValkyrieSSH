@@ -13,11 +13,14 @@
   import type { WebglAddon } from '@xterm/addon-webgl';
   import { Channel } from '@tauri-apps/api/core';
   import { theme } from '#lib/stores/theme';
+  import { hosts } from '#lib/stores/hosts';
+  import { terminalBackground } from '#lib/stores/background';
   import {
     resolveTerminalFontFamily,
     terminalFont
   } from '#lib/stores/terminalFont';
-  import { xtermTheme } from '#lib/theme/terminalTheme';
+  import { xtermTheme, XTERM_TRANSPARENT_BACKGROUND } from '#lib/theme/terminalTheme';
+  import { resolveTerminalBackground } from '#lib/theme/background';
   import { sessions, type Session } from '#lib/stores/sessions';
   import { requestCloseSession } from '#lib/stores/navigation';
   import { terminalDidExit } from '#lib/ipc/router';
@@ -167,6 +170,24 @@
   const showReconnectBanner = $derived(
     session.status === 'closed' || session.status === 'failed'
   );
+
+  // Terminal background precedence: ephemeral session override > host connection
+  // default > global terminal background > theme surface. Resolved reactively so an
+  // un-overridden running terminal follows live theme/global/connection edits.
+  // `session.background` is added by the sessions store owner; read it through the
+  // optional contract so this works with or without that field present at compile time.
+  const terminalBackgroundStyle = $derived.by(() => {
+    const host = $hosts.find((h) => h.name === session.hostName);
+    const resolved = resolveTerminalBackground(
+      $theme,
+      $terminalBackground,
+      host?.terminalBackground ?? null,
+      session.background ?? null
+    );
+    const layout = inSplit ? paneStyle.trim() : '';
+    const position = layout === '' ? '' : layout.endsWith(';') ? `${layout} ` : `${layout}; `;
+    return `${position}background-color: ${resolved.css};`;
+  });
   let broadcastUnsub: (() => void) | undefined;
   let reconnectRunner: ((withTmux?: string) => void) | undefined;
 
@@ -471,6 +492,10 @@
         fontSize: initialFont.fontSize,
         cursorBlink: true,
         scrollback: 5000,
+        // The wrapper paints the resolved background (single alpha layer); xterm itself
+        // must be transparent so translucent backgrounds do not double-composite.
+        allowTransparency: true,
+        theme: xtermTheme(get(theme), XTERM_TRANSPARENT_BACKGROUND),
         // The search addon highlights matches through registerDecoration, which xterm
         // still gates as proposed API.
         allowProposedApi: true,
@@ -520,7 +545,7 @@
       // terminal — including already-open ones — whenever the store flips. Its
       // synchronous first call (pre-paint) also sets the initial theme.
       themeUnsub = theme.subscribe((t) => {
-        if (term) term.options.theme = xtermTheme(t);
+        if (term) term.options.theme = xtermTheme(t, XTERM_TRANSPARENT_BACKGROUND);
       });
       fontUnsub = terminalFont.subscribe((f) => {
         if (!term) return;
@@ -764,17 +789,18 @@
   });
 </script>
 
-<!-- bg-surface fills behind the macOS traffic lights in single mode, or fills its split slot. -->
+<!-- The wrapper paints the resolved terminal background (including session/connection
+     overrides and opacity); xterm stays transparent on top of it. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class:hidden={!active}
-  class="absolute overflow-hidden bg-surface flex flex-col"
+  class="absolute overflow-hidden flex flex-col"
   class:inset-0={!inSplit}
   class:rounded-lg={inSplit}
   class:border={inSplit}
   class:border-accent={inSplit && focused}
   class:border-default={inSplit && !focused}
-  style={inSplit ? paneStyle : undefined}
+  style={terminalBackgroundStyle}
   onmousedown={() => {
     if (inSplit && !focused) onFocusPane?.();
   }}
@@ -896,7 +922,7 @@
   >
     <div
       bind:this={container}
-      class="h-full w-full"
+      class="term-host h-full w-full"
       class:term-fade={scrolled}
     ></div>
   </div>
@@ -986,6 +1012,17 @@
     font-variant-ligatures: none;
     user-select: text;
     -webkit-user-select: text;
+  }
+
+  /* xterm 6 still ships a legacy .xterm-viewport overlay that xterm.css paints black and
+     that no longer receives the theme background (the theme now styles
+     .xterm-scrollable-element inline). The overlay sits above TerminalView's wrapper and
+     hides its resolved background over the whole text area. Keep both transparent so the
+     wrapper is the single background layer (including alpha). The extra .term-host class
+     raises specificity above xterm.css regardless of stylesheet injection order. */
+  .term-host :global(.xterm .xterm-viewport),
+  .term-host :global(.xterm .xterm-scrollable-element) {
+    background-color: transparent;
   }
 
   .term-fade {

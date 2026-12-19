@@ -24,6 +24,7 @@
         "minWidth": 100,
         "minHeight": 100,
         "backgroundColor": "#0b0f1a",
+        "transparent": true,
         "visible": false,
         "theme": "Dark",
         "titleBarStyle": "Overlay",
