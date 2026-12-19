@@ -9,6 +9,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Documentation
+- Add an enterprise architecture and delivery plan with explicit trust boundaries, threat cases, data ownership, offline-policy behavior, implementation dependencies and release-readiness gates. Add a user-facing enterprise roadmap and link it from the README and documentation index. These are proposed capabilities, not shipped product features (#229–#236).
+
 ### Added
 - **Approved multi-host operations in the terminal app** — press `o` on the fleet screen and preview a saved snippet across exactly the same host scope as the health scan before anything is sent: the popup shows the exact command and the exact target list, `j`/`k` cycles entries, `y`/`Enter` confirms, `Esc` backs out. Snippets tagged **Destructive** or **Privileged** require a second confirmation press — the acknowledgement resets whenever you switch entries, so every risky snippet gets its own explicit consent — and approval is re-checked in the Rust backend before the run starts; read-only hosts still refuse automated execution. `x` cancels an in-flight operation and unfinished hosts report Cancelled with any partial output they collected rather than being silently dropped. Completed operations summarise on the fleet screen's header line and append to a **redacted local history file** (opt-out via config): snippet label, host names and outcome counts only — command lines and addresses are never written, and per-host output is capped at 2,000 characters (#189, #222).
 - **Fleet health matrix in the desktop app** — the read-only multi-host health matrix now ships for the GUI too, with dedicated layouts for desktop and phone screens, driven over Tauri IPC by the same scan engine (identical fan-out caps, probe timeout and warn/critical thresholds) as the terminal matrix (#189, #221). Manual-run only: nothing is scanned until you start a scan.
