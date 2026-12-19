@@ -291,16 +291,24 @@ pub struct PushOutcome {
     /// Why sealing failed although the push got through — surfaced as a UI
     /// warning, never as an error return that would mask durable backend state.
     pub history_error: Option<String>,
+    /// Runtime degradation notices (issue #248): conditions the backend reports
+    /// that weaken sync safety without failing this round — e.g. a WebDAV server
+    /// ignoring RFC 4915 preconditions, where conditional writes silently
+    /// degrade to unconditional overwrites. Warnings, never errors: the round
+    /// itself may have been perfectly clean.
+    pub notices: Vec<String>,
 }
 
 impl PushOutcome {
-    /// True when neither half reported a problem (includes no-op rounds).
+    /// True when nothing was reported — neither half diverged and the backend
+    /// raised no degradation notice (includes no-op rounds).
     pub fn is_clean(&self) -> bool {
-        self.remote_error.is_none() && self.history_error.is_none()
+        self.remote_error.is_none() && self.history_error.is_none() && self.notices.is_empty()
     }
 
     /// Human-readable warning lines for UI surfaces (issue #122): partial-push
-    /// and restore-point notices without error semantics.
+    /// and restore-point notices without error semantics, plus backend-reported
+    /// degradation notices (issue #248) verbatim.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(err) = &self.remote_error {
@@ -311,6 +319,7 @@ impl PushOutcome {
                 "push succeeded but no local restore point was sealed — {err}"
             ));
         }
+        out.extend(self.notices.iter().cloned());
         out
     }
 }
@@ -326,7 +335,7 @@ async fn push_round(
     backend: &dyn crate::sync::SyncBackend,
     master_key: &str,
     entries: &BTreeMap<String, Vec<u8>>,
-) -> Result<(Vec<String>, Option<String>)> {
+) -> Result<(Vec<String>, Option<String>, Vec<String>)> {
     // Remote state first — so the merges below see what other devices did. A
     // failure here happens before anything is pushed, so it stays a hard error.
     if let Some(remote) = engine.fetch_remote_manifest(backend, master_key).await? {
@@ -357,7 +366,15 @@ async fn push_round(
             });
         }
     }
-    Ok((pushed, remote_error))
+    // Issue #248: a remote that ignores RFC 4915 preconditions turns every
+    // conditional write into an unconditional overwrite — surface the backend's
+    // verdict as a warning instead of letting two devices silently clobber each
+    // other. The backend probes once per host and caches the verdict.
+    let notices = match backend.precondition_warning().await {
+        Some(warning) => vec![warning],
+        None => Vec::new(),
+    };
+    Ok((pushed, remote_error, notices))
 }
 
 /// One line that keeps *every* layer of an anyhow error. The tracked round
@@ -383,12 +400,15 @@ fn flatten_error(err: &anyhow::Error) -> String {
 /// seal a restore generation for exactly the entries that reached the backend —
 /// a partial round records what was pushed, so those blobs stay recoverable
 /// instead of being stranded on the remote with no local history record.
+/// Issue #248: backend degradation notices ride through to the outcome as
+/// warnings; a fully failed push keeps the `Err` contract and drops them.
 fn finish_round(
     engine: &SyncEngine,
     master_key: &str,
     entries: &BTreeMap<String, Vec<u8>>,
     pushed: Vec<String>,
     remote_error: Option<String>,
+    notices: Vec<String>,
 ) -> Result<PushOutcome> {
     if pushed.is_empty() {
         // Nothing landed: a fully failed push keeps the old contract — `Err`,
@@ -416,6 +436,7 @@ fn finish_round(
         remote_error,
         history_recorded,
         history_error,
+        notices,
     })
 }
 
@@ -440,8 +461,8 @@ pub async fn push_allowlisted(
             "sync entry {id:?} is not allowlisted — refusing to push"
         );
     }
-    let (pushed, remote_error) = push_round(engine, backend, master_key, payloads).await?;
-    finish_round(engine, master_key, payloads, pushed, remote_error)
+    let (pushed, remote_error, notices) = push_round(engine, backend, master_key, payloads).await?;
+    finish_round(engine, master_key, payloads, pushed, remote_error, notices)
 }
 
 /// Push only the entries this machine selected for sync (issue #98). `selected`
@@ -482,8 +503,9 @@ pub async fn push_selected(
     // Use the shared tracked round trip. Calling push_entry directly would
     // update only this machine's local manifest; it leaves the encrypted remote
     // mirror stale for every other device.
-    let (pushed, remote_error) = push_round(engine, backend, master_key, &recorded).await?;
-    finish_round(engine, master_key, &recorded, pushed, remote_error)
+    let (pushed, remote_error, notices) =
+        push_round(engine, backend, master_key, &recorded).await?;
+    finish_round(engine, master_key, &recorded, pushed, remote_error, notices)
 }
 
 // ---------------------------------------------------------------------------
@@ -1325,7 +1347,7 @@ mod tests {
     use super::*;
     use crate::config::app_config::AppConfig;
     use crate::ssh::client::HostSource;
-    use crate::sync::SyncBackend;
+    use crate::sync::{LocalDirBackend, StoredBlob, SyncBackend};
 
     const SECRET_PASSWORD: &str = "sup3r-s3cret-passphrase-never-sync";
 
@@ -1568,6 +1590,78 @@ mod tests {
             .expect("fetch mirror")
             .expect("mirror present");
         assert!(mirror.entries.iter().any(|entry| entry.id == ENTRY_HOSTS));
+    }
+
+    /// Issue #248 (part 2): a backend whose remote ignores RFC 4915 preconditions
+    /// must surface the degradation as a user-visible warning on the push summary
+    /// — the round still succeeds (nothing failed), but `is_clean` goes false and
+    /// the warning channel carries cause + remedy. Mirrors the WebDAV probe
+    /// verdict from sync.rs through the real push exit without an HTTP server here.
+    struct PreconditionIgnoringBackend {
+        inner: LocalDirBackend,
+    }
+
+    #[async_trait::async_trait]
+    impl SyncBackend for PreconditionIgnoringBackend {
+        async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()> {
+            self.inner.push(entry_id, blob).await
+        }
+        async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.pull(entry_id).await
+        }
+        async fn pull_versioned(&self, entry_id: &str) -> Result<Option<StoredBlob>> {
+            self.inner.pull_versioned(entry_id).await
+        }
+        async fn push_conditional(
+            &self,
+            entry_id: &str,
+            blob: &[u8],
+            expected: Option<&str>,
+        ) -> Result<bool> {
+            self.inner.push_conditional(entry_id, blob, expected).await
+        }
+        async fn precondition_warning(&self) -> Option<String> {
+            Some(
+                "cloud-sync server mock-remote ignores RFC 4915 write preconditions: conditional pushes silently degrade to unconditional overwrites. Remedy: use a precondition-aware WebDAV server or keep one writer per remote.".to_string(),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn push_summary_surfaces_precondition_degradation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let engine = SyncEngine::new(&staging);
+        let backend = PreconditionIgnoringBackend {
+            inner: LocalDirBackend::new(dir.path().join("backend")),
+        };
+
+        let mut payloads = BTreeMap::new();
+        payloads.insert(
+            ENTRY_HOSTS.to_string(),
+            hosts_payload(&[test_host("web-prod-1")]).expect("payload"),
+        );
+        let outcome = push_allowlisted(&engine, &backend, "session-key", &payloads)
+            .await
+            .expect("a degraded remote still pushes cleanly");
+
+        // Nothing failed — the degradation is a warning, never an error.
+        assert_eq!(outcome.pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert!(outcome.remote_error.is_none());
+        // ...but the round is not clean and the summary carries the notice.
+        assert!(
+            !outcome.is_clean(),
+            "degradation notices make a round unclean"
+        );
+        let warnings = outcome.warnings();
+        assert_eq!(
+            warnings.len(),
+            1,
+            "exactly the degradation notice: {warnings:?}"
+        );
+        assert!(warnings[0].contains("ignores RFC 4915"), "{warnings:?}");
+        assert!(warnings[0].contains("Remedy"), "{warnings:?}");
     }
 
     /// Selective per-entry sync (issue #98): a deselected entry is skipped
