@@ -40,12 +40,22 @@ pub struct SecurityConfig {
     pub sudo_autofill_enabled: bool,
 }
 
+fn default_fleet_history_enabled() -> bool {
+    true
+}
+
 /// General / runtime settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     /// Seconds between automatic metric refreshes.
     pub refresh_interval: u64,
+
+    /// Persist redacted fleet-operation history (#222 — F3 of #189). Default
+    /// ON; set to false to opt out. Older configs missing the field keep the
+    /// default via `default_fleet_history_enabled`.
+    #[serde(default = "default_fleet_history_enabled")]
+    pub fleet_history_enabled: bool,
 
     pub default_shell: String,
 
@@ -82,6 +92,7 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             refresh_interval: 30,
+            fleet_history_enabled: true,
             default_shell: String::from("/bin/bash"),
             ssh_command: String::from("ssh"),
             max_concurrent_connections: 10,
