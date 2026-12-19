@@ -396,13 +396,28 @@ pub trait SyncBackend: Send + Sync {
     /// observation time. Returns `Ok(true)` when the write landed, `Ok(false)`
     /// when another writer won the race (the caller must re-read and re-merge;
     /// a lost race is never reported as success). Backends whose server ignores
-    /// preconditions overwrite unconditionally and return `Ok(true)`.
+    /// preconditions overwrite unconditionally and return `Ok(true)`; issue
+    /// #248 surfaces that degradation at runtime through
+    /// [`SyncBackend::precondition_warning`] instead of leaving it silent.
     async fn push_conditional(
         &self,
         entry_id: &str,
         blob: &[u8],
         expected: Option<&str>,
     ) -> Result<bool>;
+
+    /// Runtime warning (issue #248) about this backend's remote weakening
+    /// versioned-write safety *without failing the round*: a WebDAV server that
+    /// ignores RFC 4915 preconditions answers success instead of HTTP 412, so
+    /// every conditional write silently degrades to an unconditional overwrite
+    /// and two devices can clobber each other without either learning it.
+    /// Surfaces through [`crate::user_sync`]'s warning channel so the
+    /// degradation is visible instead of silent. `None` = nothing to report (or
+    /// not yet determined); backends without versioned-write hazards keep the
+    /// default.
+    async fn precondition_warning(&self) -> Option<String> {
+        None
+    }
 }
 
 /// A versioned view of a stored blob (issue #102): the bytes plus the opaque
@@ -568,10 +583,39 @@ pub fn webdav_password_from_env() -> Option<String> {
 /// this backend has no knowledge of, and never sees, plaintext payloads.
 /// A missing object pulls as `Ok(None)`; any other non-success HTTP status is
 /// an error (404 means "no blob yet", nothing else is silently swallowed).
+/// Reserved object id for the issue #248 precondition probe. Not allowlisted,
+/// so it can never carry a user payload; the probe writes it and deletes it
+/// best-effort afterwards. Passes [`validate_entry_id`] like every remote key.
+const PRECONDITION_PROBE_ID: &str = "vsk-precondition-probe";
+
+/// Entity-tag token no stored version can ever carry, so a precondition-aware
+/// server must refuse the probe write with HTTP 412 (RFC 4915).
+const PRECONDITION_PROBE_TOKEN: &str = "\"vsk-precondition-probe-no-such-version\"";
+
+/// Verdict of the issue #248 precondition probe against a WebDAV server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreconditionVerdict {
+    /// The probe's impossible `If-Match` was refused with HTTP 412 — the server
+    /// enforces preconditions and race detection works as specified.
+    Enforced,
+    /// The probe write was answered with success despite an `If-Match` token no
+    /// stored version can match: the server ignores preconditions, so every
+    /// conditional push degrades to an unconditional overwrite.
+    Ignored,
+    /// Inconclusive (auth refusal, server error, network failure): the real
+    /// operations surface their own explicit errors; no degradation is claimed
+    /// from a probe that could not reach a verdict.
+    Inconclusive,
+}
+
 pub struct WebDAVBackend {
     client: reqwest::Client,
     base_url: String,
     creds: Option<(String, String)>, // (username, password), Basic auth
+    /// Issue #248: cached verdict of the precondition probe — probing is an
+    /// extra write round trip, so it runs at most once per backend instance
+    /// (== once per configured host) and later rounds read the cache.
+    precondition_probe: std::sync::Mutex<Option<PreconditionVerdict>>,
 }
 
 impl WebDAVBackend {
@@ -625,6 +669,7 @@ impl WebDAVBackend {
             client,
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             creds,
+            precondition_probe: std::sync::Mutex::new(None),
         })
     }
 
@@ -640,6 +685,61 @@ impl WebDAVBackend {
             Some((user, pass)) => builder.basic_auth(user, Some(pass)),
             None => builder,
         }
+    }
+
+    /// Issue #248: probe once whether this server enforces RFC 4915 write
+    /// preconditions, then cache the verdict. A PUT carrying an impossible
+    /// `If-Match` token must be refused with HTTP 412 by a compliant server;
+    /// answering success means preconditions are ignored and conditional writes
+    /// silently degrade to unconditional overwrites.
+    async fn precondition_verdict(&self) -> PreconditionVerdict {
+        if let Some(verdict) = *self.probe_lock() {
+            return verdict;
+        }
+        let verdict = self.run_precondition_probe().await;
+        *self.probe_lock() = Some(verdict);
+        verdict
+    }
+
+    /// Lock the probe cache, recovering from poisoning: the guarded value is a
+    /// plain `Copy` verdict and nothing that can panic runs while locked, so a
+    /// poisoned guard still holds a valid verdict.
+    fn probe_lock(&self) -> std::sync::MutexGuard<'_, Option<PreconditionVerdict>> {
+        self.precondition_probe
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    async fn run_precondition_probe(&self) -> PreconditionVerdict {
+        let Ok(url) = self.object_url(PRECONDITION_PROBE_ID) else {
+            return PreconditionVerdict::Inconclusive;
+        };
+        let builder = self
+            .client
+            .put(url.as_str())
+            .header(reqwest::header::IF_MATCH, PRECONDITION_PROBE_TOKEN);
+        let response = match self.with_basic_auth(builder).body(Vec::new()).send().await {
+            Ok(response) => response,
+            Err(_) => {
+                // Unreachable/unauthorized: the real operations report that as
+                // their own explicit error — the probe claims nothing.
+                return PreconditionVerdict::Inconclusive;
+            }
+        };
+        if response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            return PreconditionVerdict::Enforced;
+        }
+        if !response.status().is_success() {
+            // 401/403/405/5xx say nothing about precondition handling.
+            return PreconditionVerdict::Inconclusive;
+        }
+        // Success to an impossible precondition: the object was stored — remove
+        // it best-effort so the probe leaves no junk behind.
+        let _ = self
+            .with_basic_auth(self.client.delete(url.as_str()))
+            .send()
+            .await;
+        PreconditionVerdict::Ignored
     }
 }
 
@@ -721,8 +821,10 @@ impl SyncBackend for WebDAVBackend {
         let url = self.object_url(entry_id)?;
         // RFC 4915 preconditions (issue #102): `If-Match` carries the observed
         // version token; nothing observed means create-only-if-absent. Servers
-        // that ignore preconditions overwrite unconditionally — a documented
-        // degradation, never a false conflict signal.
+        // that ignore preconditions overwrite unconditionally — still never a
+        // false conflict signal, but issue #248 probes for such servers once per
+        // host and surfaces [`SyncBackend::precondition_warning`] instead of
+        // leaving the degradation silent.
         let builder = match expected {
             Some(etag) => self
                 .client
@@ -748,6 +850,19 @@ impl SyncBackend for WebDAVBackend {
             response.status().as_u16()
         );
         Ok(true)
+    }
+
+    /// Issue #248: name the cause and the remedy when this host's server was
+    /// probed to ignore RFC 4915 preconditions — the silent-clobber risk becomes
+    /// a user-visible warning on every push summary (probed once, then cached).
+    async fn precondition_warning(&self) -> Option<String> {
+        match self.precondition_verdict().await {
+            PreconditionVerdict::Ignored => Some(format!(
+                "cloud-sync server {} ignores RFC 4915 write preconditions: conditional pushes silently degrade to unconditional overwrites, so simultaneous edits from two devices can clobber each other without either learning it. Remedy: sync against a precondition-aware WebDAV server (one that answers HTTP 412 for a stale If-Match), or keep exactly one writer per remote.",
+                self.base_url
+            )),
+            PreconditionVerdict::Enforced | PreconditionVerdict::Inconclusive => None,
+        }
     }
 }
 
@@ -1343,10 +1458,26 @@ mod tests {
         store: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     }
 
+    /// Mock WebDAV that ignores RFC 4915 preconditions (issue #248's hostile
+    /// server): every PUT succeeds regardless of condition headers and no ETag
+    /// is exposed — the historical behaviour the round-trip tests rely on.
     fn spawn_mock_webdav(
         user: Option<&str>,
         pass: Option<&str>,
         fail_with: Option<u16>,
+    ) -> MockWebDAV {
+        spawn_mock_webdav_full(user, pass, fail_with, false)
+    }
+
+    /// Issue #248: mock WebDAV variant. `honor_preconditions = true` makes the
+    /// server evaluate `If-Match`/`If-None-Match` (HTTP 412 on violation) and
+    /// expose content-hash ETags — a precondition-aware server; `false`
+    /// reproduces the ignoring server that answers every request with success.
+    fn spawn_mock_webdav_full(
+        user: Option<&str>,
+        pass: Option<&str>,
+        fail_with: Option<u16>,
+        honor_preconditions: bool,
     ) -> MockWebDAV {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock WebDAV on loopback");
@@ -1366,7 +1497,13 @@ mod tests {
                 let store = Arc::clone(&accept_store);
                 let auth = expected_auth.clone();
                 std::thread::spawn(move || {
-                    handle_mock_connection(stream, &store, auth.as_deref(), fail_with)
+                    handle_mock_connection(
+                        stream,
+                        &store,
+                        auth.as_deref(),
+                        fail_with,
+                        honor_preconditions,
+                    )
                 });
             }
         });
@@ -1381,6 +1518,7 @@ mod tests {
         store: &Mutex<BTreeMap<String, Vec<u8>>>,
         expected_auth: Option<&str>,
         fail_with: Option<u16>,
+        honor_preconditions: bool,
     ) {
         let mut reader =
             std::io::BufReader::new(stream.try_clone().expect("clone mock connection"));
@@ -1392,6 +1530,8 @@ mod tests {
             }
             let mut content_length = 0usize;
             let mut authorization: Option<String> = None;
+            let mut if_match: Option<String> = None;
+            let mut if_none_match: Option<String> = None;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -1405,6 +1545,8 @@ mod tests {
                     match name.to_ascii_lowercase().as_str() {
                         "content-length" => content_length = value.trim().parse().unwrap_or(0),
                         "authorization" => authorization = Some(value.trim().to_string()),
+                        "if-match" => if_match = Some(value.trim().to_string()),
+                        "if-none-match" => if_none_match = Some(value.trim().to_string()),
                         _ => {}
                     }
                 }
@@ -1414,51 +1556,105 @@ mod tests {
                 break;
             }
 
-            let (status, payload): (u16, Vec<u8>) = if let Some(code) = fail_with {
-                (code, Vec::new()) // simulate an outage / server error
-            } else if expected_auth.is_some() && authorization.as_deref() != expected_auth {
-                (401, Vec::new())
-            } else {
-                let mut parts = request_line.split_whitespace();
-                let method = parts.next().unwrap_or("");
-                let path = parts.next().unwrap_or("/");
-                let key = path.trim_start_matches('/').to_string();
-                match method {
-                    "PUT" => {
-                        store.lock().expect("mock store").insert(key, body);
-                        (201, Vec::new())
+            let (status, payload, etag): (u16, Vec<u8>, Option<String>) =
+                if let Some(code) = fail_with {
+                    (code, Vec::new(), None) // simulate an outage / server error
+                } else if expected_auth.is_some() && authorization.as_deref() != expected_auth {
+                    (401, Vec::new(), None)
+                } else {
+                    let mut parts = request_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("/");
+                    let key = path.trim_start_matches('/').to_string();
+                    match method {
+                        "PUT" => {
+                            if honor_preconditions
+                                && precondition_violated(
+                                    store,
+                                    &key,
+                                    if_match.as_deref(),
+                                    if_none_match.as_deref(),
+                                )
+                            {
+                                (412, Vec::new(), None) // RFC 4915 violation: stale If-Match or existing object
+                            } else {
+                                let etag =
+                                    honor_preconditions.then(|| hex_lower(&Sha256::digest(&body)));
+                                store.lock().expect("mock store").insert(key, body);
+                                (201, Vec::new(), etag)
+                            }
+                        }
+                        "GET" => match store.lock().expect("mock store").get(&key).cloned() {
+                            Some(bytes) => {
+                                let etag =
+                                    honor_preconditions.then(|| hex_lower(&Sha256::digest(&bytes)));
+                                (200, bytes, etag)
+                            }
+                            None => (404, Vec::new(), None),
+                        },
+                        "DELETE" => {
+                            store.lock().expect("mock store").remove(&key);
+                            (204, Vec::new(), None)
+                        }
+                        _ => (405, Vec::new(), None),
                     }
-                    "GET" => match store.lock().expect("mock store").get(&key).cloned() {
-                        Some(bytes) => (200, bytes),
-                        None => (404, Vec::new()),
-                    },
-                    _ => (405, Vec::new()),
-                }
-            };
-            if write_mock_response(&mut stream, status, &payload).is_err() {
+                };
+            if write_mock_response(&mut stream, status, &payload, etag.as_deref()).is_err() {
                 break;
             }
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 
+    /// RFC 4915 evaluation for the honoring mock: an `If-Match` token no stored
+    /// version carries (or `*` on an absent object) and `If-None-Match: *` on an
+    /// existing object are violations → HTTP 412.
+    fn precondition_violated(
+        store: &Mutex<BTreeMap<String, Vec<u8>>>,
+        key: &str,
+        if_match: Option<&str>,
+        if_none_match: Option<&str>,
+    ) -> bool {
+        let stored = store.lock().expect("mock store").get(key).cloned();
+        match if_match {
+            Some(token) => {
+                let token = token.trim();
+                if token == "*" {
+                    return stored.is_none();
+                }
+                let current = stored
+                    .as_ref()
+                    .map(|bytes| hex_lower(&Sha256::digest(bytes)));
+                current.as_deref() != Some(token.trim_matches('"'))
+            }
+            None => if_none_match.is_some_and(|token| token.trim() == "*" && stored.is_some()),
+        }
+    }
+
     fn write_mock_response(
         stream: &mut std::net::TcpStream,
         status: u16,
         body: &[u8],
+        etag: Option<&str>,
     ) -> std::io::Result<()> {
         let reason = match status {
             200 => "OK",
             201 => "Created",
+            204 => "No Content",
             401 => "Unauthorized",
             404 => "Not Found",
             405 => "Method Not Allowed",
+            412 => "Precondition Failed",
             503 => "Service Unavailable",
             _ => "Status",
         };
+        let etag_header = match etag {
+            Some(token) => format!("ETag: \"{token}\"\r\n"),
+            None => String::new(),
+        };
         write!(
             stream,
-            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status} {reason}\r\n{etag_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         )?;
         stream.write_all(body)?;
@@ -2127,6 +2323,109 @@ mod tests {
         assert!(
             decrypt_blob(&stored, "other-session-key").is_ok(),
             "foreign mirror must not be clobbered by a device that cannot read it"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Issue #248 (part 2): precondition-ignoring servers must be surfaced as an
+    // explicit warning, never degrade silently. The ignoring mock answers every
+    // PUT with success regardless of condition headers — exactly the
+    // RFC 4915-violating host the issue describes.
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn webdav_ignoring_server_surfaces_precondition_warning() {
+        let mock = spawn_mock_webdav(None, None, None);
+        let backend = WebDAVBackend::new(&mock.base_url, 30, None).expect("backend");
+
+        let warning = backend
+            .precondition_warning()
+            .await
+            .expect("ignoring server must warn instead of degrading silently");
+        // The warning names the cause ...
+        assert!(
+            warning.contains("ignores RFC 4915 write preconditions"),
+            "warning must name the cause: {warning}"
+        );
+        // ... and the remedy.
+        assert!(
+            warning.contains("Remedy"),
+            "warning must name the remedy: {warning}"
+        );
+
+        // The probe object is removed best-effort — no junk left on the host.
+        let probe_key = format!("{PRECONDITION_PROBE_ID}.vsc1");
+        assert!(
+            !mock.store.lock().expect("store").contains_key(&probe_key),
+            "probe object must be cleaned up, found {probe_key} in the store"
+        );
+
+        // Cached verdict: a later round reports the same warning without
+        // re-probing (and without leaving a second junk object behind).
+        let again = backend
+            .precondition_warning()
+            .await
+            .expect("cached warning");
+        assert_eq!(again, warning);
+        assert!(mock.store.lock().expect("store").is_empty());
+    }
+
+    #[tokio::test]
+    async fn webdav_enforcing_server_stays_silent_and_detects_races() {
+        let mock = spawn_mock_webdav_full(None, None, None, true);
+        let backend = WebDAVBackend::new(&mock.base_url, 30, None).expect("backend");
+
+        // A precondition-aware server gets no degradation warning ...
+        assert!(backend.precondition_warning().await.is_none());
+
+        // ... and its HTTP 412s make the issue #102 conditional contract real
+        // end-to-end over WebDAV: matching token lands, stale token loses.
+        backend.push("race", b"v1").await.expect("push v1");
+        let seen = backend
+            .pull_versioned("race")
+            .await
+            .expect("versioned pull")
+            .expect("blob present");
+        let etag = seen.etag.clone().expect("enforcing server exposes ETags");
+
+        assert!(
+            backend
+                .push_conditional("race", b"v2", Some(&etag))
+                .await
+                .expect("conditional push"),
+            "unchanged remote: the conditional write must land"
+        );
+        assert!(
+            !backend
+                .push_conditional("race", b"v3", Some(&etag))
+                .await
+                .expect("stale conditional push"),
+            "a stale token must report the lost race, never a false success"
+        );
+        let stored = backend.pull("race").await.expect("pull").expect("blob");
+        assert_eq!(stored, b"v2", "the lost race must not have written v3");
+    }
+
+    #[tokio::test]
+    async fn webdav_unreachable_or_unauthorized_is_an_error_not_a_degradation_warning() {
+        // A server error says nothing about preconditions: the probe claims no
+        // degradation — but the real operation still fails loudly (never silently).
+        let mock = spawn_mock_webdav(None, None, Some(503));
+        let backend = WebDAVBackend::new(&mock.base_url, 30, None).expect("backend");
+        assert!(backend.precondition_warning().await.is_none());
+        assert!(
+            backend.pull("hosts").await.is_err(),
+            "an unreachable server must surface an explicit error"
+        );
+
+        // Authorization refusals likewise: probe inconclusive, real operation
+        // reports the refusal explicitly.
+        let mock = spawn_mock_webdav(Some("syncuser"), Some("s3cret"), None);
+        let backend = WebDAVBackend::new(&mock.base_url, 30, None).expect("backend");
+        assert!(backend.precondition_warning().await.is_none());
+        assert!(
+            backend.pull("hosts").await.is_err(),
+            "a refusing server must surface an explicit error"
         );
     }
 }
