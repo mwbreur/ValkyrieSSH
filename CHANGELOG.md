@@ -7,9 +7,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## Unreleased
+## 2.9.1 (2026-12-19)
 
 ### Fixed
+- **Signed Android APK opens again** — release builds no longer crash at launch: R8 keep rules preserve the JNI bridges (`dev.valkyruessh.mobile.**`) and the WorkManager/Room/sqlite runtime, and a new CI gate fails loudly if any of those symbols is stripped from the shipped dex (#255, #256).
+- **External-edit temp deletion is bounded** — files opened through `$EDITOR` are only unlinked when they sit under the prepare-time roots recorded for that edit, so cleanup cannot reach outside paths it created itself (#252).
 - **CI no longer gates pull requests on the flaky macOS leg** — `macos-latest` dies intermittently around the 16-minute mark without uploading logs, and as a required status check that flake blocked merges (#192). Pull-request runs now build on ubuntu + windows only; pushes to main and the weekly schedule keep the macOS leg for visibility without gating anything. Both macOS jobs reclaim runner disk space and print `sw_vers`/`df` facts before building, so any future failure leaves evidence behind. The stale `Build & Test (macos-latest)` entry in main's required status checks can no longer fail or block a merge; removing it from repo settings is a pending manual step.
 
 ### Documentation
