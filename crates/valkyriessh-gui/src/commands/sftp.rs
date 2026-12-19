@@ -672,6 +672,7 @@ pub fn local_prepare_external_edit(app: tauri::AppHandle, path: String) -> Resul
                     let _ = std::fs::remove_file(&temp);
                     return Err(error.to_string());
                 }
+                note_issued_edit_temp(&temp);
                 return Ok(temp.to_string_lossy().to_string());
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -718,6 +719,7 @@ pub fn sftp_prepare_external_edit(remote_path: String) -> Result<String, Command
             message: e.to_string(),
         })?;
 
+    note_issued_edit_temp(&path);
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -902,20 +904,120 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
     })?
 }
 
+/// Every temp path handed out by [`sftp_prepare_external_edit`] or
+/// [`local_prepare_external_edit`]. Membership — not location or name shape —
+/// is the proof that this process created the file (#253): an issued path stays
+/// removable even when its name is unusual, and anything never issued must also
+/// match the generated filename shape to be accepted.
+static EDIT_TEMP_ISSUED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+fn issued_edit_temp_registry() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>>
+{
+    EDIT_TEMP_ISSUED
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn note_issued_edit_temp(path: &std::path::Path) {
+    issued_edit_temp_registry().insert(path.to_string_lossy().into_owned());
+}
+
+fn issued_edit_temp(path: &str) -> bool {
+    issued_edit_temp_registry().contains(path)
+}
+
+/// The remote-edit generator emits `{pid}-{stamp}-{filename}` with `stamp` the
+/// nanosecond timestamp. Anchored at the front, so a filename that itself
+/// contains `-` stays valid; the stamp must be digits and the basename
+/// non-empty (#253). An arbitrary file placed directly in the shared temp root
+/// — e.g. a user's `notes.txt` — matches none of this and is refused.
+fn remote_edit_name_matches(pid: u32, name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(&format!("{pid}-")) else {
+        return false;
+    };
+    let Some((stamp, filename)) = rest.split_once('-') else {
+        return false;
+    };
+    // u64 nanoseconds fit in 20 digits; longer digit runs are forged noise.
+    !stamp.is_empty()
+        && stamp.len() <= 20
+        && stamp.bytes().all(|b| b.is_ascii_digit())
+        && stamp.parse::<u64>().is_ok()
+        && !filename.is_empty()
+}
+
+/// The local-edit generator emits `{stem}-{pid}-{nonce}-{attempt}[.{ext}]` with
+/// `attempt` in `0..=99`. Validated from the right — the stem is an arbitrary
+/// user basename and may itself contain `-` or `.` — so a name that merely
+/// contains the pid as a substring fails (#253). Either the bare candidate or
+/// its extension-stripped form must parse.
+fn local_edit_name_matches(pid: u32, name: &str) -> bool {
+    let without_ext = name.rsplit_once('.').map(|(head, _)| head);
+    [Some(name), without_ext]
+        .into_iter()
+        .flatten()
+        .any(|candidate| ends_with_generated_local_suffix(pid, candidate))
+}
+
+fn ends_with_generated_local_suffix(pid: u32, name: &str) -> bool {
+    // [attempt, nonce, pid-tag, stem-remainder] read from the right.
+    let segs: Vec<&str> = name.rsplit('-').take(4).collect();
+    if segs.len() < 4 || segs[2] != pid.to_string() {
+        return false;
+    }
+    let (attempt, nonce) = (segs[0], segs[1]);
+    if nonce.is_empty() || !nonce.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    // The attempt prints as 0..=99: one or two digits, never leading-zeroed.
+    if attempt.is_empty()
+        || attempt.len() > 2
+        || !attempt.bytes().all(|b| b.is_ascii_digit())
+        || (attempt.len() == 2 && attempt.starts_with('0'))
+    {
+        return false;
+    }
+    // Everything before the pid tag is the stem plus its trailing '-'; the
+    // generator always writes a non-empty stem. Counted from the right, the
+    // tail is: attempt, its separating '-', nonce, its separating '-', and the
+    // pid tag — the stem's own trailing '-' belongs to the stem, not the tail.
+    let tail_len = attempt.len() + 1 + nonce.len() + 1 + segs[2].len();
+    match name
+        .len()
+        .checked_sub(tail_len)
+        .and_then(|stem_end| name.get(..stem_end))
+    {
+        // The slice always ends with the separator '-' that precedes the pid
+        // tag; it proves a real stem exists only when something precedes that
+        // separator — a lone "-" means the generator's stem slot was empty.
+        Some(stem) => stem.len() > 1 && stem.ends_with('-'),
+        None => false,
+    }
+}
+
 /// True when `path` is one of the two temporary areas the external-edit flow
 /// creates, and nothing else. The path arrives from the webview, so without this
 /// check a buggy or compromised frontend could turn cleanup into an arbitrary
-/// file delete (audit wave 6). Allowed shapes:
+/// file delete (audit wave 6; #253 closed the residual shape gap). A path is
+/// removable only when the application can prove it came from one of the two
+/// prepare flows:
 ///
-/// * directly under `<temp dir>/omnyssh` — remote-edit files from
-///   [`sftp_prepare_external_edit`] (`{pid}-{stamp}-{filename}`, one level deep);
-/// * inside an `external-edits` directory whose file name carries this process'
-///   pid tag — local-edit files from [`local_prepare_external_edit`].
+/// * tier 1 — this process issued the exact path (registry); or
+/// * tier 2 — it sits directly under `<temp dir>/omnyssh` with exactly the
+///   `{pid}-{stamp}-{filename}` shape of [`sftp_prepare_external_edit`]; or
+/// * tier 2 — it sits in an `external-edits` directory with exactly the
+///   `{stem}-{pid}-{nonce}-{attempt}[.{ext}]` shape of
+///   [`local_prepare_external_edit`] (right-anchored, not a pid substring).
 ///
 /// Lexical on purpose: `remove_file` unlinks the path itself and never follows a
 /// symlink target, so a symlink planted inside an allowed root is harmless, and
 /// cleanup must keep working after the file is already gone.
 fn external_edit_temp_path_allowed(path: &str) -> bool {
+    if issued_edit_temp(path) {
+        return true;
+    }
     let candidate = std::path::Path::new(path);
     if !candidate.is_absolute() {
         return false;
@@ -929,21 +1031,21 @@ fn external_edit_temp_path_allowed(path: &str) -> bool {
     let Some(parent) = candidate.parent() else {
         return false;
     };
+    let Some(name) = candidate.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
 
+    let pid = std::process::id();
     let remote_root = std::env::temp_dir().join("omnyssh");
     if parent == remote_root.as_path() {
-        return true;
+        return remote_edit_name_matches(pid, name);
     }
 
     let in_cache_area = parent
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name == "external-edits");
-    let pid_tagged = candidate
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.contains(&format!("-{}-", std::process::id())));
-    in_cache_area && pid_tagged
+    in_cache_area && local_edit_name_matches(pid, name)
 }
 
 /// Remove an external-editor temporary file. Cleanup is idempotent.
@@ -1107,7 +1209,11 @@ mod tests {
     }
 
     /// Audit wave 6: the remove-temp guard accepts only prepared external-edit
-    /// paths; arbitrary, nested, relative and `..`-bearing paths are refused.
+    /// paths; #253 tightens it further — an unissued path must match the exact
+    /// generated filename shape (remote `{pid}-{stamp}-{name}`, local
+    /// right-anchored `{stem}-{pid}-{nonce}-{attempt}[.ext]`). Arbitrary files
+    /// in either area, wrong PID, malformed stamps and pid-substring lookalikes
+    /// are refused; issued paths are always accepted.
     #[test]
     fn remove_temp_file_guard_allows_only_prepared_paths() {
         let root = std::env::temp_dir().join("omnyssh");
@@ -1116,6 +1222,12 @@ mod tests {
         assert!(super::external_edit_temp_path_allowed(
             &root
                 .join(format!("{pid}-1700000000000-hosts.txt"))
+                .to_string_lossy()
+        ));
+        // A generated name whose basename itself contains '-' stays valid.
+        assert!(super::external_edit_temp_path_allowed(
+            &root
+                .join(format!("{pid}-1700000000000-hosts.backup-2.txt"))
                 .to_string_lossy()
         ));
         // Local-edit cache file: external-edits dir + pid tag in the name.
@@ -1143,5 +1255,96 @@ mod tests {
             root.to_string_lossy()
         )));
         assert!(!super::external_edit_temp_path_allowed("relative/path.txt"));
+
+        // #253 negatives — the audit-wave guard accepted every one of these:
+        // an arbitrary file placed directly under the shared remote-edit root.
+        assert!(!super::external_edit_temp_path_allowed(
+            &root.join("notes.txt").to_string_lossy()
+        ));
+        // A wrong-PID name under the root.
+        assert!(!super::external_edit_temp_path_allowed(
+            &root
+                .join(format!("{}-1700000000000-hosts.txt", pid + 1))
+                .to_string_lossy()
+        ));
+        // Malformed stamps: non-digits, empty, overflowing u64.
+        assert!(!super::external_edit_temp_path_allowed(
+            &root
+                .join(format!("{pid}-notastamp-hosts.txt"))
+                .to_string_lossy()
+        ));
+        assert!(!super::external_edit_temp_path_allowed(
+            &root.join(format!("{pid}--hosts.txt")).to_string_lossy()
+        ));
+        assert!(!super::external_edit_temp_path_allowed(
+            &root
+                .join(format!("{pid}-99999999999999999999999-hosts.txt"))
+                .to_string_lossy()
+        ));
+        // Empty basename component.
+        assert!(!super::external_edit_temp_path_allowed(
+            &root.join(format!("{pid}-1700000000000-")).to_string_lossy()
+        ));
+    }
+
+    /// #253: the old local check matched any "-{pid}-" substring inside the
+    /// cache area; only right-anchored generated names pass now, and stems may
+    /// themselves contain '-' or '.'.
+    #[test]
+    fn local_edit_names_are_validated_from_the_right() {
+        let pid = std::process::id();
+        // Stem with a dot and dashes: both the bare and extension-stripped
+        // forms parse against the generated suffix.
+        assert!(super::local_edit_name_matches(
+            pid,
+            &format!("my.notes-2024-{pid}-1700000000000-7.txt")
+        ));
+        assert!(super::local_edit_name_matches(
+            pid,
+            &format!("my.notes-2024-{pid}-1700000000000-7")
+        ));
+        // Attempt above the generator's 0..=99 and leading-zero attempts fail.
+        assert!(!super::local_edit_name_matches(
+            pid,
+            &format!("my-file-{pid}-1700000000000-100.txt")
+        ));
+        assert!(!super::local_edit_name_matches(
+            pid,
+            &format!("my-file-{pid}-1700000000000-07")
+        ));
+        // An empty stem (nothing before the pid tag) fails.
+        assert!(!super::local_edit_name_matches(
+            pid,
+            &format!("-{pid}-1700000000000-3")
+        ));
+        // The pid appearing mid-name, not at the generated position: fails,
+        // even though the old substring check accepted it.
+        assert!(!super::external_edit_temp_path_allowed(&format!(
+            "/home/user/.cache/app/external-edits/x-{pid}y-1700000000000-3.txt"
+        )));
+        assert!(!super::external_edit_temp_path_allowed(&format!(
+            "/home/user/.cache/app/external-edits/x-{pid}-42-0.txt.bak"
+        )));
+    }
+
+    /// #253 tier 1: a path issued by a prepare command stays removable even when
+    /// its name matches no generator shape; unissued paths are not.
+    #[test]
+    fn issued_paths_are_recognised_beyond_the_name_shape() {
+        let root = std::env::temp_dir().join("omnyssh");
+        let weird = root.join("odd name with spaces!.txt");
+        // Not shaped, not yet issued: refused.
+        assert!(!super::external_edit_temp_path_allowed(
+            &weird.to_string_lossy()
+        ));
+        super::note_issued_edit_temp(&weird);
+        assert!(super::external_edit_temp_path_allowed(
+            &weird.to_string_lossy()
+        ));
+        // Issuance is per-path: a sibling name is still refused.
+        let sibling = root.join("odd name with spaces!.txt.tmp");
+        assert!(!super::external_edit_temp_path_allowed(
+            &sibling.to_string_lossy()
+        ));
     }
 }
