@@ -11,6 +11,7 @@ ValkyrieSSH is a Rust + Tauri SSH client and server manager with a desktop GUI a
 - [Cloud configuration sync](Cloud-Sync.md) — optional Local/WebDAV sync, encryption, previews and restore history.
 - [Android](Android.md) — experimental sideload APK, known limitations and installation.
 - [Troubleshooting](Troubleshooting.md) — common connection, platform and packaging problems.
+- [Enterprise roadmap](Enterprise-Roadmap.md) — planned enterprise mode, feature scope and implementation order (not yet shipped).
 
 ## Project references
 
