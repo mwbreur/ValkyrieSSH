@@ -8,6 +8,10 @@ pub mod containers;
 pub mod discovery;
 pub(crate) mod dynamic;
 pub mod fleet;
+/// Approved multi-host operations (#222 — F3 of #189): the only state-changing
+/// fleet surface, with approval enforcement, risk-tagged confirmations and
+/// cancellation that reports every host.
+pub mod fleet_ops;
 pub mod host_key;
 pub mod identity;
 pub mod jump;
