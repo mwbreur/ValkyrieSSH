@@ -902,10 +902,59 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
     })?
 }
 
+/// True when `path` is one of the two temporary areas the external-edit flow
+/// creates, and nothing else. The path arrives from the webview, so without this
+/// check a buggy or compromised frontend could turn cleanup into an arbitrary
+/// file delete (audit wave 6). Allowed shapes:
+///
+/// * directly under `<temp dir>/omnyssh` — remote-edit files from
+///   [`sftp_prepare_external_edit`] (`{pid}-{stamp}-{filename}`, one level deep);
+/// * inside an `external-edits` directory whose file name carries this process'
+///   pid tag — local-edit files from [`local_prepare_external_edit`].
+///
+/// Lexical on purpose: `remove_file` unlinks the path itself and never follows a
+/// symlink target, so a symlink planted inside an allowed root is harmless, and
+/// cleanup must keep working after the file is already gone.
+fn external_edit_temp_path_allowed(path: &str) -> bool {
+    let candidate = std::path::Path::new(path);
+    if !candidate.is_absolute() {
+        return false;
+    }
+    if candidate
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let Some(parent) = candidate.parent() else {
+        return false;
+    };
+
+    let remote_root = std::env::temp_dir().join("omnyssh");
+    if parent == remote_root.as_path() {
+        return true;
+    }
+
+    let in_cache_area = parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "external-edits");
+    let pid_tagged = candidate
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.contains(&format!("-{}-", std::process::id())));
+    in_cache_area && pid_tagged
+}
+
 /// Remove an external-editor temporary file. Cleanup is idempotent.
 #[tauri::command]
 #[specta::specta]
 pub async fn sftp_remove_temp_file(path: String) -> Result<(), CommandError> {
+    if !external_edit_temp_path_allowed(&path) {
+        return Err(CommandError {
+            message: "Refusing to remove a path outside the external-edit temporary areas".into(),
+        });
+    }
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1055,5 +1104,44 @@ mod tests {
         assert!(target_dir.is_dir());
 
         cleanup(&dir);
+    }
+
+    /// Audit wave 6: the remove-temp guard accepts only prepared external-edit
+    /// paths; arbitrary, nested, relative and `..`-bearing paths are refused.
+    #[test]
+    fn remove_temp_file_guard_allows_only_prepared_paths() {
+        let root = std::env::temp_dir().join("omnyssh");
+        let pid = std::process::id();
+        // Remote-edit temp file: exactly one level under the omnyssh root.
+        assert!(super::external_edit_temp_path_allowed(
+            &root
+                .join(format!("{pid}-1700000000000-hosts.txt"))
+                .to_string_lossy()
+        ));
+        // Local-edit cache file: external-edits dir + pid tag in the name.
+        assert!(super::external_edit_temp_path_allowed(&format!(
+            "/home/user/.cache/app/external-edits/host-{pid}-42-0.txt"
+        )));
+        // Arbitrary user files: refused.
+        assert!(!super::external_edit_temp_path_allowed(
+            "/home/user/.bashrc"
+        ));
+        assert!(!super::external_edit_temp_path_allowed(&format!(
+            "/tmp/evil/host-{pid}-42-0.txt"
+        )));
+        // external-edits area but without the pid tag: not ours, refused.
+        assert!(!super::external_edit_temp_path_allowed(
+            "/home/user/.cache/app/external-edits/someone-elses-file.txt"
+        ));
+        // Deeper than the root (the parent must be exactly the root): refused.
+        assert!(!super::external_edit_temp_path_allowed(
+            &root.join("sub/file").to_string_lossy()
+        ));
+        // ".." components and relative paths: refused.
+        assert!(!super::external_edit_temp_path_allowed(&format!(
+            "{}/../omnyssh-x/f.txt",
+            root.to_string_lossy()
+        )));
+        assert!(!super::external_edit_temp_path_allowed("relative/path.txt"));
     }
 }

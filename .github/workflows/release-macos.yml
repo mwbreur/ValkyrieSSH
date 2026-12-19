@@ -91,7 +91,7 @@ jobs:
       - name: Install frontend dependencies & Tauri CLI
         run: |
           npm --prefix crates/valkyriessh-gui/ui ci
-          cargo install tauri-cli --version "^2.13" --locked
+          cargo install tauri-cli --version "=2.13.1" --locked
 
       - name: Bundle GUI DMGs (arm64 + x86_64)
         run: |

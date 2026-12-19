@@ -267,7 +267,9 @@ jobs:
             libayatana-appindicator3-dev libssl-dev patchelf file squashfs-tools
 
       - name: Install the Tauri CLI
-        run: npm install -g @tauri-apps/cli@^2.13
+        # Exact pin: a floating ^2.x would let any future 2.x release drive the
+        # unsigned-release builds; bump deliberately in its own PR (audit wave 6).
+        run: npm install -g @tauri-apps/cli@2.13.1
 
       - name: Install frontend dependencies
         working-directory: crates/valkyriessh-gui/ui

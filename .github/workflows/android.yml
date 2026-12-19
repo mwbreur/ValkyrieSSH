@@ -154,7 +154,7 @@ jobs:
         # Gradle's RustPlugin invokes `cargo tauri android android-studio-script`,
         # so the cargo-subcommand install is required (npm-installed CLI alone
         # would not satisfy it).
-        run: cargo install tauri-cli --locked --version "^2.13"
+        run: cargo install tauri-cli --locked --version "=2.13.1"
 
       # gen/ is gitignored, so a fresh CI checkout has no Android scaffold —
       # initialize it each run (same flow as the local on-device proof).
