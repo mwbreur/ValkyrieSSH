@@ -188,6 +188,7 @@ The control plane needs a production deployment story, not just a development se
 | P2 | Audit ledger, policy distribution and secret-provider interface | [#233](https://github.com/mwbreur/ValkyrieSSH/issues/233), [#234](https://github.com/mwbreur/ValkyrieSSH/issues/234) |
 | P3 | Fleet Operations Center and staged rollouts | [#235](https://github.com/mwbreur/ValkyrieSSH/issues/235) |
 | Cross-cutting | Deployment, restore, observability and supply-chain assurance | [#236](https://github.com/mwbreur/ValkyrieSSH/issues/236) |
+| Cross-cutting | GUI information architecture, accessibility and responsive UX | [#240](https://github.com/mwbreur/ValkyrieSSH/issues/240) |
 
 Do not start a parallel implementation of identity, policy or RBAC until #230 settles the trust model and API/data ownership. #236 should progress alongside the control-plane implementation.
 
@@ -227,4 +228,5 @@ Do not market a release as enterprise-ready until all applicable gates pass:
 - [Policy and secrets #234](https://github.com/mwbreur/ValkyrieSSH/issues/234)
 - [Fleet Operations Center #235](https://github.com/mwbreur/ValkyrieSSH/issues/235)
 - [Deployment assurance #236](https://github.com/mwbreur/ValkyrieSSH/issues/236)
+- [Enterprise GUI experience #240](https://github.com/mwbreur/ValkyrieSSH/issues/240)
 - [Fleet history security fixes #237](https://github.com/mwbreur/ValkyrieSSH/issues/237)
