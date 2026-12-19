@@ -77,7 +77,13 @@ Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidi
 - **Flexible fleet organization:** clickable tag filter chips, **Online only** filter, hide/unhide individual hosts, host rename, multi-address IP failover (`addresses` fallback on connect errors), sorting, and drag-and-drop card ordering.
 
 ### Fleet health snapshots (terminal app)
-- **Multi-host health scan:** press `5`/`F5`, then `r`, and every host in scope — the dashboard's tag filter decides scope — is probed and rendered as a status matrix; `Enter` drills into one host, `x` cancels an in-flight scan, `Esc` returns to the dashboard. Read-only by design: manual-run only, bounded fan-out with short probe timeouts, reusing the dashboard's warn/critical thresholds, and no command execution anywhere on this path. The desktop app carries the same matrix with its own layouts (#221); approved multi-host operations remain tracked (#222).
+- **Multi-host health scan:** press `5`/`F5`, then `r`, and every host in scope — the dashboard's tag filter decides scope — is probed and rendered as a status matrix; `Enter` drills into one host, `x` cancels an in-flight scan, `Esc` returns to the dashboard. Read-only by design: manual-run only, bounded fan-out with short probe timeouts, reusing the dashboard's warn/critical thresholds, and no command execution anywhere on this path. The desktop app carries the same matrix with its own layouts (#221). Approved multi-host operations run on this same scope — see below.
+
+### Approved fleet operations (terminal app)
+- **Preview → confirm before anything is sent:** press `o` on the fleet screen and a popup shows the exact saved-snippet command plus the exact hosts it would run on — the same tag-filtered scope as the health scan. `j`/`k` cycle entries, `y`/`Enter` confirms, `Esc` backs out cleanly.
+- **Risk tags gate destructive commands:** snippets tagged Destructive or Privileged need a second confirmation press — the acknowledgement resets whenever you switch entries, so every risky snippet gets its own explicit consent — and approval is re-checked in the Rust backend before the run starts; read-only hosts still refuse automated execution (#222).
+- **Cancel without losing evidence:** `x` cancels an in-flight operation; hosts that had not finished report Cancelled with whatever partial output they collected rather than being silently dropped.
+- **Redacted local history:** completed operations summarise on the fleet screen's header line and — opt-out via config — append to a local history file holding only the snippet label, host names and outcome counts. Command lines and addresses are never written; per-host output is capped at 2,000 characters (#189, #222).
 
 ### Split-pane terminals, reconnect & `tmux`
 Full GPU-accelerated (WebGL with automatic DOM fallback) PTY sessions with:
