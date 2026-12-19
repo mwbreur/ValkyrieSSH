@@ -67,20 +67,17 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-/// Atomic write: temp file in the target dir, then rename. A crash mid-write
-/// leaves at most a stray `.tmp`, which [`list_history`] ignores.
+/// Persist JSON through the same owner-only, unique-temp, no-follow and
+/// fsync+rename writer used for other sensitive application configuration.
 fn atomic_write_json(path: &Path, value: &serde_json::Value) -> io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(value)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    fs::write(&tmp, body)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    crate::config::write_private_file(path, &body)
+        .map_err(io::Error::other)
 }
 
 /// Persist one entry under `dir`, redacting excerpts first. Returns the file.
 pub fn record_entry(dir: &Path, entry: &FleetOpHistoryEntry) -> io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
     let stamped = FleetOpHistoryEntry {
         timestamp_unix: if entry.timestamp_unix == 0 {
             now_unix()
@@ -155,8 +152,10 @@ pub fn prune_history(dir: &Path, keep: usize) -> io::Result<usize> {
         let key = |p: &Path| -> (i64, u32) {
             p.file_stem()
                 .and_then(|s| s.to_str())
-                .and_then(|s| s.split('-').nth(1))
-                .map(|n| (n.parse().unwrap_or(0), 0u32))
+                .and_then(|s| s.split_once('-'))
+                .map(|(seconds, nanos)| {
+                    (seconds.parse().unwrap_or(0), nanos.parse().unwrap_or(0))
+                })
                 .unwrap_or((0, 0))
         };
         key(b).cmp(&key(a))
@@ -267,6 +266,54 @@ mod tests {
         assert_eq!(listed[0].hosts, vec!["h4".to_string()]);
     }
 
+
+    #[test]
+    fn history_directory_and_file_are_private_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("private").join("ops-history");
+        let path = record_entry(&dir, &sample("private-host")).unwrap();
+
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn prune_orders_by_timestamp_before_nanosecond_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = sample("older");
+        let new = FleetOpHistoryEntry {
+            timestamp_unix: old.timestamp_unix + 1,
+            hosts: vec!["newer".to_string()],
+            ..old.clone()
+        };
+        // Deliberately invert the nanosecond suffixes: the newer timestamp has
+        // the smaller suffix. Retention must sort by seconds first.
+        fs::write(
+            dir.path().join("1700000000-999999999.json"),
+            serde_json::to_vec(&old).unwrap(),
+        ).unwrap();
+        fs::write(
+            dir.path().join("1700000001-000000001.json"),
+            serde_json::to_vec(&new).unwrap(),
+        ).unwrap();
+        let mut oldest = old.clone();
+        oldest.timestamp_unix -= 1;
+        oldest.hosts = vec!["oldest".to_string()];
+        fs::write(
+            dir.path().join("1699999999-888888888.json"),
+            serde_json::to_vec(&oldest).unwrap(),
+        ).unwrap();
+
+        assert_eq!(prune_history(dir.path(), 2).unwrap(), 1);
+        let remaining = list_history(dir.path());
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|entry| entry.hosts == vec!["newer".to_string()]));
+        assert!(!remaining.iter().any(|entry| entry.hosts == vec!["oldest".to_string()]));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn disabled_flag_persists_nothing() {
         // record_fleet_op with enabled=false returns None without touching disk.
