@@ -365,6 +365,16 @@
             <p>Probe every host in scope at once and read the results as a status matrix with per-host drill-down — manual-run, cancellable in flight, and read-only by design, reusing your dashboard alert thresholds. The terminal app and the desktop GUI both carry the matrix.</p>
           </div>
           <div class="card">
+            <div class="card-icon">🛡️</div>
+            <h3>Approved Multi-Host Operations</h3>
+            <p>Preview the exact saved command and the exact target hosts before anything is sent. Destructive, Privileged — and any legacy snippet still Unclassified — demand a second explicit confirmation that is re-checked in the Rust backend, while read-only hosts always refuse automated runs. Completed operations keep a redacted local history: labels, host names, and outcome counts only.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">⏱️</div>
+            <h3>Scheduled Fleet Scans</h3>
+            <p>Opt in to recurring read-only health scans on your own cadence. Scans fire only while ValkyrieSSH is open, never run commands — a schedule carries no command by construction — and every dropped config entry is reported with the reason.</p>
+          </div>
+          <div class="card">
             <div class="card-icon">🖥️</div>
             <h3>Split-Pane Terminals &amp; <code>tmux</code> Reconnect</h3>
             <p>WebGL-accelerated 1×1, 1×2, 2×1, and 2×2 split workspaces with draggable dividers, opt-in broadcast input, one-click <code>tmux</code> reattachment, custom Nerd Font typography, and OSC 52 clipboard.</p>
