@@ -15,11 +15,9 @@ pub enum SnippetScope {
 
 /// Risk classification of a saved snippet (#222 — F3 of #189).
 ///
-/// Drives the confirmation strength for fleet operations: [`Self::Destructive`]
-/// and [`Self::Privileged`] snippets need a stronger separate confirmation and
-/// can never auto-run or be scheduled. Entries written before this field
-/// existed parse as [`SnippetRisk::Low`] (serde default), so legacy files keep
-/// working untouched — routine commands stay the safe default.
+/// Drives the confirmation strength for fleet operations. Unclassified legacy
+/// entries, destructive commands and privileged commands require stronger
+/// confirmation; legacy snippets are never silently trusted as low risk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SnippetRisk {
@@ -58,8 +56,8 @@ pub struct Snippet {
     pub params: Option<Vec<String>>,
     /// Risk classification driving fleet-operation confirmation strength
     /// (#222). `None` — legacy files and entries saved before the field
-    /// existed — behaves like [`SnippetRisk::Low`]; the field is omitted from
-    /// the file again in that case so old snippets round-trip byte-for-byte.
+    /// existed — behaves like [`SnippetRisk::Unclassified`] and requires
+    /// stronger confirmation. The field stays omitted for legacy round-trips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<SnippetRisk>,
 }
