@@ -67,6 +67,7 @@ These are valuable foundations, but they do not constitute centralized enterpris
 | P2 | Central policies, SSH CA and secret providers | [#234](https://github.com/mwbreur/ValkyrieSSH/issues/234) |
 | P3 | Fleet Operations Center and staged rollouts | [#235](https://github.com/mwbreur/ValkyrieSSH/issues/235) |
 | Cross-cutting | Deployment, backup/restore and supply-chain assurance | [#236](https://github.com/mwbreur/ValkyrieSSH/issues/236) |
+| Cross-cutting | Enterprise GUI navigation, accessibility and responsive UX | [#240](https://github.com/mwbreur/ValkyrieSSH/issues/240) |
 
 ## Product principles
 
