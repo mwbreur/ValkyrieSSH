@@ -7,6 +7,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## Unreleased
+
+### Documentation
+- Add ADR-001 recording the proposed enterprise control-plane decisions — versioned HTTPS API boundary, metadata-only data ownership with credential references (server-side encrypted envelopes deferred until a reviewed provider integration), OIDC/device/rotation lifecycle, default-deny RBAC enforcement points, signed policy bundles with fail-closed offline defaults, a PostgreSQL evaluation with migration and backup/restore targets, and an abuse-case matrix covering compromised client, stolen device, malicious tenant admin, stale policy, revoked user, sync conflicts and control-plane outage (#230). Add a GUI information-architecture specification mapping the proposed sections to shipped surfaces (dashboard, split-pane workspaces, fleet matrix, SFTP, snippets, command palette), with explicit enterprise-gating rules and no placeholder screens (#240).
+
 ## 2.9.0 (2026-12-19)
 
 ### Documentation

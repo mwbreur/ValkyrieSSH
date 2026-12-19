@@ -15,6 +15,9 @@ This folder contains maintained project documentation and implementation notes. 
 - [Mobile companion roadmap](design/mobile-companion.md) — Android feasibility gates, platform integration and remaining device validation.
 - [Sudo autofill design](design/sudo-autofill.md) — security constraints and implementation plan.
 - [Enterprise architecture and delivery plan](design/enterprise-architecture.md) — proposed self-hosted control plane, trust boundaries, identity, RBAC, audit, policy, fleet governance and release gates. This is a plan, not an implementation claim.
+- [Fleet operations design](design/fleet-operations.md) — health scans, preview-then-confirm snippet operations, schedules and redacted local history (#189 foundations F0–F4).
+- [ADR-001: enterprise control-plane decisions](design/enterprise-control-plane-adr.md) — proposed decision record for the optional control plane (#230): API boundary, metadata-only data ownership, identity/device lifecycle, RBAC enforcement points, offline fail-closed defaults, storage evaluation and abuse-case matrix. Awaiting maintainer review; no implementation starts before approval.
+- [GUI information architecture](design/gui-information-architecture.md) — IA specification for #240: proposed sections mapped to shipped surfaces, enterprise gating rules, UX requirement checklist and rollout waves. No placeholder screens at any point.
 
 Design documents are engineering records, not promises that every proposed or partially completed capability is production-ready. Confirm current implementation and open tracking issues before relying on a roadmap item.
 

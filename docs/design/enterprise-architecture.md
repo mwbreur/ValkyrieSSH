@@ -31,6 +31,7 @@ The repository does not yet provide an organization control plane, tenant isolat
 ## 3. Proposed high-level architecture
 
 Start with a separately deployable, self-hosted control-plane service and a narrow, versioned HTTPS API. Keep the existing SSH engine in the client. A normal managed SSH target should not need a ValkyrieSSH agent installed.
+The explicit decisions behind this plan — API boundary and versioning, metadata-only data ownership, identity/device lifecycle, offline fail-closed defaults, storage choice — are recorded in [ADR-001: enterprise control plane](enterprise-control-plane-adr.md). That document is the approval gate for implementation work; review it before starting #231–#236.
 
 **Client responsibilities**
 - Local terminal, SSH protocol, host-key verification, SFTP, tunnels and local UI.
@@ -220,6 +221,8 @@ Do not market a release as enterprise-ready until all applicable gates pass:
 
 ## Related tracking
 
+- [ADR-001: control-plane decisions](enterprise-control-plane-adr.md) — proposed, awaiting maintainer review (#230 deliverable)
+- [GUI information-architecture spec](gui-information-architecture.md) — IA mapping and gating rules (#240 deliverable)
 - [Enterprise roadmap #229](https://github.com/mwbreur/ValkyrieSSH/issues/229)
 - [Architecture and threat model #230](https://github.com/mwbreur/ValkyrieSSH/issues/230)
 - [Identity #231](https://github.com/mwbreur/ValkyrieSSH/issues/231)

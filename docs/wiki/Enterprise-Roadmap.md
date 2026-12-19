@@ -82,6 +82,7 @@ These are valuable foundations, but they do not constitute centralized enterpris
 ## Full engineering plan
 
 See [Enterprise architecture and delivery plan](../design/enterprise-architecture.md) for proposed components, trust boundaries, threat cases, data ownership, offline behavior, API/security requirements, UI structure and release gates.
+The specific decisions this plan waits on are recorded in [ADR-001: enterprise control plane](../design/enterprise-control-plane-adr.md) (proposed, awaiting review), and the desktop application's information architecture is specified in [the GUI IA spec](../design/gui-information-architecture.md). Both are engineering records awaiting maintainer approval, not shipped capabilities.
 
 ## Status and contribution
 
