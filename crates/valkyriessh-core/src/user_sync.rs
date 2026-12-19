@@ -105,7 +105,9 @@ impl SyncSelection {
 /// The settings subset that may sync: UI preferences and confirmation prompts.
 /// Deliberately a *selected* subset (design doc §1), never the whole config —
 /// `[cloud-sync]` itself, security opt-ins, and anything secret-bearing stay
-/// local.
+/// local. On import the two halves merge differently: `ui` applies wholesale,
+/// while `confirmations` only ever moves in the *tightening* direction (#249)
+/// — see [`write_local`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncedSettings {
     pub ui: UiConfig,
@@ -1126,7 +1128,17 @@ fn write_local(entry_id: &str, payload: &[u8], paths: &ImportPaths) -> Result<()
                 toml::from_str(text).context("synced settings payload is not valid TOML")?;
             persist_config_at(&paths.config_toml, |config| {
                 config.ui = settings.ui.clone();
-                config.confirmations = settings.confirmations.clone();
+                // #249: confirmations merge only in the *tightening* direction.
+                // The import gate is a single generic "apply these changes"
+                // consent, so a hostile or compromised remote store must not be
+                // able to switch OFF local guards for destructive operations
+                // under it: a synced `true` (ask) turns the guard on, but a
+                // synced `false` never relaxes a local `true`. Relaxation stays
+                // a deliberate local action. With more confirmation fields this
+                // merge must stay per-field and monotone — never wholesale.
+                if settings.confirmations.confirm_close_tab {
+                    config.confirmations.confirm_close_tab = true;
+                }
             })
         }
         other => anyhow::bail!("refusing to write non-file sync entry {other:?}"),
@@ -2086,13 +2098,71 @@ mod tests {
         apply_import(&plan, &plan_payloads, &manifest, &paths, false).expect("apply");
         let written = std::fs::read_to_string(&paths.config_toml).expect("config written");
         assert!(written.contains("nord"));
-        assert!(written.contains("confirm_close_tab = false"));
+        // #249: the payload relaxes confirmations (false) while the seeded file
+        // has no [confirmations] section, so the strict default (true) governs;
+        // relaxation never lands — only the UI subset applies wholesale.
+        assert!(written.contains("confirm_close_tab = true"));
         // The untouched [cloud-sync] section keeps its defaults — sync config
         // itself never travels (design doc §1).
         std::fs::remove_dir_all(
             std::env::temp_dir().join(format!("vsk-user-sync-settings-{}", std::process::id())),
         )
         .ok();
+    }
+
+    #[test]
+    fn confirmations_import_tightens_but_never_relaxes() {
+        // Tightening: a strict local file meets a payload that asks for MORE
+        // confirmation -> the synced value lands (#249).
+        let paths = temp_paths("confirm-tighten");
+        std::fs::write(
+            &paths.config_toml,
+            b"[ui]\ntheme = \"nord\"\n\n[confirmations]\nconfirm_close_tab = false\n",
+        )
+        .expect("seed config");
+        let mut tightener = AppConfig::default();
+        tightener.ui.theme = String::from("nord");
+        tightener.confirmations.confirm_close_tab = true;
+        let payload = settings_payload(&SyncedSettings::from_config(&tightener)).expect("payload");
+        let plan_payloads: BTreeMap<String, Vec<u8>> = [(ENTRY_SETTINGS.to_string(), payload)]
+            .into_iter()
+            .collect();
+        let manifest = Manifest::default();
+        let plan = plan_import(&manifest, &plan_payloads, &paths, &SyncSelection::all());
+        // The seeded local file differs from the payload, so the plan is a
+        // Conflict; `true` is the confirmation the UI gives after preview —
+        // this test targets the merge direction inside write_local, not the gate.
+        apply_import(&plan, &plan_payloads, &manifest, &paths, true).expect("apply");
+        let written = std::fs::read_to_string(&paths.config_toml).expect("config written");
+        assert!(written.contains("confirm_close_tab = true"));
+        std::fs::remove_dir_all(paths.config_toml.parent().unwrap()).ok();
+
+        // Relaxation: an explicitly strict local file meets a payload that asks
+        // for FEWER confirmations -> the guard stays on. Proven against a real
+        // local value, not just the deserialization default.
+        let relax_paths = temp_paths("confirm-relax");
+        std::fs::write(
+            &relax_paths.config_toml,
+            b"[ui]\ntheme = \"nord\"\n\n[confirmations]\nconfirm_close_tab = true\n",
+        )
+        .expect("seed config");
+        let mut relaxer = AppConfig::default();
+        relaxer.ui.theme = String::from("nord");
+        relaxer.confirmations.confirm_close_tab = false; // payload relaxes
+        let payload2 = settings_payload(&SyncedSettings::from_config(&relaxer)).expect("payload");
+        let plan_payloads2: BTreeMap<String, Vec<u8>> = [(ENTRY_SETTINGS.to_string(), payload2)]
+            .into_iter()
+            .collect();
+        let plan2 = plan_import(
+            &manifest,
+            &plan_payloads2,
+            &relax_paths,
+            &SyncSelection::all(),
+        );
+        apply_import(&plan2, &plan_payloads2, &manifest, &relax_paths, true).expect("apply");
+        let written2 = std::fs::read_to_string(&relax_paths.config_toml).expect("config written");
+        assert!(written2.contains("confirm_close_tab = true"));
+        std::fs::remove_dir_all(relax_paths.config_toml.parent().unwrap()).ok();
     }
 
     #[test]
