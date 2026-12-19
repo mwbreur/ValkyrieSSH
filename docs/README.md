@@ -37,6 +37,7 @@ The native GitHub Wiki is initialized at [mwbreur/ValkyrieSSH/wiki](https://gith
 - [Cloud configuration sync](wiki/Cloud-Sync.md)
 - [Android app](wiki/Android.md)
 - [Troubleshooting](wiki/Troubleshooting.md)
+- [Enterprise roadmap](wiki/Enterprise-Roadmap.md) — planned Community/Personal and optional Enterprise modes, proposed capabilities and delivery order.
 
 The two sets are not one-to-one: the native wiki carries a shorter tour (Home, Getting Started, Features & Workflows, Security & Vault, Troubleshooting), while `docs/wiki/` keeps the full per-topic pages including Android and cloud sync. Update both when user-visible features change.
 
