@@ -441,8 +441,10 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "uptime");
         assert_eq!(entries[0].command, "echo uptime");
-        // Missing risk defaults to Low; an explicit one is kept verbatim.
-        assert!(!entries[0].risk.is_risky());
+        // Legacy entries without an explicit classification are unclassified
+        // and must use the stronger confirmation path.
+        assert_eq!(entries[0].risk, SnippetRisk::Unclassified);
+        assert!(entries[0].risk.is_risky());
         assert!(entries[1].risk.is_risky());
     }
 
