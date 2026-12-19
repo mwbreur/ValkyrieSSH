@@ -4,6 +4,7 @@
 //! arrive as events. Local filesystem listing/preview return directly — the GUI never
 //! emits `LocalDirListed` (§4.3).
 
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use tauri::Manager;
@@ -741,12 +742,51 @@ pub async fn sftp_local_file_hash(path: String) -> Result<String, CommandError> 
         })
 }
 
-/// Run the user's configured external editor and wait for it to exit.
+/// What launching the external editor actually achieved (#250). A terminal editor
+/// is handed to a terminal emulator that detaches as soon as the editor starts —
+/// gnome-terminal/kgx/wt.exe exit while editing is still running — so the
+/// launcher's exit says nothing about whether the edit finished. Only a directly
+/// run (blocking) GUI editor's exit can be read as completion; the frontend must
+/// never treat [`ExternalEditorOutcomeDto::LaunchedDetached`] as "done".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ExternalEditorOutcomeDto {
+    /// A blocking editor exited normally; the edit session is over.
+    Completed,
+    /// Handed to a terminal emulator; editing may still be in progress.
+    LaunchedDetached,
+    /// The editor process could not be started, or exited non-zero.
+    Failed,
+}
+
+/// Map a launcher's exit to the edit-session outcome (#250). A terminal hand-off
+/// detaches: the emulator's exit carries no information about the edit, so it is
+/// always [`ExternalEditorOutcomeDto::LaunchedDetached`]. Only a directly run
+/// (blocking) editor's status decides between completed and failed. Kept pure so
+/// the tri-state logic is unit-testable without spawning processes.
+fn external_editor_outcome(
+    terminal_handoff: bool,
+    launcher_succeeded: bool,
+) -> ExternalEditorOutcomeDto {
+    if terminal_handoff {
+        ExternalEditorOutcomeDto::LaunchedDetached
+    } else if launcher_succeeded {
+        ExternalEditorOutcomeDto::Completed
+    } else {
+        ExternalEditorOutcomeDto::Failed
+    }
+}
+
+/// Run the user's configured external editor and report what its launch achieved.
 /// GUI editors are launched directly in blocking mode, while terminal editors
-/// are opened inside the platform's terminal application.
+/// are opened inside the platform's terminal application — whose exit means only
+/// that the hand-off happened, not that editing finished (#250).
 #[tauri::command]
 #[specta::specta]
-pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<bool, CommandError> {
+pub async fn sftp_open_external_editor(
+    path: String,
+    editor: String,
+) -> Result<ExternalEditorOutcomeDto, CommandError> {
     tokio::task::spawn_blocking(move || {
         use std::process::Command;
 
@@ -896,7 +936,7 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
             message: e.to_string(),
         })?;
 
-        Ok(status.success())
+        Ok(external_editor_outcome(is_terminal, status.success()))
     })
     .await
     .map_err(|e| CommandError {
@@ -1066,6 +1106,59 @@ pub async fn sftp_remove_temp_file(path: String) -> Result<(), CommandError> {
     }
 }
 
+/// Size/mtime snapshot of an external-editor temp file (#250). `exists: false`
+/// means the file is gone — for a detached terminal editor that is the only
+/// completion signal the frontend can observe, so the stat command answers
+/// "gone" as data rather than as an error.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalEditTempStatDto {
+    pub exists: bool,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+}
+
+/// Stat an external-editor temp file so the frontend can poll until a detached
+/// editor closes it (#250). Guarded exactly like [`sftp_remove_temp_file`]: only
+/// issued or shape-valid temp paths are answered (#253), so a stat cannot probe
+/// arbitrary filesystem paths either. A missing file is `exists: false`, never
+/// an error — the poll reads that as "the editor's temp is gone".
+#[tauri::command]
+#[specta::specta]
+pub async fn sftp_stat_temp_file(path: String) -> Result<ExternalEditTempStatDto, CommandError> {
+    if !external_edit_temp_path_allowed(&path) {
+        return Err(CommandError {
+            message: "Refusing to stat a path outside the external-edit temporary areas".into(),
+        });
+    }
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ExternalEditTempStatDto {
+                exists: false,
+                size_bytes: 0,
+                modified_ms: 0,
+            });
+        }
+        Err(e) => {
+            return Err(CommandError {
+                message: e.to_string(),
+            });
+        }
+    };
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    Ok(ExternalEditTempStatDto {
+        exists: true,
+        size_bytes: meta.len(),
+        modified_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::remove_local_entry;
@@ -1106,6 +1199,79 @@ mod tests {
 
     fn cleanup(dir: &Path) {
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #250 tri-state: a terminal hand-off is always "launched detached" — the
+    /// emulator's exit says nothing about the edit, whichever way it went. Only a
+    /// blocking editor's status decides completed vs failed.
+    #[test]
+    fn external_editor_outcome_is_tri_state() {
+        use super::ExternalEditorOutcomeDto::*;
+        assert_eq!(super::external_editor_outcome(true, true), LaunchedDetached);
+        assert_eq!(
+            super::external_editor_outcome(true, false),
+            LaunchedDetached
+        );
+        assert_eq!(super::external_editor_outcome(false, true), Completed);
+        assert_eq!(super::external_editor_outcome(false, false), Failed);
+    }
+
+    /// #250 polling feed: a live issued editor temp reports existence, size and mtime.
+    #[tokio::test]
+    async fn sftp_stat_temp_file_reports_size_and_mtime_of_an_issued_temp() {
+        let dir = scratch_dir("stat-live");
+        let path = dir.join("edit-target.txt");
+        std::fs::write(&path, b"hello").expect("write temp");
+        super::note_issued_edit_temp(&path);
+
+        let stat = super::sftp_stat_temp_file(path.to_string_lossy().into_owned())
+            .await
+            .expect("stat of a live temp succeeds");
+        assert!(stat.exists);
+        assert_eq!(stat.size_bytes, 5);
+        assert!(
+            stat.modified_ms > 0,
+            "mtime is populated: {}",
+            stat.modified_ms
+        );
+
+        cleanup(&dir);
+    }
+
+    /// #250: the editor removed its temp — that is data ("gone"), not an error.
+    #[tokio::test]
+    async fn sftp_stat_temp_file_reports_absent_as_exists_false_not_an_error() {
+        let dir = scratch_dir("stat-absent");
+        let path = dir.join("gone.txt");
+        super::note_issued_edit_temp(&path);
+
+        let stat = super::sftp_stat_temp_file(path.to_string_lossy().into_owned())
+            .await
+            .expect("an absent temp is data, not an error");
+        assert!(!stat.exists);
+        assert_eq!(stat.size_bytes, 0);
+        assert_eq!(stat.modified_ms, 0);
+
+        cleanup(&dir);
+    }
+
+    /// #250/#253: the stat guard matches [`sftp_remove_temp_file`] — a path that is
+    /// neither issued nor shape-valid in a temp area is refused, not probed.
+    #[tokio::test]
+    async fn sftp_stat_temp_file_refuses_paths_outside_the_temp_areas() {
+        let foreign = std::env::temp_dir().join(format!(
+            "valkyriessh-stat-refuse-{}-{:#x}.txt",
+            std::process::id(),
+            250
+        ));
+        let err = super::sftp_stat_temp_file(foreign.to_string_lossy().into_owned())
+            .await
+            .expect_err("a foreign path must be refused");
+        assert!(
+            err.message.contains("outside the external-edit"),
+            "{}",
+            err.message
+        );
     }
 
     #[cfg(unix)]

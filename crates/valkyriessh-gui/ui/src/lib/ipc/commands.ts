@@ -17,6 +17,8 @@ import type {
   ConfirmationsConfigDto,
   CloudSyncStatusDto,
   DiagnosticsReportDto,
+  ExternalEditorOutcomeDto,
+  ExternalEditTempStatDto,
   FleetReportDto,
   FileEntryDto,
   GeneralConfigDto,
@@ -221,14 +223,17 @@ export const sftpPrepareExternalEdit = async (remotePath: string) => {
   return result.data;
 };
 
-// Launch the user's external editor and wait for it to exit.
-// The editor command comes from Settings (e.g. "zed --wait", "nano").
-// the file was modified while it was open.
+// Launch the user's external editor and report what its launch achieved (#250):
+// "completed" means a blocking GUI editor exited; "launchedDetached" means the
+// editor was handed to a terminal emulator and may still be running — poll the
+// temp file with sftpStatTempFile until it disappears instead of treating this
+// as edit completion. The editor command comes from Settings (e.g. "zed --wait",
+// "nano").
 
 export const sftpOpenExternalEditor = async (
   path: string,
   editor: string,
-): Promise<boolean> => {
+): Promise<ExternalEditorOutcomeDto> => {
   const result = await commands.sftpOpenExternalEditor(path, editor);
   if (result.status === "error") throw new Error(result.error.message);
   return result.data;
@@ -239,6 +244,15 @@ export const sftpOpenExternalEditor = async (
 export const sftpRemoveTempFile = async (path: string) => {
   const result = await commands.sftpRemoveTempFile(path);
   if (result.status === "error") throw new Error(result.error.message);
+};
+
+// Stat an external-edit temp file (#250): existence/size/mtime, so SftpView can
+// poll a detached editor's completion. A gone file comes back as exists:false,
+// never as an error.
+export const sftpStatTempFile = async (path: string): Promise<ExternalEditTempStatDto> => {
+  const result = await commands.sftpStatTempFile(path);
+  if (result.status === "error") throw new Error(result.error.message);
+  return result.data;
 };
 
 /** Create a remote directory; completion arrives as `sftp-op-done`. */

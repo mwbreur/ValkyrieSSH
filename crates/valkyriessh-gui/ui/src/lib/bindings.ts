@@ -493,11 +493,12 @@ async sftpLocalFileHash(path: string) : Promise<Result<string, CommandError>> {
 }
 },
 /**
- * Run the user's configured external editor and wait for it to exit.
+ * Run the user's configured external editor and report what its launch achieved.
  * GUI editors are launched directly in blocking mode, while terminal editors
- * are opened inside the platform's terminal application.
+ * are opened inside the platform's terminal application — whose exit means only
+ * that the hand-off happened, not that editing finished (#250).
  */
-async sftpOpenExternalEditor(path: string, editor: string) : Promise<Result<boolean, CommandError>> {
+async sftpOpenExternalEditor(path: string, editor: string) : Promise<Result<ExternalEditorOutcomeDto, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sftp_open_external_editor", { path, editor }) };
 } catch (e) {
@@ -511,6 +512,21 @@ async sftpOpenExternalEditor(path: string, editor: string) : Promise<Result<bool
 async sftpRemoveTempFile(path: string) : Promise<Result<null, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sftp_remove_temp_file", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Stat an external-editor temp file so the frontend can poll until a detached
+ * editor closes it (#250). Guarded exactly like [`sftp_remove_temp_file`]: only
+ * issued or shape-valid temp paths are answered (#253), so a stat cannot probe
+ * arbitrary filesystem paths either. A missing file is `exists: false`, never
+ * an error — the poll reads that as "the editor's temp is gone".
+ */
+async sftpStatTempFile(path: string) : Promise<Result<ExternalEditTempStatDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_stat_temp_file", { path }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1641,6 +1657,34 @@ detail: string }
  * A background error surfaced to the user.
  */
 export type Error = { message: string }
+/**
+ * Size/mtime snapshot of an external-editor temp file (#250). `exists: false`
+ * means the file is gone — for a detached terminal editor that is the only
+ * completion signal the frontend can observe, so the stat command answers
+ * "gone" as data rather than as an error.
+ */
+export type ExternalEditTempStatDto = { exists: boolean; sizeBytes: number; modifiedMs: number }
+/**
+ * What launching the external editor actually achieved (#250). A terminal editor
+ * is handed to a terminal emulator that detaches as soon as the editor starts —
+ * gnome-terminal/kgx/wt.exe exit while editing is still running — so the
+ * launcher's exit says nothing about whether the edit finished. Only a directly
+ * run (blocking) GUI editor's exit can be read as completion; the frontend must
+ * never treat [`ExternalEditorOutcomeDto::LaunchedDetached`] as "done".
+ */
+export type ExternalEditorOutcomeDto = 
+/**
+ * A blocking editor exited normally; the edit session is over.
+ */
+"completed" | 
+/**
+ * Handed to a terminal emulator; editing may still be in progress.
+ */
+"launchedDetached" | 
+/**
+ * The editor process could not be started, or exited non-zero.
+ */
+"failed"
 /**
  * A full-file editor read failed for a specific SFTP tab.
  */
