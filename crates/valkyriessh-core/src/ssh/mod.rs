@@ -7,6 +7,7 @@ pub mod client;
 pub mod containers;
 pub mod discovery;
 pub(crate) mod dynamic;
+pub mod fleet;
 pub mod host_key;
 pub mod identity;
 pub mod jump;

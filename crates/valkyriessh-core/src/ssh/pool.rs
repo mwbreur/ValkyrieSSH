@@ -43,15 +43,16 @@ const BACKOFF_SECS: [u64; 4] = [30, 60, 120, 300];
 // to a comma-decimal language prints "99,1 id" and "Speicher:", which the parsers
 // read as garbage or not at all. `env` rather than a `VAR=value cmd` prefix, which
 // is not valid csh/tcsh syntax.
-const CPU_CMD: &str = "env LC_ALL=C top -bn1 2>/dev/null | head -5";
+pub(crate) const CPU_CMD: &str = "env LC_ALL=C top -bn1 2>/dev/null | head -5";
 // FreeBSD has neither `free` nor `vm_stat`; its page counters come last so no
 // other host pays for them.
-const MEM_CMD: &str = "env LC_ALL=C free -b 2>/dev/null || env LC_ALL=C vm_stat 2>/dev/null || \
+pub(crate) const MEM_CMD: &str =
+    "env LC_ALL=C free -b 2>/dev/null || env LC_ALL=C vm_stat 2>/dev/null || \
      env LC_ALL=C sysctl hw.pagesize vm.stats.vm.v_page_count vm.stats.vm.v_free_count \
      vm.stats.vm.v_inactive_count vfs.bufspace kstat.zfs.misc.arcstats.size \
      kstat.zfs.misc.arcstats.c_min 2>/dev/null";
-const DISK_CMD: &str = "env LC_ALL=C df -k / 2>/dev/null";
-const UPTIME_CMD: &str = "env LC_ALL=C uptime 2>/dev/null";
+pub(crate) const DISK_CMD: &str = "env LC_ALL=C df -k / 2>/dev/null";
+pub(crate) const UPTIME_CMD: &str = "env LC_ALL=C uptime 2>/dev/null";
 const GPU_CMD: &str = "env LC_ALL=C nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null";
 const CPU_MACOS_CMD: &str = "env LC_ALL=C top -l 1 -n 0 2>/dev/null | grep 'CPU usage'";
 // FreeBSD's top takes neither `-bn1` nor `-l`, and its first screen averages
