@@ -183,7 +183,7 @@ The control plane needs a production deployment story, not just a development se
 
 | Phase | Deliverable | Tracking |
 |---|---|---|
-| P0 | Fix current fleet security findings and approve architecture/threat model | [#237](https://github.com/mwbreur/ValkyrieSSH/issues/237), [#230](https://github.com/mwbreur/ValkyrieSSH/issues/230) |
+| P0 | Fix current fleet security findings, make snippet risk classification usable in both editors, and approve architecture/threat model | [#237](https://github.com/mwbreur/ValkyrieSSH/issues/237), [#242](https://github.com/mwbreur/ValkyrieSSH/issues/242), [#230](https://github.com/mwbreur/ValkyrieSSH/issues/230) |
 | P1 | Identity, device lifecycle, organization and RBAC | [#231](https://github.com/mwbreur/ValkyrieSSH/issues/231), [#232](https://github.com/mwbreur/ValkyrieSSH/issues/232) |
 | P2 | Audit ledger, policy distribution and secret-provider interface | [#233](https://github.com/mwbreur/ValkyrieSSH/issues/233), [#234](https://github.com/mwbreur/ValkyrieSSH/issues/234) |
 | P3 | Fleet Operations Center and staged rollouts | [#235](https://github.com/mwbreur/ValkyrieSSH/issues/235) |
@@ -230,3 +230,4 @@ Do not market a release as enterprise-ready until all applicable gates pass:
 - [Deployment assurance #236](https://github.com/mwbreur/ValkyrieSSH/issues/236)
 - [Enterprise GUI experience #240](https://github.com/mwbreur/ValkyrieSSH/issues/240)
 - [Fleet history security fixes #237](https://github.com/mwbreur/ValkyrieSSH/issues/237)
+- [Snippet risk classification UX #242](https://github.com/mwbreur/ValkyrieSSH/issues/242)
