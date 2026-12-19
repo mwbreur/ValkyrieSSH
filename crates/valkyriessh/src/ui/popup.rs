@@ -721,12 +721,20 @@ pub fn render_snippet_form(frame: &mut Frame, form: &SnippetForm, title: &str, t
             label_row,
         );
 
-        let field = &form.fields[i];
-        let display = if is_focused {
+        // The last row is the risk selector (#242): not free text — ←/→ cycles it.
+        let display = if i + 1 == SNIPPET_FORM_FIELD_LABELS.len() {
+            let hint = if is_focused {
+                "   ←/→ to change"
+            } else {
+                ""
+            };
+            format!("  {}{}", form.risk_label(), hint)
+        } else if is_focused {
+            let field = &form.fields[i];
             let (before, after) = field.value.split_at(field.cursor.min(field.value.len()));
             format!("  {}|{} ", before, after)
         } else {
-            format!("  {} ", field.value)
+            format!("  {}", form.fields[i].value)
         };
 
         frame.render_widget(

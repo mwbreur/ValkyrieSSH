@@ -2,7 +2,7 @@
 //! execute snippets, quick-execute commands, and quick views.
 
 use super::*;
-use valkyriessh_core::config::snippets::SnippetScope;
+use valkyriessh_core::config::snippets::{SnippetRisk, SnippetScope};
 use valkyriessh_core::ssh::session::SshSession;
 
 // ---------------------------------------------------------------------------
@@ -69,6 +69,7 @@ pub const SNIPPET_FORM_FIELD_LABELS: &[&str] = &[
     "Host (if scope=host)",
     "Tags (comma-sep)",
     "Params (comma-sep)",
+    "Risk",
 ];
 
 /// The snippet add/edit form.
@@ -77,9 +78,9 @@ pub struct SnippetForm {
     /// Parallel to `SNIPPET_FORM_FIELD_LABELS`.
     pub fields: Vec<FormField>,
     pub focused_field: usize,
-    /// Risk classification passthrough (#222): the form does not edit it yet
-    /// (the GUI follow-up exposes it), but editing a snippet must never erase
-    /// a risk tag set in the file.
+    /// Risk classification, editable via the form's last field (#242). Editing
+    /// a snippet must never erase a risk tag set in the file unless the user
+    /// explicitly cycles the selector back to unclassified.
     pub risk: Option<valkyriessh_core::config::snippets::SnippetRisk>,
 }
 
@@ -186,6 +187,50 @@ impl SnippetForm {
         } else {
             self.focused_field -= 1;
         }
+    }
+
+    /// Index of the risk selector field — always the last form row (#242).
+    pub fn risk_field_index(&self) -> usize {
+        self.fields.len().saturating_sub(1)
+    }
+
+    /// Human-readable label for the currently selected risk level, so the UI
+    /// layer stays free of match logic over the enum (#242).
+    pub fn risk_label(&self) -> &'static str {
+        match self.risk {
+            None | Some(SnippetRisk::Unclassified) => "unclassified (stronger confirmation)",
+            Some(SnippetRisk::Low) => "low",
+            Some(SnippetRisk::Normal) => "normal",
+            Some(SnippetRisk::Destructive) => "destructive",
+            Some(SnippetRisk::Privileged) => "privileged",
+        }
+    }
+
+    /// Cycle the risk selector while the Risk field is focused (#242).
+    /// Forward: unclassified -> low -> normal -> destructive -> privileged,
+    /// then wraps; backward wraps the other way. Landing on "unclassified"
+    /// stores `None` so snippets keep omitting the optional field on save
+    /// (the sparse-wire guarantee from #237).
+    pub fn cycle_risk(&mut self, forward: bool) {
+        let idx = match self.risk {
+            None | Some(SnippetRisk::Unclassified) => 0,
+            Some(SnippetRisk::Low) => 1,
+            Some(SnippetRisk::Normal) => 2,
+            Some(SnippetRisk::Destructive) => 3,
+            Some(SnippetRisk::Privileged) => 4,
+        };
+        let next = if forward {
+            (idx + 1) % 5
+        } else {
+            (idx + 4) % 5
+        };
+        self.risk = match next {
+            0 => None,
+            1 => Some(SnippetRisk::Low),
+            2 => Some(SnippetRisk::Normal),
+            3 => Some(SnippetRisk::Destructive),
+            _ => Some(SnippetRisk::Privileged),
+        };
     }
 }
 
@@ -740,6 +785,71 @@ mod tests {
             params: None,
             risk: None,
         }
+    }
+
+    // --- Risk selector (#242) ----------------------------------------------
+
+    #[test]
+    fn risk_field_is_the_last_form_row() {
+        let form = SnippetForm::empty();
+        assert_eq!(form.risk_field_index(), SNIPPET_FORM_FIELD_LABELS.len() - 1);
+        // Tab from the last field wraps to the first (Risk is reachable).
+        let mut form = SnippetForm::empty();
+        for _ in 0..SNIPPET_FORM_FIELD_LABELS.len() {
+            form.focus_next();
+        }
+        assert_eq!(form.focused_field, 0);
+    }
+
+    #[test]
+    fn risk_cycles_forward_through_all_levels_and_wraps() {
+        let mut form = snippet_form(["n", "ls", "global", "", "", ""]);
+        assert_eq!(form.risk, None);
+        form.cycle_risk(true);
+        assert_eq!(form.risk, Some(SnippetRisk::Low));
+        form.cycle_risk(true);
+        assert_eq!(form.risk, Some(SnippetRisk::Normal));
+        form.cycle_risk(true);
+        assert_eq!(form.risk, Some(SnippetRisk::Destructive));
+        form.cycle_risk(true);
+        assert_eq!(form.risk, Some(SnippetRisk::Privileged));
+        // Wraps back to unclassified, stored as None (sparse wire form).
+        form.cycle_risk(true);
+        assert_eq!(form.risk, None);
+    }
+
+    #[test]
+    fn risk_cycles_backward_wraps_to_privileged() {
+        let mut form = snippet_form(["n", "ls", "global", "", "", ""]);
+        form.cycle_risk(false);
+        assert_eq!(form.risk, Some(SnippetRisk::Privileged));
+        form.cycle_risk(false);
+        assert_eq!(form.risk, Some(SnippetRisk::Destructive));
+    }
+
+    #[test]
+    fn editing_a_snippet_preserves_its_risk() {
+        let mut s = snippet("restart", "systemctl restart nginx", &[]);
+        s.risk = Some(SnippetRisk::Destructive);
+        let form = SnippetForm::from_snippet(&s);
+        assert_eq!(form.risk, Some(SnippetRisk::Destructive));
+        // Saving without touching the Risk field keeps the tag.
+        let out = form.to_snippet().expect("valid form");
+        assert_eq!(out.risk, Some(SnippetRisk::Destructive));
+    }
+
+    #[test]
+    fn risk_label_covers_every_level() {
+        let mut form = snippet_form(["n", "ls", "global", "", "", ""]);
+        assert_eq!(form.risk_label(), "unclassified (stronger confirmation)");
+        form.cycle_risk(true);
+        assert_eq!(form.risk_label(), "low");
+        form.cycle_risk(true);
+        assert_eq!(form.risk_label(), "normal");
+        form.cycle_risk(true);
+        assert_eq!(form.risk_label(), "destructive");
+        form.cycle_risk(true);
+        assert_eq!(form.risk_label(), "privileged");
     }
 
     // --- SnippetForm::to_snippet (P1.2) -----------------------------------

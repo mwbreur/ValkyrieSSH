@@ -55,6 +55,18 @@ describe('formToSnippet — mirrors the TUI to_snippet', () => {
     expect(r.ok && r.snippet.name).toBe('deploy');
     expect(r.ok && r.snippet.command).toBe('ls -la');
   });
+
+  it('keeps an explicit risk level on the wire', () => {
+    for (const risk of ['low', 'normal', 'destructive', 'privileged'] as const) {
+      const r = formToSnippet(fields({ name: 'n', command: 'ls', risk }));
+      expect(r.ok && r.snippet.risk).toBe(risk);
+    }
+  });
+
+  it('omits unclassified so the wire form stays sparse (mirrors the TUI)', () => {
+    const r = formToSnippet(fields({ name: 'n', command: 'ls', risk: 'unclassified' }));
+    expect(r.ok && r.snippet.risk).toBeUndefined();
+  });
 });
 
 describe('formFromSnippet round-trips through formToSnippet', () => {
@@ -67,6 +79,12 @@ describe('formFromSnippet round-trips through formToSnippet', () => {
       tags: ['ops', 'deploy'],
       params: ['svc']
     });
+    const r = formToSnippet(formFromSnippet(original));
+    expect(r).toEqual({ ok: true, snippet: original });
+  });
+
+  it('round-trips an explicit risk level', () => {
+    const original = snippet({ name: 'nuke', command: 'rm -rf /', risk: 'destructive' });
     const r = formToSnippet(formFromSnippet(original));
     expect(r).toEqual({ ok: true, snippet: original });
   });

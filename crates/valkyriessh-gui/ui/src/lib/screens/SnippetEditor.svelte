@@ -113,6 +113,22 @@
         </p>
       </div>
 
+      <div class="space-y-1">
+        <label class={label}>
+          <span>Risk</span>
+          <Select bind:value={fields.risk} class={field}>
+            <option value="unclassified">unclassified (stronger confirmation)</option>
+            <option value="low">low</option>
+            <option value="normal">normal</option>
+            <option value="destructive">destructive</option>
+            <option value="privileged">privileged</option>
+          </Select>
+        </label>
+        <p class="text-[11px] text-faint">
+          Destructive and privileged snippets require typed confirmation before running.
+        </p>
+      </div>
+
       {#if error}
         <p class="text-xs text-status-crit">{error}</p>
       {/if}

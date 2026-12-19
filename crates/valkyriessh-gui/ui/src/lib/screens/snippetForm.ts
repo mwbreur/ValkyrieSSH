@@ -3,7 +3,7 @@
 // validation mirrors the TUI's `SnippetForm::to_snippet` so both frontends produce
 // the same `snippets.toml` shape.
 
-import type { SnippetDto, SnippetScopeDto } from '#lib/bindings';
+import type { SnippetDto, SnippetRiskDto, SnippetScopeDto } from '#lib/bindings';
 
 /** The editable form fields (tags/params are comma-separated raw text). */
 export interface SnippetFormFields {
@@ -13,10 +13,19 @@ export interface SnippetFormFields {
   host: string;
   tags: string;
   params: string;
+  risk: SnippetRiskDto;
 }
 
 export function emptyForm(): SnippetFormFields {
-  return { name: '', command: '', scope: 'global', host: '', tags: '', params: '' };
+  return {
+    name: '',
+    command: '',
+    scope: 'global',
+    host: '',
+    tags: '',
+    params: '',
+    risk: 'unclassified'
+  };
 }
 
 export function formFromSnippet(s: SnippetDto): SnippetFormFields {
@@ -26,7 +35,8 @@ export function formFromSnippet(s: SnippetDto): SnippetFormFields {
     scope: s.scope,
     host: s.host ?? '',
     tags: (s.tags ?? []).join(', '),
-    params: (s.params ?? []).join(', ')
+    params: (s.params ?? []).join(', '),
+    risk: s.risk ?? 'unclassified'
   };
 }
 
@@ -42,7 +52,9 @@ export type FormResult = { ok: true; snippet: SnippetDto } | { ok: false; error:
 /** Validate + build a `SnippetDto`, or return an error message. Mirrors the TUI's
  *  `to_snippet`: name and command are required; host is required when scope is
  *  'host' but kept if provided under 'global'; tags/params are split, trimmed, and
- *  dropped to `undefined` when empty (so the wire form stays sparse, §4.1). */
+ *  dropped to `undefined` when empty (so the wire form stays sparse, §4.1). Risk
+ *  mirrors the TUI selector (#242): 'unclassified' is omitted so unset snippets keep
+ *  leaving the optional field out of the wire form (#237's sparse guarantee). */
 export function formToSnippet(f: SnippetFormFields): FormResult {
   const name = f.name.trim();
   if (!name) return { ok: false, error: 'Name cannot be empty' };
@@ -63,7 +75,8 @@ export function formToSnippet(f: SnippetFormFields): FormResult {
       scope,
       host: host || undefined,
       tags: tags.length ? tags : undefined,
-      params: params.length ? params : undefined
+      params: params.length ? params : undefined,
+      risk: f.risk === 'unclassified' ? undefined : f.risk
     }
   };
 }

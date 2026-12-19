@@ -539,11 +539,19 @@ fn handle_form_key(
             form.focus_prev();
             None
         }
-        KeyCode::Backspace => {
+        // The risk field is not free text: ←/→ cycle the level (#242).
+        KeyCode::Left | KeyCode::Right if form.focused_field == form.risk_field_index() => {
+            form.cycle_risk(key.code == KeyCode::Right);
+            None
+        }
+        KeyCode::Backspace if form.focused_field != form.risk_field_index() => {
             form.fields[form.focused_field].backspace();
             None
         }
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && form.focused_field != form.risk_field_index() =>
+        {
             form.fields[form.focused_field].insert_char(c);
             None
         }
