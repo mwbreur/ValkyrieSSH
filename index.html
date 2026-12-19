@@ -307,7 +307,7 @@
       </nav>
       <a id="release-pill" class="pill" href="https://github.com/mwbreur/ValkyrieSSH/releases/latest">
         <span class="dot"></span>
-        <span id="release-version">v2.7.2</span>
+        <span id="release-version">v2.8.2</span>
       </a>
     </div>
   </header>
@@ -460,10 +460,10 @@
           <div class="dl-card">
             <div>
               <h3>📱 Android (Preview APK)</h3>
-              <div class="meta">Sideloadable Tauri mobile APK with Android Keystore</div>
-              <code>Valkyriessh(2.7.3).apk (coming in v2.7.3)</code>
+
+              <code id="apk-name">Valkyriessh.2.8.2.apk</code>
             </div>
-            <a class="btn btn-secondary" href="https://github.com/mwbreur/ValkyrieSSH/releases/latest">View Releases</a>
+            <a id="apk-btn" class="btn btn-secondary" href="https://github.com/mwbreur/ValkyrieSSH/releases/latest">Download APK</a>
           </div>
         </div>
       </div>
@@ -538,6 +538,11 @@
         if (data && data.tag_name) {
           document.getElementById('release-version').textContent = data.tag_name;
           document.getElementById('release-pill').href = data.html_url || 'https://github.com/mwbreur/ValkyrieSSH/releases/latest';
+          const apk = (data.assets || []).find((a) => /\.apk$/i.test(a.name));
+          if (apk) {
+            document.getElementById('apk-name').textContent = apk.name;
+            document.getElementById('apk-btn').href = apk.browser_download_url;
+          }
         }
       })
       .catch(() => {});
