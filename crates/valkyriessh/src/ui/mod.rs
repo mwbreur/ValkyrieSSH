@@ -11,6 +11,7 @@ pub mod dashboard;
 pub mod detail_view;
 pub mod file_editor;
 pub mod file_manager;
+pub mod fleet;
 pub mod host_list;
 pub mod popup;
 pub mod snippets;
@@ -89,6 +90,7 @@ fn draw(frame: &mut Frame, state: &AppState, view: &ViewState) {
             Screen::FileManager => file_manager::render(frame, content_area, state, view),
             Screen::Snippets => snippets::render(frame, content_area, state, view),
             Screen::Terminal => terminal::render(frame, content_area, state, view),
+            Screen::Fleet => fleet::render(frame, content_area, state, view),
         }
     }
 

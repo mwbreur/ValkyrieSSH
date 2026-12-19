@@ -13,6 +13,10 @@ use super::*;
 pub enum AppAction {
     /// Application should exit.
     Quit,
+    /// Run a manual fleet health scan over the current host scope (#220).
+    StartFleetScan,
+    /// Signal an in-flight fleet scan to stop; untouched hosts report Cancelled.
+    CancelFleetScan,
     /// Connect to `AppState.hosts[idx]` using the system SSH binary.
     ConnectAt(usize),
     /// Open the edit popup pre-filled with the currently selected host.

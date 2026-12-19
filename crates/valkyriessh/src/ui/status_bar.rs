@@ -210,6 +210,31 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState)
         return;
     }
 
+    // Fleet screen hints (#220).
+    if matches!(state.screen, Screen::Fleet) {
+        let line = Line::from(vec![
+            key!("r"),
+            hint!("scan"),
+            sep!(),
+            key!("x"),
+            hint!("cancel"),
+            sep!(),
+            key!("Enter"),
+            hint!("detail"),
+            sep!(),
+            key!("j/k"),
+            hint!("move"),
+            sep!(),
+            key!("1"),
+            hint!("dashboard"),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(Color::Reset)),
+            area,
+        );
+        return;
+    }
+
     // File manager popup hints.
     if matches!(state.screen, Screen::FileManager) {
         if let Some(fm_popup) = &view.file_manager.popup {

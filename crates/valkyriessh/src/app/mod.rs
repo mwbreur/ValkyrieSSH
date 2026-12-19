@@ -38,6 +38,7 @@ mod action;
 mod actions;
 mod file_editor;
 mod file_manager;
+mod fleet;
 mod host;
 mod input;
 mod snippets;
@@ -47,6 +48,7 @@ mod update;
 pub use action::*;
 pub use file_editor::*;
 pub use file_manager::*;
+pub use fleet::*;
 pub use host::*;
 pub use snippets::*;
 pub use terminal::*;
@@ -90,6 +92,8 @@ pub enum Screen {
     Snippets,
     /// PTY-backed multi-session terminal.
     Terminal,
+    /// Fleet health matrix (#220 — F1 of #189).
+    Fleet,
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +154,15 @@ pub struct AppState {
     pub metrics: HashMap<String, Metrics>,
     /// Saved command snippets.
     pub snippets: Vec<Snippet>,
+
+    // Fleet scan state (#220) — written by the background scan task, read
+    // by the fleet screen on the main thread.
+    /// Latest completed fleet report; `None` until the first manual run.
+    pub fleet_report: Option<valkyriessh_core::ssh::fleet::FleetReport>,
+    /// When the last scan finished, local time (YYYY-MM-DD HH:MM:SS).
+    pub fleet_checked_at: Option<String>,
+    /// Whether a scan is in flight (drives the running banner).
+    pub fleet_running: bool,
     /// Detected services per host.
     pub services: HashMap<String, Vec<valkyriessh_core::event::DetectedService>>,
     /// Status of each host's tunnel, keyed by `host.name`. No entry means none
@@ -181,6 +194,9 @@ pub struct ViewState {
     pub pending_external_edit: Option<PendingExternalEdit>,
     /// State for the Terminal multi-session screen.
     pub terminal_view: TerminalView,
+
+    /// Fleet health matrix screen (#220).
+    pub fleet_view: FleetView,
     /// Active colour theme — loaded from config on startup.
     pub theme: Theme,
     /// Parsed keybindings — loaded from config on startup.
@@ -218,6 +234,7 @@ impl ViewState {
             file_editor: None,
             pending_external_edit: None,
             terminal_view: TerminalView::default(),
+            fleet_view: FleetView::default(),
             theme: Theme::default(),
             keybindings: ParsedKeybindings::default(),
             thresholds: ThresholdConfig::default(),

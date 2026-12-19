@@ -117,9 +117,11 @@ impl App {
         if popup_or_search {
             return Ok(match screen {
                 Screen::Dashboard => ui::dashboard::handle_input(key, &mut self.view),
-                Screen::FileManager | Screen::Snippets | Screen::Terminal | Screen::DetailView => {
-                    None
-                }
+                Screen::FileManager
+                | Screen::Snippets
+                | Screen::Terminal
+                | Screen::DetailView
+                | Screen::Fleet => None,
             });
         }
 
@@ -144,6 +146,12 @@ impl App {
             }
             if key.code == kb.snippets || key.code == KeyCode::Char('3') {
                 self.state.write().await.screen = Screen::Snippets;
+                self.view.status_message = None;
+                return Ok(None);
+            }
+            if key.code == KeyCode::Char('5') || key.code == KeyCode::F(5) {
+                // Fleet health matrix (#220).
+                self.state.write().await.screen = Screen::Fleet;
                 self.view.status_message = None;
                 return Ok(None);
             }
@@ -182,7 +190,8 @@ impl App {
                         Screen::Dashboard => Screen::FileManager,
                         Screen::DetailView => Screen::Dashboard, // Detail View → Dashboard
                         Screen::FileManager => Screen::Snippets,
-                        Screen::Snippets => Screen::Terminal,
+                        Screen::Snippets => Screen::Fleet,
+                        Screen::Fleet => Screen::Terminal,
                         Screen::Terminal => Screen::Dashboard, // unreachable here (handled above)
                     };
                     state.screen.clone()
@@ -219,6 +228,12 @@ impl App {
                     return Ok(None);
                 }
 
+                // Fleet screen: Esc returns to the dashboard (#220).
+                if matches!(screen, Screen::Fleet) {
+                    self.state.write().await.screen = Screen::Dashboard;
+                    return Ok(None);
+                }
+
                 // Otherwise, delegate to screen handler (e.g., DetailView can return to Dashboard)
                 return Ok(match screen {
                     Screen::Dashboard => ui::dashboard::handle_input(key, &mut self.view),
@@ -226,6 +241,7 @@ impl App {
                     Screen::Snippets => ui::snippets::handle_input(key, &mut self.view),
                     Screen::FileManager => ui::file_manager::handle_input(key, &mut self.view),
                     Screen::Terminal => None,
+                    Screen::Fleet => None, // unreachable: Esc handled above
                 });
             }
 
@@ -238,6 +254,7 @@ impl App {
                     Screen::FileManager => ui::file_manager::handle_input(key, &mut self.view),
                     // Terminal is handled at the very top of handle_key; unreachable here.
                     Screen::Terminal => None,
+                    Screen::Fleet => ui::fleet::handle_input(key, &mut self.view),
                 });
             }
         }

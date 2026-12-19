@@ -45,6 +45,10 @@ impl App {
                 self.handle_confirm_delete().await;
             }
 
+            // Fleet screen (#220): manual scan trigger and cancel.
+            AppAction::StartFleetScan => self.start_fleet_scan().await,
+            AppAction::CancelFleetScan => self.cancel_fleet_scan(),
+
             AppAction::ReloadHosts => {
                 let tx = self.core_tx.clone();
                 tokio::spawn(async move {
