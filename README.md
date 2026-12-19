@@ -23,6 +23,7 @@
 **[TUI version](#the-tui-version)** •
 **[Documentation](docs/README.md)** •
 **[User wiki](docs/wiki/Home.md)** •
+**[Enterprise roadmap](docs/wiki/Enterprise-Roadmap.md)** •
 **[Credits](#credits--upstream)**
 
 </div>
