@@ -17,26 +17,27 @@ This folder contains maintained project documentation and implementation notes. 
 
 Design documents are engineering records, not promises that every proposed or partially completed capability is production-ready. Confirm current implementation and open tracking issues before relying on a roadmap item.
 
-## Android support status (2026-12-18)
+## Android support status (2026-12-19)
 
 - **Distribution:** the tag workflow builds a V2-signed `arm64-v8a` release APK named `Valkyriessh(<version>).apk`. It is a sideload build, not a Play Store release.
 - **Validation:** CI proves the Android core cross-compile and builds the APK. Physical-device acceptance remains tracked under [#96](https://github.com/mwbreur/ValkyrieSSH/issues/96).
-- **Cloud sync:** manual preview, push and apply remain available. The periodic background-sync loop is an in-process task and is not a durable Android schedule; Android may suspend or kill it. See [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169).
+- **Cloud sync:** manual preview, push and apply remain available. On Android, sync rounds are now scheduled by the OS (WorkManager, network-gated) with a headless one-round worker, so background sync survives app kill and reboot once this ships in a release; physical-device proof is outstanding. See [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169) and tracking issue [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182).
 - **Vault:** the password-based encrypted file vault remains the source of truth/recovery path. The `DeviceVaultLayer` implementation exists, but app-shell JNI initialization, Keystore invalidation propagation and physical-device proof are still outstanding. Do not claim complete hardware-backed or biometric vault protection yet. See [#172](https://github.com/mwbreur/ValkyrieSSH/issues/172) and [the mobile roadmap](design/mobile-companion.md).
 
-## User wiki (wiki-ready pages)
+## User wiki
 
-The repository's GitHub Wiki feature is enabled, but the native wiki repository has not yet been initialized (GitHub returns 404 for `mwbreur/ValkyrieSSH.wiki`). To avoid leaving users without guides, a complete, version-controlled wiki page set is maintained in [`docs/wiki/`](wiki/Home.md):
+The native GitHub Wiki is initialized at [mwbreur/ValkyrieSSH/wiki](https://github.com/mwbreur/ValkyrieSSH/wiki) with a condensed user-facing guide set. The complete, version-controlled page set lives in [`docs/wiki/`](wiki/Home.md) and receives normal code review:
 
 - [Home](wiki/Home.md)
 - [Getting started](wiki/Getting-Started.md)
 - [SSH hosts and connections](wiki/SSH-Hosts-and-Connections.md)
+- [Fleet health scans](wiki/Fleet-Health.md)
 - [Security and credential vault](wiki/Security-and-Vault.md)
 - [Cloud configuration sync](wiki/Cloud-Sync.md)
 - [Android app](wiki/Android.md)
 - [Troubleshooting](wiki/Troubleshooting.md)
 
-These pages are ready to seed the native GitHub Wiki when it is initialized. They are kept in the main repository in the meantime, so they receive normal code review and version history. The available GitHub integration can update repository files but cannot create the first native Wiki page; therefore no claim is made that the separate GitHub Wiki has already been published.
+The two sets are not one-to-one: the native wiki carries a shorter tour (Home, Getting Started, Features & Workflows, Security & Vault, Troubleshooting), while `docs/wiki/` keeps the full per-topic pages including Android and cloud sync. Update both when user-visible features change.
 
 ## Documentation maintenance checklist
 

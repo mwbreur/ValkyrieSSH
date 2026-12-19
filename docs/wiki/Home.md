@@ -6,6 +6,7 @@ ValkyrieSSH is a Rust + Tauri SSH client and server manager with a desktop GUI a
 
 - [Getting started](Getting-Started.md) — install, import SSH hosts and make your first connection.
 - [SSH hosts and connections](SSH-Hosts-and-Connections.md) — OpenSSH config, host keys, keys, bastions and tunnels.
+- [Fleet health scans](Fleet-Health.md) — read-only multi-host health snapshots from the terminal app.
 - [Security and credential vault](Security-and-Vault.md) — trust prompts, encrypted local secrets and safe operation.
 - [Cloud configuration sync](Cloud-Sync.md) — optional Local/WebDAV sync, encryption, previews and restore history.
 - [Android](Android.md) — experimental sideload APK, known limitations and installation.
@@ -20,8 +21,8 @@ ValkyrieSSH is a Rust + Tauri SSH client and server manager with a desktop GUI a
 
 ## Important status note
 
-The Android app is experimental and distributed by sideloaded APK, not through Google Play. Physical-device validation, durable Android background sync and end-to-end Android Keystore integration remain incomplete. See [Android](Android.md) and [the mobile roadmap](../design/mobile-companion.md).
+The Android app is experimental and distributed by sideloaded APK, not through Google Play. Background-sync rounds are now scheduled by the OS (WorkManager) so sync survives app kill and reboot once this lands in a release, but physical-device validation and end-to-end Android Keystore integration remain incomplete. See [Android](Android.md), [Troubleshooting](Troubleshooting.md) and [the mobile roadmap](../design/mobile-companion.md).
 
 Cloud sync is opt-in. The vault master password, vault secrets, private keys and session data are not synced. See [Cloud sync](Cloud-Sync.md).
 
-This guide set is maintained in `docs/wiki/` because the repository's GitHub Wiki is enabled but has not yet been initialized. It can be copied into GitHub Wiki pages once that feature is initialized.
+This guide set is version-controlled in `docs/wiki/` and receives normal code review. The native GitHub Wiki is now initialized at [mwbreur/ValkyrieSSH/wiki](https://github.com/mwbreur/ValkyrieSSH/wiki) with a condensed, user-facing page set; this directory remains the complete source of record.

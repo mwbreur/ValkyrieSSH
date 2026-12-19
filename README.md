@@ -76,6 +76,9 @@ Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidi
 - **Historical metric charts (`1h` / `24h` / `7d`) & desktop alerts** with min/avg/max summaries, threshold bands, hysteresis, cooldown, recovery notifications, per-host mute, and a local alert history — zero telemetry or cloud upload.
 - **Flexible fleet organization:** clickable tag filter chips, **Online only** filter, hide/unhide individual hosts, host rename, multi-address IP failover (`addresses` fallback on connect errors), sorting, and drag-and-drop card ordering.
 
+### Fleet health snapshots (terminal app)
+- **Multi-host health scan:** press `5`/`F5`, then `r`, and every host in scope — the dashboard's tag filter decides scope — is probed and rendered as a status matrix; `Enter` drills into one host, `x` cancels an in-flight scan, `Esc` returns to the dashboard. Read-only by design: manual-run only, bounded fan-out with short probe timeouts, reusing the dashboard's warn/critical thresholds, and no command execution anywhere on this path. Approved multi-host actions and a GUI fleet matrix are tracked as follow-ups (#221).
+
 ### Split-pane terminals, reconnect & `tmux`
 Full GPU-accelerated (WebGL with automatic DOM fallback) PTY sessions with:
 - **Split-pane workspaces:** switch seamlessly between **1×1**, **1×2 (side-by-side)**, **2×1 (stacked)**, and **2×2 (grid)** layouts without dropping or reconnecting active sessions, with drag-to-resize dividers, per-pane host/tab pickers, and an opt-in **Broadcast input** toggle (off by default, with a prominent status banner when active).
