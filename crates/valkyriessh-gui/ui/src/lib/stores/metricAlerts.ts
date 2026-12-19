@@ -92,10 +92,21 @@ function parsePrefs(raw: unknown): AlertPrefs {
 }
 
 function readLocalPrefs(): AlertPrefs {
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem(PREFS_LOCAL_KEY);
-    return parsePrefs(raw ? JSON.parse(raw) : null);
+    raw = localStorage.getItem(PREFS_LOCAL_KEY);
   } catch {
+    // localStorage unavailable (non-browser context / hardened webview): documented
+    // no-op — defaults apply and nothing was ever stored to lose.
+    return { ...DEFAULT_PREFS };
+  }
+  if (raw === null) return { ...DEFAULT_PREFS };
+  try {
+    return parsePrefs(JSON.parse(raw));
+  } catch (e) {
+    // Issue #251: an unparseable mirror is a visible diagnostic, not a silent reset —
+    // the user should be able to tell "prefs were lost" from "prefs were never saved".
+    console.warn('metricAlerts: stored alert preferences are unreadable; using defaults', e);
     return { ...DEFAULT_PREFS };
   }
 }
@@ -109,13 +120,17 @@ function mirrorLocalPrefs(prefs: AlertPrefs): void {
 }
 
 async function persistPrefs(prefs: AlertPrefs): Promise<void> {
+  // Issue #251: split the two failure modes instead of one blanket catch. A module
+  // that cannot be imported means we are not under Tauri (documented no-op); a store
+  // that rejects is a real persistence loss and gets a visible diagnostic.
+  const storeModule = await import('@tauri-apps/plugin-store').catch(() => null);
+  if (!storeModule) return;
   try {
-    const { load } = await import('@tauri-apps/plugin-store');
-    const store = await load(STORE_FILE);
+    const store = await storeModule.load(STORE_FILE);
     await store.set(PREFS_STORE_KEY, prefs);
     await store.save();
-  } catch {
-    // Not under Tauri
+  } catch (e) {
+    console.warn('metricAlerts: alert preferences could not be saved', e);
   }
 }
 
@@ -162,15 +177,18 @@ function createAlertPrefs() {
       apply({ ...cur, mutedHosts: muted }, true);
     },
     async hydrate(): Promise<void> {
+      // Same split as persistPrefs (#251): absent module = not under Tauri (no-op),
+      // a rejecting store = visible diagnostic, current prefs stay untouched.
+      const storeModule = await import('@tauri-apps/plugin-store').catch(() => null);
+      if (!storeModule) return;
       try {
-        const { load } = await import('@tauri-apps/plugin-store');
-        const handle = await load(STORE_FILE);
+        const handle = await storeModule.load(STORE_FILE);
         const stored = await handle.get<unknown>(PREFS_STORE_KEY);
         if (stored !== undefined && stored !== null && !interacted) {
           apply(parsePrefs(stored), false);
         }
-      } catch {
-        // Not under Tauri
+      } catch (e) {
+        console.warn('metricAlerts: alert preferences could not be loaded from the store', e);
       }
     }
   };
