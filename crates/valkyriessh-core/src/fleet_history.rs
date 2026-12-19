@@ -267,6 +267,7 @@ mod tests {
     }
 
 
+    #[cfg(unix)]
     #[test]
     fn history_directory_and_file_are_private_on_unix() {
         use std::os::unix::fs::PermissionsExt;
@@ -313,7 +314,6 @@ mod tests {
         assert!(!remaining.iter().any(|entry| entry.hosts == vec!["oldest".to_string()]));
     }
 
-    #[cfg(unix)]
     #[test]
     fn disabled_flag_persists_nothing() {
         // record_fleet_op with enabled=false returns None without touching disk.
