@@ -248,6 +248,11 @@ jobs:
           -dontwarn androidx.work.**
           -dontwarn androidx.room.**
           -dontwarn androidx.sqlite.**
+          # JSR-305 annotations (javax.annotation.Nullable, concurrent.GuardedBy) are
+          # compile-only and absent from the runtime classpath by design, yet transitive
+          # deps reference them (com.google.crypto.tink via the security stack: 79+ contexts).
+          # R8 must not fail the release build on these — tag run 50535370586 proved it.
+          -dontwarn javax.annotation.**
           EOF
           grep -qF 'dev.valkyruessh.mobile' "$P" || { echo "keep-rules write failed"; exit 1; }
           echo "ProGuard keep rules written ($(grep -c '^-keep' "$P") keep lines)"
