@@ -49,6 +49,11 @@ impl App {
             AppAction::StartFleetScan => self.start_fleet_scan().await,
             AppAction::CancelFleetScan => self.cancel_fleet_scan(),
 
+            // Fleet operations (#222): preview → confirm → run/cancel.
+            AppAction::OpenFleetOpPreview => self.open_fleet_op_preview().await,
+            AppAction::ConfirmFleetOp => self.confirm_fleet_op().await,
+            AppAction::CancelFleetOp => self.cancel_fleet_op(),
+
             AppAction::ReloadHosts => {
                 let tx = self.core_tx.clone();
                 tokio::spawn(async move {

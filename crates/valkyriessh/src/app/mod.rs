@@ -163,6 +163,11 @@ pub struct AppState {
     pub fleet_checked_at: Option<String>,
     /// Whether a scan is in flight (drives the running banner).
     pub fleet_running: bool,
+    /// Latest completed fleet-operation report (#222); written by the background
+    /// op task, rendered on the fleet screen header.
+    pub fleet_op_report: Option<valkyriessh_core::ssh::fleet_ops::FleetOpReport>,
+    /// Label of the snippet that produced `fleet_op_report`.
+    pub fleet_op_label: Option<String>,
     /// Detected services per host.
     pub services: HashMap<String, Vec<valkyriessh_core::event::DetectedService>>,
     /// Status of each host's tunnel, keyed by `host.name`. No entry means none

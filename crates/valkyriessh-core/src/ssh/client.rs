@@ -628,7 +628,10 @@ mod tests {
             &FleetOpApproval::default(),
             "restart nginx",
         );
-        assert!(matches!(err, Err(MultiHostPolicyError::ApprovalRequired(_))));
+        assert!(matches!(
+            err,
+            Err(MultiHostPolicyError::ApprovalRequired(_))
+        ));
 
         // With the preview confirmed, a normal snippet on a dev host passes.
         let ok = check_fleet_op_approval(

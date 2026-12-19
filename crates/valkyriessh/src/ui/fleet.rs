@@ -3,18 +3,21 @@
 //! an optional drill-down pane. No commands are executed from this layer;
 //! scanning is triggered through [`AppAction`] so the app layer owns the SSH
 //! side.
+//! The #222 fleet-op preview popup follows the same rule: it renders the exact
+//! command and target list and emits actions — running stays in the app layer.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Row, Table},
+    widgets::{Block, Borders, Clear, Paragraph, Row, Table},
     Frame,
 };
 
-use crate::app::{fleet_targets, AppAction, AppState, ViewState};
+use crate::app::{fleet_targets, op_needs_stronger_confirm, AppAction, AppState, ViewState};
 use valkyriessh_core::ssh::fleet::{FleetReport, HostResult, HostState};
+use valkyriessh_core::ssh::fleet_ops::OpOutcome;
 
 use super::theme::threshold_color_with;
 
@@ -56,7 +59,7 @@ fn metric_span(value: Option<f64>, view: &ViewState) -> Span<'static> {
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .constraints([Constraint::Length(3), Constraint::Min(1)])
         .split(area);
 
     render_header(frame, outer[0], state, view);
@@ -81,6 +84,11 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState)
     if let (Some(da), Some(report)) = (detail_area, state.fleet_report.as_ref()) {
         render_detail(frame, da, report, view);
     }
+
+    // Fleet-op preview popup (#222) floats above everything while open.
+    if view.fleet_view.op_preview.is_some() {
+        render_op_preview(frame, area, state, view);
+    }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState) {
@@ -90,7 +98,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewSta
             .fg(view.theme.text_primary)
             .add_modifier(Modifier::BOLD),
     );
-    let lines = match (&state.fleet_report, state.fleet_running) {
+    let mut lines = match (&state.fleet_report, state.fleet_running) {
         (_, true) => vec![Line::from(vec![
             title,
             Span::styled(
@@ -147,6 +155,21 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewSta
             }
         }
     };
+    // Last-operation summary (#222): shown whenever an op finished, whether or
+    // not a scan has run yet — the header is the only persistent surface.
+    if let (Some(op_report), Some(label)) = (&state.fleet_op_report, &state.fleet_op_label) {
+        lines.push(Line::styled(
+            format!(
+                "last op: {} — {} ok · {} failed · {} cancelled ({:.1}s)",
+                trunc(label, 24),
+                op_report.count(OpOutcome::Completed),
+                op_report.count(OpOutcome::Failed),
+                op_report.count(OpOutcome::Cancelled),
+                op_report.elapsed.as_secs_f64()
+            ),
+            Style::default().fg(view.theme.text_muted),
+        ));
+    }
     frame.render_widget(Paragraph::new(lines), area);
 }
 
@@ -334,6 +357,54 @@ fn detail_lines(r: &HostResult, view: &ViewState) -> Vec<Line<'static>> {
 /// Key handling for the fleet screen. Selection moves unclamped (render clamps)
 /// because the row count lives in `AppState`, not the view.
 pub fn handle_input(key: KeyEvent, view: &mut ViewState) -> Option<AppAction> {
+    // Fleet-op preview popup (#222): while it is open, every key belongs to
+    // the popup — j/k switch snippets, y/Enter confirm (twice for risky),
+    // Esc/n backs out without running anything.
+    if view.fleet_view.op_preview.is_some() {
+        let mut close_popup = false;
+        let mut confirmed = false;
+        if let Some(preview) = view.fleet_view.op_preview.as_mut() {
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => {
+                    if !preview.entries.is_empty() {
+                        preview.selected = (preview.selected + 1) % preview.entries.len();
+                        preview.risk_acknowledged = false;
+                    }
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    if !preview.entries.is_empty() {
+                        preview.selected =
+                            (preview.selected + preview.entries.len() - 1) % preview.entries.len();
+                        preview.risk_acknowledged = false;
+                    }
+                }
+                KeyCode::Enter | KeyCode::Char('y') => {
+                    match preview.entries.get(preview.selected) {
+                        Some(entry)
+                            if op_needs_stronger_confirm(entry.risk, preview.risk_acknowledged) =>
+                        {
+                            preview.risk_acknowledged = true;
+                            view.status_message =
+                                Some("Risky snippet — press y again to confirm".to_string());
+                        }
+                        Some(_) => confirmed = true,
+                        None => close_popup = true,
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('n') => close_popup = true,
+                _ => {}
+            }
+        }
+        if close_popup {
+            view.fleet_view.op_preview = None;
+        }
+        return if confirmed {
+            Some(AppAction::ConfirmFleetOp)
+        } else {
+            None
+        };
+    }
+
     match key.code {
         KeyCode::Char('j') | KeyCode::Down => {
             view.fleet_view.selected = view.fleet_view.selected.saturating_add(1);
@@ -348,10 +419,92 @@ pub fn handle_input(key: KeyEvent, view: &mut ViewState) -> Option<AppAction> {
             None
         }
         KeyCode::Char('r') => Some(AppAction::StartFleetScan),
-        // `x` while idle is a no-op — the cancel handle only exists mid-scan.
-        KeyCode::Char('x') => Some(AppAction::CancelFleetScan),
+        // Open the fleet-op preview over the saved snippets (#222).
+        KeyCode::Char('o') => Some(AppAction::OpenFleetOpPreview),
+        // `x` cancels whatever fleet work is in flight — the operation first,
+        // then the scan. Idle it is a no-op: the handles only exist mid-run.
+        KeyCode::Char('x') => {
+            if view.fleet_view.op_cancel_tx.is_some() {
+                Some(AppAction::CancelFleetOp)
+            } else {
+                Some(AppAction::CancelFleetScan)
+            }
+        }
         _ => None,
     }
+}
+
+/// Centered preview→confirm popup (#222): the exact command, the exact target
+/// list and — for risky snippets — the state of the stronger confirmation.
+/// Pure rendering; nothing here can start an operation on its own.
+fn render_op_preview(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState) {
+    let preview = match view.fleet_view.op_preview.as_ref() {
+        Some(p) => p,
+        None => return,
+    };
+    let entry = match preview.entries.get(preview.selected) {
+        Some(e) => e,
+        None => return,
+    };
+    let targets = fleet_targets(&state.hosts, view.host_list.tag_filter.as_deref());
+
+    let width = ((area.width as u32 * 7 / 10).clamp(30, area.width as u32)) as u16;
+    let height = ((area.height as u32 * 3 / 5).clamp(8, area.height as u32)) as u16;
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+
+    let muted = Style::default().fg(view.theme.text_muted);
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("snippet  ", muted),
+            Span::styled(
+                trunc(&entry.name, width.saturating_sub(14) as usize),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("command  ", muted),
+            Span::raw(trunc(&entry.command, width.saturating_sub(12) as usize)),
+        ]),
+    ];
+    if entry.risk.is_risky() {
+        lines.push(Line::from(vec![
+            Span::styled("risk     ", muted),
+            Span::styled(
+                format!(
+                    "{:?} — {}",
+                    entry.risk,
+                    if preview.risk_acknowledged {
+                        "acknowledged"
+                    } else {
+                        "press y again to confirm"
+                    }
+                ),
+                Style::default().fg(view.theme.text_warning),
+            ),
+        ]));
+    }
+    let names: Vec<String> = targets.iter().map(|h| trunc(&h.name, 16)).collect();
+    lines.push(Line::from(vec![
+        Span::styled(format!("targets ({}) ", targets.len()), muted),
+        Span::raw(trunc(&names.join(", "), width.saturating_sub(14) as usize)),
+    ]));
+    lines.push(Line::styled(
+        "j/k switch · y run · Esc cancel",
+        Style::default().fg(view.theme.text_secondary),
+    ));
+
+    frame.render_widget(Clear, popup);
+    let block = Block::default().borders(Borders::ALL).title(format!(
+        " Run on fleet — {}/{} ",
+        preview.selected + 1,
+        preview.entries.len()
+    ));
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 #[cfg(test)]
@@ -517,5 +670,166 @@ mod tests {
         let text = grid_text(&draw(&idle, &ViewState::default()));
         assert!(text.contains("press r to scan"), "idle hint missing");
         assert!(text.contains("pending"), "idle rows missing");
+    }
+
+    use crossterm::event::KeyModifiers;
+
+    use crate::app::{FleetOpPreview, OpPreviewEntry};
+    use valkyriessh_core::config::snippets::SnippetRisk;
+    use valkyriessh_core::ssh::fleet_ops::{FleetOpReport, HostOpResult};
+
+    fn entry(name: &str, risk: SnippetRisk) -> OpPreviewEntry {
+        OpPreviewEntry {
+            name: name.to_string(),
+            command: format!("echo {name}"),
+            risk,
+        }
+    }
+
+    fn preview_with(entries: Vec<OpPreviewEntry>, selected: usize) -> FleetOpPreview {
+        FleetOpPreview {
+            entries,
+            selected,
+            risk_acknowledged: false,
+        }
+    }
+
+    #[test]
+    fn preview_popup_shows_exact_command_targets_and_risk_warning() {
+        let mut state = AppState::default();
+        state.hosts.push(Host {
+            name: "web-1".to_string(),
+            ..Default::default()
+        });
+        state.hosts.push(Host {
+            name: "db-1".to_string(),
+            ..Default::default()
+        });
+        let mut view = ViewState::default();
+        view.fleet_view.op_preview = Some(preview_with(
+            vec![entry("reboot", SnippetRisk::Privileged)],
+            0,
+        ));
+        let text = grid_text(&draw(&state, &view));
+        assert!(
+            text.contains("echo reboot"),
+            "exact command missing:\n{text}"
+        );
+        assert!(
+            text.contains("web-1") && text.contains("db-1"),
+            "target list missing:\n{text}"
+        );
+        assert!(
+            text.contains("press y again to confirm"),
+            "risk warning missing:\n{text}"
+        );
+    }
+
+    #[test]
+    fn risky_op_needs_a_second_press_and_confirming_fires_the_action() {
+        let mut view = ViewState::default();
+        view.fleet_view.op_preview = Some(preview_with(
+            vec![
+                entry("uptime", SnippetRisk::Low),
+                entry("reboot", SnippetRisk::Privileged),
+            ],
+            1,
+        ));
+        // First press acknowledges; nothing runs yet.
+        let act = handle_input(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            &mut view,
+        );
+        assert!(act.is_none(), "first press must not confirm a risky op");
+        assert!(
+            view.fleet_view
+                .op_preview
+                .as_ref()
+                .unwrap()
+                .risk_acknowledged
+        );
+        // Second press confirms.
+        let act = handle_input(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            &mut view,
+        );
+        assert!(matches!(act, Some(AppAction::ConfirmFleetOp)));
+    }
+
+    #[test]
+    fn low_risk_op_confirms_immediately_and_cycling_wraps_resetting_ack() {
+        let mut view = ViewState::default();
+        view.fleet_view.op_preview = Some(preview_with(vec![entry("uptime", SnippetRisk::Low)], 0));
+        let act = handle_input(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            &mut view,
+        );
+        assert!(matches!(act, Some(AppAction::ConfirmFleetOp)));
+
+        // j/k wrap in both directions and reset any acknowledgement.
+        let mut view = ViewState::default();
+        view.fleet_view.op_preview = Some(preview_with(
+            vec![
+                entry("a", SnippetRisk::Low),
+                entry("b", SnippetRisk::Privileged),
+            ],
+            1,
+        ));
+        view.fleet_view
+            .op_preview
+            .as_mut()
+            .unwrap()
+            .risk_acknowledged = true;
+        handle_input(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &mut view,
+        );
+        let preview = view.fleet_view.op_preview.as_ref().unwrap();
+        assert_eq!(preview.selected, 0);
+        assert!(
+            !preview.risk_acknowledged,
+            "switching entries must reset the ack"
+        );
+        handle_input(
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            &mut view,
+        );
+        assert_eq!(view.fleet_view.op_preview.as_ref().unwrap().selected, 1);
+    }
+
+    #[test]
+    fn header_reports_the_last_operation_summary() {
+        let state = AppState {
+            fleet_op_report: Some(FleetOpReport {
+                elapsed: Duration::from_millis(900),
+                results: vec![
+                    HostOpResult {
+                        name: "web-1".to_string(),
+                        outcome: OpOutcome::Completed,
+                        output: String::new(),
+                        exit_status: Some(0),
+                        error: None,
+                    },
+                    HostOpResult {
+                        name: "db-1".to_string(),
+                        outcome: OpOutcome::Failed,
+                        output: String::new(),
+                        exit_status: None,
+                        error: Some("timeout".to_string()),
+                    },
+                ],
+            }),
+            fleet_op_label: Some("uptime".to_string()),
+            ..Default::default()
+        };
+        let text = grid_text(&draw(&state, &ViewState::default()));
+        assert!(
+            text.contains("last op: uptime"),
+            "op summary missing:\n{text}"
+        );
+        assert!(
+            text.contains("1 ok · 1 failed · 0 cancelled"),
+            "counts wrong:\n{text}"
+        );
     }
 }

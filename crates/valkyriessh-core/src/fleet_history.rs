@@ -45,8 +45,7 @@ pub struct FleetOpHistoryEntry {
 
 /// Platform default history directory: `<app config>/fleet/ops-history`.
 pub fn fleet_history_dir() -> Option<PathBuf> {
-    crate::utils::platform::app_config_dir()
-        .map(|d| d.join("fleet").join(HISTORY_DIR_NAME))
+    crate::utils::platform::app_config_dir().map(|d| d.join("fleet").join(HISTORY_DIR_NAME))
 }
 
 /// Redact and cap one output excerpt. Applied by [`record_entry`]; safe to call
@@ -83,7 +82,11 @@ fn atomic_write_json(path: &Path, value: &serde_json::Value) -> io::Result<()> {
 pub fn record_entry(dir: &Path, entry: &FleetOpHistoryEntry) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let stamped = FleetOpHistoryEntry {
-        timestamp_unix: if entry.timestamp_unix == 0 { now_unix() } else { entry.timestamp_unix },
+        timestamp_unix: if entry.timestamp_unix == 0 {
+            now_unix()
+        } else {
+            entry.timestamp_unix
+        },
         op_label: entry.op_label.clone(),
         hosts: entry.hosts.clone(),
         completed: entry.completed,
@@ -102,7 +105,10 @@ pub fn record_entry(dir: &Path, entry: &FleetOpHistoryEntry) -> io::Result<PathB
         .unwrap_or(0);
     let name = format!("{}-{:09}.json", stamped.timestamp_unix, nanos);
     let path = dir.join(name);
-    atomic_write_json(&path, &serde_json::to_value(&stamped).expect("entry serializes"))?;
+    atomic_write_json(
+        &path,
+        &serde_json::to_value(&stamped).expect("entry serializes"),
+    )?;
     Ok(path)
 }
 
@@ -127,7 +133,7 @@ pub fn list_history(dir: &Path) -> Vec<FleetOpHistoryEntry> {
             None => continue,
         }
     }
-    entries.sort_by(|a, b| b.1.timestamp_unix.cmp(&a.1.timestamp_unix));
+    entries.sort_by_key(|e| std::cmp::Reverse(e.1.timestamp_unix));
     entries.into_iter().map(|(_, e)| e).collect()
 }
 

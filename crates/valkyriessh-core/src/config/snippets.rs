@@ -154,9 +154,7 @@ mod tests {
             params: Some(vec!["target".into()]),
             risk: Some(SnippetRisk::Destructive),
         };
-        let file = SnippetsFile {
-            snippets: vec![s],
-        };
+        let file = SnippetsFile { snippets: vec![s] };
         let written = toml::to_string(&file).expect("serialize");
         assert!(written.contains("destructive"), "{written}");
         let back: SnippetsFile = toml::from_str(&written).expect("deserialize");

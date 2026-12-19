@@ -88,10 +88,7 @@ pub struct FleetOpReport {
 
 impl FleetOpReport {
     pub fn count(&self, outcome: OpOutcome) -> usize {
-        self.results
-            .iter()
-            .filter(|r| r.outcome == outcome)
-            .count()
+        self.results.iter().filter(|r| r.outcome == outcome).count()
     }
 
     /// Names of hosts whose command ran to completion — the "completed" half
@@ -169,8 +166,13 @@ pub async fn run_fleet_op_streaming(
     approval: &FleetOpApproval,
     opts: &FleetOpOptions,
     cancel: watch::Receiver<bool>,
-) -> Result<(mpsc::Receiver<FleetOpEvent>, tokio::task::JoinHandle<FleetOpReport>), MultiHostPolicyError>
-{
+) -> Result<
+    (
+        mpsc::Receiver<FleetOpEvent>,
+        tokio::task::JoinHandle<FleetOpReport>,
+    ),
+    MultiHostPolicyError,
+> {
     // Enforce approval before anything else — a denied op never connects.
     check_fleet_op_approval(hosts, risk, approval, command)?;
 
@@ -191,17 +193,11 @@ pub async fn run_fleet_op_streaming(
             cancel_bridge(&bridge_rx, bridge_flag).await;
         });
 
-        op_run(
-            hosts,
-            &opts,
-            cancel,
-            Some(tx),
-            move |host: Host| {
-                let cmd = command.clone();
-                let flag = Arc::clone(&cancel_flag);
-                async move { exec_on_host(host, &cmd, flag).await }
-            },
-        )
+        op_run(hosts, &opts, cancel, Some(tx), move |host: Host| {
+            let cmd = command.clone();
+            let flag = Arc::clone(&cancel_flag);
+            async move { exec_on_host(host, &cmd, flag).await }
+        })
         .await
     });
     Ok((rx, handle))
@@ -235,17 +231,11 @@ async fn op(
     // Own the command so the worker closure is 'static (the orchestrator may
     // outlive this call's borrows via the spawned tasks).
     let command = command.to_string();
-    Ok(op_run(
-        hosts,
-        opts,
-        cancel,
-        Some(tx),
-        move |host: Host| {
-            let cmd = command.clone();
-            let flag = Arc::clone(&cancel_flag);
-            async move { exec_on_host(host, &cmd, flag).await }
-        },
-    )
+    Ok(op_run(hosts, opts, cancel, Some(tx), move |host: Host| {
+        let cmd = command.clone();
+        let flag = Arc::clone(&cancel_flag);
+        async move { exec_on_host(host, &cmd, flag).await }
+    })
     .await)
 }
 
@@ -517,7 +507,11 @@ mod tests {
         .await;
 
         assert_eq!(report.count(OpOutcome::Completed), 2);
-        let bad = report.results.iter().find(|r| r.name == "bad").expect("bad row");
+        let bad = report
+            .results
+            .iter()
+            .find(|r| r.name == "bad")
+            .expect("bad row");
         assert_eq!(bad.outcome, OpOutcome::Failed);
         assert_eq!(bad.error.as_deref(), Some("command exploded"));
     }
@@ -540,10 +534,11 @@ mod tests {
         .await;
 
         assert_eq!(report.results.len(), 2);
-        let boom = report
-            .results
-            .iter()
-            .find(|r| r.error.as_ref().is_some_and(|e| e.contains("op task failed")));
+        let boom = report.results.iter().find(|r| {
+            r.error
+                .as_ref()
+                .is_some_and(|e| e.contains("op task failed"))
+        });
         assert!(boom.is_some(), "the panicked host still gets a row");
         assert_eq!(report.count(OpOutcome::Completed), 1);
     }
@@ -555,23 +550,24 @@ mod tests {
             max_concurrent: 2,
             per_host_timeout: Duration::from_secs(5),
         };
-        let report = op_run(
-            hosts,
-            &opts,
-            quiet_watch(),
-            None,
-            |h: Host| async move {
-                if h.name == "slow" {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                }
-                completed(&h, "done")
-            },
-        )
+        let report = op_run(hosts, &opts, quiet_watch(), None, |h: Host| async move {
+            if h.name == "slow" {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            completed(&h, "done")
+        })
         .await;
 
-        let slow = report.results.iter().find(|r| r.name == "slow").expect("slow row");
+        let slow = report
+            .results
+            .iter()
+            .find(|r| r.name == "slow")
+            .expect("slow row");
         assert_eq!(slow.outcome, OpOutcome::Failed);
-        assert!(slow.error.as_deref().is_some_and(|e| e.contains("no answer within 5s")));
+        assert!(slow
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("no answer within 5s")));
         assert_eq!(report.count(OpOutcome::Completed), 1);
     }
 
@@ -582,9 +578,15 @@ mod tests {
         let hosts: Vec<Host> = (0..3).map(|i| host(&format!("x{i}"))).collect();
         let (tx, rx) = watch::channel(false);
         tx.send(true).unwrap();
-        let report = op_run(hosts, &FleetOpOptions::default(), rx, None, |_h: Host| async move {
-            panic!("must not run once cancelled");
-        })
+        let report = op_run(
+            hosts,
+            &FleetOpOptions::default(),
+            rx,
+            None,
+            |_h: Host| async move {
+                panic!("must not run once cancelled");
+            },
+        )
         .await;
 
         assert_eq!(report.count(OpOutcome::Cancelled), 3);
@@ -657,7 +659,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(err, MultiHostPolicyError::RiskyConfirmationRequired(_)));
+        assert!(matches!(
+            err,
+            MultiHostPolicyError::RiskyConfirmationRequired(_)
+        ));
     }
 
     #[tokio::test]

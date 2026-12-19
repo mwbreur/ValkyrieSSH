@@ -77,6 +77,10 @@ pub struct SnippetForm {
     /// Parallel to `SNIPPET_FORM_FIELD_LABELS`.
     pub fields: Vec<FormField>,
     pub focused_field: usize,
+    /// Risk classification passthrough (#222): the form does not edit it yet
+    /// (the GUI follow-up exposes it), but editing a snippet must never erase
+    /// a risk tag set in the file.
+    pub risk: Option<valkyriessh_core::config::snippets::SnippetRisk>,
 }
 
 impl SnippetForm {
@@ -88,6 +92,7 @@ impl SnippetForm {
                 .map(|_| FormField::default())
                 .collect(),
             focused_field: 0,
+            risk: None,
         }
     }
 
@@ -103,6 +108,7 @@ impl SnippetForm {
         form.fields[3] = FormField::with_value(s.host.as_deref().unwrap_or(""));
         form.fields[4] = FormField::with_value(s.tags.as_deref().unwrap_or(&[]).join(", "));
         form.fields[5] = FormField::with_value(s.params.as_deref().unwrap_or(&[]).join(", "));
+        form.risk = s.risk;
         form
     }
 
@@ -164,6 +170,7 @@ impl SnippetForm {
             } else {
                 Some(params)
             },
+            risk: self.risk,
         })
     }
 
@@ -731,6 +738,7 @@ mod tests {
                 Some(tags.iter().map(|t| t.to_string()).collect())
             },
             params: None,
+            risk: None,
         }
     }
 
