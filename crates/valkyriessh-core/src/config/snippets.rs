@@ -23,8 +23,10 @@ pub enum SnippetScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SnippetRisk {
-    /// Routine, non-destructive command (default for legacy entries).
+    /// Legacy or not-yet-reviewed command; requires stronger confirmation.
     #[default]
+    Unclassified,
+    /// Routine, explicitly classified non-destructive command.
     Low,
     /// State-changing but recoverable (e.g. restarting a service).
     Normal,
@@ -38,7 +40,7 @@ impl SnippetRisk {
     /// True when fleet operations must demand the stronger separate
     /// confirmation (#222): destructive or privileged commands only.
     pub fn is_risky(self) -> bool {
-        matches!(self, Self::Destructive | Self::Privileged)
+        matches!(self, Self::Unclassified | Self::Destructive | Self::Privileged)
     }
 }
 
@@ -64,9 +66,9 @@ pub struct Snippet {
 
 impl Snippet {
     /// Effective risk classification; entries without the field behave like
-    /// [`SnippetRisk::Low`].
+    /// [`SnippetRisk::Unclassified`].
     pub fn risk_level(&self) -> SnippetRisk {
-        self.risk.unwrap_or(SnippetRisk::Low)
+        self.risk.unwrap_or(SnippetRisk::Unclassified)
     }
 
     /// True when fleet operations must demand the stronger separate
@@ -129,18 +131,17 @@ pub fn save_snippets(snippets: &[Snippet]) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    /// Entries written before the risk field existed must parse unchanged and
-    /// behave like low-risk routine commands (#222 serde default).
+    /// Legacy entries remain readable but are not silently trusted as low risk.
     #[test]
-    fn legacy_entries_parse_as_low_risk() {
+    fn legacy_entries_require_stronger_confirmation_until_classified() {
         let file: SnippetsFile = toml::from_str(
             "[[snippets]]\nname = \"disk\"\ncommand = \"df -h\"\nscope = \"global\"\n",
         )
         .expect("a legacy entry must still parse");
         let s = &file.snippets[0];
         assert_eq!(s.risk, None);
-        assert_eq!(s.risk_level(), SnippetRisk::Low);
-        assert!(!s.is_risky());
+        assert_eq!(s.risk_level(), SnippetRisk::Unclassified);
+        assert!(s.is_risky());
     }
 
     #[test]
@@ -181,10 +182,11 @@ mod tests {
 
     #[test]
     fn only_destructive_and_privileged_count_as_risky() {
+        assert!(SnippetRisk::Unclassified.is_risky());
         assert!(!SnippetRisk::Low.is_risky());
         assert!(!SnippetRisk::Normal.is_risky());
         assert!(SnippetRisk::Destructive.is_risky());
         assert!(SnippetRisk::Privileged.is_risky());
-        assert_eq!(SnippetRisk::default(), SnippetRisk::Low);
+        assert_eq!(SnippetRisk::default(), SnippetRisk::Unclassified);
     }
 }
