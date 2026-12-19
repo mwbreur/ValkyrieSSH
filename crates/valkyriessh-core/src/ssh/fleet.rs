@@ -152,52 +152,59 @@ where
 {
     let started = Instant::now();
     let sem = Arc::new(Semaphore::new(opts.max_concurrent.max(1)));
-    let mut handles: Vec<JoinHandle<HostResult>> = Vec::with_capacity(hosts.len());
+    // Each handle carries its slot's host name (#254): a panicked worker's
+    // JoinError carries no identity, so the fallback row needs it out-of-band.
+    let mut handles: Vec<(String, JoinHandle<HostResult>)> = Vec::with_capacity(hosts.len());
 
     for host in hosts {
+        let slot_name = host.name.clone();
         let sem = Arc::clone(&sem);
         let worker = worker.clone();
         let cancel = cancel.clone();
         let timeout = opts.per_host_timeout;
-        handles.push(tokio::spawn(async move {
-            let name = host.name.clone();
+        handles.push((
+            slot_name,
+            tokio::spawn(async move {
+                let name = host.name.clone();
 
-            // Wait for a concurrency slot, honouring cancellation while queued.
-            // `biased` polls the cancel branch first: a fired cancel deterministically
-            // beats a free permit instead of racing select!'s random order.
-            let permit = tokio::select! {
-                biased;
-                _ = cancel_fired(&cancel) => None,
-                acquired = sem.clone().acquire_owned() => acquired.ok(),
-            };
-            let Some(_permit) = permit else {
-                return dropped_result(&name, HostState::Cancelled, None);
-            };
+                // Wait for a concurrency slot, honouring cancellation while queued.
+                // `biased` polls the cancel branch first: a fired cancel deterministically
+                // beats a free permit instead of racing select!'s random order.
+                let permit = tokio::select! {
+                    biased;
+                    _ = cancel_fired(&cancel) => None,
+                    acquired = sem.clone().acquire_owned() => acquired.ok(),
+                };
+                let Some(_permit) = permit else {
+                    return dropped_result(&name, HostState::Cancelled, None);
+                };
 
-            // Probe with a hard per-host timeout; cancellation drops the session.
-            tokio::select! {
-                biased;
-                _ = cancel_fired(&cancel) => dropped_result(&name, HostState::Cancelled, None),
-                outcome = tokio::time::timeout(timeout, worker(host)) => match outcome {
-                    Ok(result) => result,
-                    Err(_) => dropped_result(
-                        &name,
-                        HostState::Unreachable,
-                        Some(format!("no answer within {}s", timeout.as_secs())),
-                    ),
-                },
-            }
-        }));
+                // Probe with a hard per-host timeout; cancellation drops the session.
+                tokio::select! {
+                    biased;
+                    _ = cancel_fired(&cancel) => dropped_result(&name, HostState::Cancelled, None),
+                    outcome = tokio::time::timeout(timeout, worker(host)) => match outcome {
+                        Ok(result) => result,
+                        Err(_) => dropped_result(
+                            &name,
+                            HostState::Unreachable,
+                            Some(format!("no answer within {}s", timeout.as_secs())),
+                        ),
+                    },
+                }
+            }),
+        ));
     }
 
     let mut results = Vec::with_capacity(handles.len());
-    for handle in handles {
+    for (name, handle) in handles {
         match handle.await {
             Ok(result) => results.push(result),
             // A panicked worker must not sink the scan (failure isolation).
-            // JoinError carries no host name; report it against its slot.
+            // The slot name rode alongside the handle, so the fallback row
+            // still identifies the affected host (#254).
             Err(join_err) => results.push(HostResult {
-                name: String::new(),
+                name,
                 state: HostState::Unreachable,
                 snapshot: None,
                 error: Some(format!("scan task failed: {join_err}")),
@@ -504,12 +511,23 @@ mod tests {
             .iter()
             .filter(|r| r.state == HostState::Healthy)
             .count();
+        assert_eq!(ok, 2);
+        // #254: the failed row names the panicking host, in request order —
+        // an empty-name fallback used to break attribution.
+        assert_eq!(names(&report), vec!["p0", "p1", "p2"]);
         let bad = report
             .results
             .iter()
-            .filter(|r| r.state == HostState::Unreachable)
-            .count();
-        assert_eq!((ok, bad), (2, 1));
+            .find(|r| r.state == HostState::Unreachable)
+            .expect("panicked host keeps its row");
+        assert_eq!(bad.name, "p1");
+        assert!(
+            bad.error
+                .as_deref()
+                .is_some_and(|e| e.contains("scan task failed")),
+            "failure reads as a task failure: {:?}",
+            bad.error
+        );
     }
 
     // --- per-host timeout fires and isolates ---------------------------------
