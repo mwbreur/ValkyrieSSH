@@ -73,6 +73,13 @@ jobs:
           restore-keys: |
             macos-all-cargo-
 
+      # Same disk-headroom + evidence capture as the CI macOS leg (#192): this job
+      # is the heaviest on the runner — two release targets, node_modules, tauri-cli
+      # and two bundle trees — so reclaim before any build starts.
+      - name: Reclaim macOS runner disk space (#192)
+        shell: bash
+        run: bash scripts/macos-runner-reclaim.sh
+
       - name: Build TUI binaries (arm64 + x86_64)
         run: |
           mkdir -p artifacts

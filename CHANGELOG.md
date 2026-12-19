@@ -9,6 +9,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+- **CI no longer gates pull requests on the flaky macOS leg** — `macos-latest` dies intermittently around the 16-minute mark without uploading logs, and as a required status check that flake blocked merges (#192). Pull-request runs now build on ubuntu + windows only; pushes to main and the weekly schedule keep the macOS leg for visibility without gating anything. Both macOS jobs reclaim runner disk space and print `sw_vers`/`df` facts before building, so any future failure leaves evidence behind, and `Build & Test (macos-latest)` was removed from main's required status checks.
+
 ### Documentation
 - Add ADR-001 recording the proposed enterprise control-plane decisions — versioned HTTPS API boundary, metadata-only data ownership with credential references (server-side encrypted envelopes deferred until a reviewed provider integration), OIDC/device/rotation lifecycle, default-deny RBAC enforcement points, signed policy bundles with fail-closed offline defaults, a PostgreSQL evaluation with migration and backup/restore targets, and an abuse-case matrix covering compromised client, stolen device, malicious tenant admin, stale policy, revoked user, sync conflicts and control-plane outage (#230). Add a GUI information-architecture specification mapping the proposed sections to shipped surfaces (dashboard, split-pane workspaces, fleet matrix, SFTP, snippets, command palette), with explicit enterprise-gating rules and no placeholder screens (#240).
 
