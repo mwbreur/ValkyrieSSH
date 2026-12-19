@@ -17,7 +17,14 @@ libc = "0.2"
 # SSH. The ring backend, not aws-lc-rs: aws-lc-sys needs cmake and NASM on
 # Windows. flate2 keeps zlib compression.
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
-russh-sftp = "2.0"
+# Handle recycling (#264): in 2.x close_nowait() only sends CLOSE — the client-side
+# handle counter is never decremented (verified: no decrement site exists anywhere in
+# 2.4.0), so recursive copies die with "Limit exceeded: handle limit reached" once the
+# server's limits@openssh.com cap is hit (upstream AspectUnk/russh-sftp#98). Fixed by
+# 3.x, where close_nowait() decrements via fetch_update(checked_sub(1)); 4.0 additionally
+# closes dir handles on readdir errors (#114). The crate has no russh library dependency,
+# so this stays decoupled from russh above.
+russh-sftp = "4.0"
 
 # Serialization
 serde = { workspace = true }
