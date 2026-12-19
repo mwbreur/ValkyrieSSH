@@ -14,6 +14,7 @@ This folder contains maintained project documentation and implementation notes. 
 - [Cloud sync design](design/cloud-sync.md) — data allowlist, encryption, transports, merge rules and preview/apply semantics.
 - [Mobile companion roadmap](design/mobile-companion.md) — Android feasibility gates, platform integration and remaining device validation.
 - [Sudo autofill design](design/sudo-autofill.md) — security constraints and implementation plan.
+- [Enterprise architecture and delivery plan](design/enterprise-architecture.md) — proposed self-hosted control plane, trust boundaries, identity, RBAC, audit, policy, fleet governance and release gates. This is a plan, not an implementation claim.
 
 Design documents are engineering records, not promises that every proposed or partially completed capability is production-ready. Confirm current implementation and open tracking issues before relying on a roadmap item.
 
