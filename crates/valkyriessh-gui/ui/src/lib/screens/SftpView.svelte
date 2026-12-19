@@ -55,8 +55,10 @@
     localPrepareExternalEdit,
     sftpPrepareExternalEdit,
     sftpOpenExternalEditor,
-    sftpRemoveTempFile
+    sftpRemoveTempFile,
+    sftpStatTempFile
   } from '#lib/ipc/commands';
+  import { decidePoll, POLL_INTERVAL_MS, type EditorTempStat } from '#lib/externalEditPoll';
 
   import FileEditor from './FileEditor.svelte';
   import SftpSyncModal from './SftpSyncModal.svelte';
@@ -114,6 +116,8 @@
   let externalEdit = $state<{ side: PaneSide; path: string; tempPath: string; queued?: boolean } | null>(null);
   let pendingUploadTemp = $state<string | null>(null);
   let uploadPrompt = $state<{  side: PaneSide;  path: string;  tempPath: string;} | null>(null);
+  // issue 250: timer of the detached-editor completion poll — plain let, never rendered.
+  let externalEditPollTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Queued mutations, dispatched one at a time (see the pump effect). The core's SFTP
   // command channel is bounded and drops on overflow, so a large batch fired at once
@@ -475,6 +479,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    stopExternalEditPoll();
     if (backendId != null) {
       void sftpClose(backendId).catch(() => {});
       sftp.remove(backendId);
@@ -536,29 +541,25 @@
     externalEdit = null;
 
     void (async () => {
-      const modified = await sftpOpenExternalEditor(
+      const outcome = await sftpOpenExternalEditor(
         pending.tempPath,
         generalConfigStore.value?.externalEditor ?? "vim",
       );
 
-      if (!modified) {
+      // issue 250: a terminal emulator's exit is not edit completion — poll the temp file
+      // until the editor closes it, then offer apply/discard like any finished edit.
+      if (outcome === "launchedDetached") {
+        pollExternalEditClosed(pending.side, pending.path, pending.tempPath);
+        return;
+      }
+
+      if (outcome === "failed") {
         await sftpRemoveTempFile(pending.tempPath);
         infoPrompt = "The file was closed without any modifications.";
         return;
       }
 
-      const prompt = {
-        side: pending.side,
-        path: pending.path,
-        tempPath: pending.tempPath,
-      };
-
-      if (generalConfigStore.value?.autoUploadExternal) {
-        uploadPrompt = prompt;
-        await uploadExternalEdit();
-      } else {
-        uploadPrompt = prompt;
-      }
+      await offerExternalEditCompletion(pending.side, pending.path, pending.tempPath);
     })();
   });
 
@@ -997,25 +998,21 @@ async function openExternalEditor(): Promise<void> {
 
   // Local: open immediately
   const editor = generalConfigStore.value?.externalEditor ?? "vim";
-  const modified = await sftpOpenExternalEditor(tempPath, editor);
+  const outcome = await sftpOpenExternalEditor(tempPath, editor);
 
-  if (!modified) {
+  // issue 250: a detached terminal editor keeps editing after the launcher exits — poll
+  // its temp file instead of uploading/deleting under the still-open editor.
+  if (outcome === "launchedDetached") {
+    pollExternalEditClosed(side, entry.path, tempPath);
+    return;
+  }
+
+  if (outcome === "failed") {
     await sftpRemoveTempFile(tempPath);
     return;
   }
 
-  const prompt = {
-    side,
-    path: entry.path,
-    tempPath,
-  };
-
-  if (generalConfigStore.value?.autoUploadExternal) {
-    uploadPrompt = prompt;
-    await uploadExternalEdit();
-  } else {
-    uploadPrompt = prompt;
-  }
+  await offerExternalEditCompletion(side, entry.path, tempPath);
 }
 
 async function discardExternalEdit(): Promise<void> {
@@ -1077,6 +1074,70 @@ async function uploadExternalEdit(): Promise<void> {
 }
 
 
+
+  // Offer a finished edit through the existing confirmation flow: apply right away
+  // when auto-upload is on, otherwise raise the upload prompt. Unchanged from the
+  // blocking-editor path — detached launches (issue 250) now reach it via the poll below.
+  async function offerExternalEditCompletion(
+    side: PaneSide,
+    path: string,
+    tempPath: string
+  ): Promise<void> {
+    const prompt = { side, path, tempPath };
+    if (generalConfigStore.value?.autoUploadExternal) {
+      uploadPrompt = prompt;
+      await uploadExternalEdit();
+    } else {
+      uploadPrompt = prompt;
+    }
+  }
+
+  function stopExternalEditPoll(): void {
+    if (externalEditPollTimer !== null) {
+      clearTimeout(externalEditPollTimer);
+      externalEditPollTimer = null;
+    }
+  }
+
+  // issue 250: watch the editor's temp file until it disappears — the only completion
+  // signal that survives a detached launch. While polling, the temp is neither
+  // uploaded nor deleted, so edits made in the still-open editor are preserved;
+  // the decision logic lives in lib/externalEditPoll (pure, unit-tested).
+  function pollExternalEditClosed(
+    side: PaneSide,
+    path: string,
+    tempPath: string
+  ): void {
+    stopExternalEditPoll();
+    const startedAt = Date.now();
+    let everObserved = false;
+
+    const tick = async (): Promise<void> => {
+      externalEditPollTimer = null;
+      if (destroyed) return;
+
+      let sample: EditorTempStat | null = null;
+      try {
+        sample = await sftpStatTempFile(tempPath);
+      } catch {
+        // Transient IPC failure — keep polling; never end the watch on an error.
+      }
+      if (destroyed) return;
+      if (sample !== null && sample.exists) everObserved = true;
+
+      if (decidePoll(sample, everObserved, Date.now() - startedAt) === "editor-closed") {
+        void offerExternalEditCompletion(side, path, tempPath);
+        return;
+      }
+      externalEditPollTimer = setTimeout(() => {
+        void tick();
+      }, POLL_INTERVAL_MS);
+    };
+
+    externalEditPollTimer = setTimeout(() => {
+      void tick();
+    }, POLL_INTERVAL_MS);
+  }
 
   function runSyncPlan(direction: 'localToRemote' | 'remoteToLocal', relativePaths: string[]): void {
     const id = backendId;
