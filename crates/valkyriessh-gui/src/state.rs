@@ -22,6 +22,7 @@ use valkyriessh_core::ssh::transfer_queue::{
 use valkyriessh_core::ssh::tunnel::TunnelManager;
 
 use crate::dto::{HostDto, TerminalBytes, TunnelStatusDto};
+use crate::error::CommandError;
 
 /// Metric poll cadence. Mirrors the TUI's fixed interval; a configurable refresh
 /// interval lands with settings in Stage 4.3 (tech-gui.md §4.3).
@@ -682,8 +683,12 @@ impl GuiState {
 
     /// Resolve a public id to its live PTY inner id and run `f` on the manager. The
     /// un-nested lock order (sessions dropped before pty is taken) lives here alone so
-    /// write/resize can't drift apart. Unknown/closed ids are a no-op.
-    fn on_pty_inner(&self, public: SessionId, f: impl FnOnce(&mut PtyManager, SessionId)) {
+    /// write/resize can't drift apart. Unknown/closed ids are a no-op: `None`.
+    fn on_pty_inner<T>(
+        &self,
+        public: SessionId,
+        f: impl FnOnce(&mut PtyManager, SessionId) -> T,
+    ) -> Option<T> {
         let inner = self
             .sessions
             .lock()
@@ -694,22 +699,38 @@ impl GuiState {
                 .pty
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            f(&mut pty, inner);
+            Some(f(&mut pty, inner))
+        } else {
+            None
         }
     }
 
-    /// Forward keystrokes to a terminal. Unknown/closed ids are a no-op.
-    pub fn write_terminal(&self, public: SessionId, data: &[u8]) {
-        self.on_pty_inner(public, |pty, inner| {
-            let _ = pty.write(inner, data);
-        });
+    /// Forward keystrokes to a terminal. Unknown/closed ids are a no-op; a live
+    /// session whose control task is gone surfaces the failure (#251) instead
+    /// of dropping keystrokes silently.
+    pub fn write_terminal(&self, public: SessionId, data: &[u8]) -> Result<(), CommandError> {
+        match self.on_pty_inner(public, |pty, inner| pty.write(inner, data)) {
+            Some(Err(e)) => Err(CommandError {
+                message: format!("terminal write failed for session {public}: {e}"),
+            }),
+            Some(Ok(())) | None => Ok(()),
+        }
     }
 
-    /// Relay a resize (window_change) to a terminal. Unknown/closed ids are a no-op.
-    pub fn resize_terminal(&self, public: SessionId, cols: u16, rows: u16) {
-        self.on_pty_inner(public, |pty, inner| {
-            let _ = pty.resize(inner, cols, rows);
-        });
+    /// Relay a resize (window_change) to a terminal. Unknown/closed ids are a
+    /// no-op; a dead control task surfaces the failure (#251).
+    pub fn resize_terminal(
+        &self,
+        public: SessionId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), CommandError> {
+        match self.on_pty_inner(public, |pty, inner| pty.resize(inner, cols, rows)) {
+            Some(Err(e)) => Err(CommandError {
+                message: format!("terminal resize failed for session {public}: {e}"),
+            }),
+            Some(Ok(())) | None => Ok(()),
+        }
     }
 
     /// User-initiated close: tear down the core session and drop its routing state,
@@ -1127,6 +1148,16 @@ impl GuiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_and_resize_unknown_ids_stay_noops() {
+        // #251 kept the documented contract: unknown/closed ids remain a no-op;
+        // only a live session whose control task is gone becomes an error.
+        let (engine_tx, _engine_rx) = mpsc::channel(1);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+        assert!(state.write_terminal(999, b"x").is_ok());
+        assert!(state.resize_terminal(999, 80, 24).is_ok());
+    }
 
     #[test]
     fn public_ids_are_unique_and_monotonic() {
