@@ -119,20 +119,22 @@ impl UpdateInfo {
 // Version check
 // ---------------------------------------------------------------------------
 
-/// Queries GitHub for the latest release. Returns `Some` only when a strictly
-/// newer version exists. Any network or parse error yields `None`, so a failed
-/// check never disrupts startup.
-pub async fn check() -> Option<UpdateInfo> {
+/// Queries GitHub for the latest release. `Ok(None)` means the running version
+/// is already the newest; a failed check yields `Err` so callers can tell
+/// "check failed" apart from "no update" and surface it (issue #251) instead
+/// of masking network errors as up-to-date. The error never disrupts startup —
+/// callers decide how (and whether) to report it.
+pub async fn check() -> Result<Option<UpdateInfo>> {
     let current = env!("CARGO_PKG_VERSION");
-    let tag = fetch_latest_tag().await.ok()?;
+    let tag = fetch_latest_tag().await?;
     let latest = tag.trim_start_matches('v').to_string();
 
     if !is_newer(&latest, current) {
-        return None;
+        return Ok(None);
     }
 
     let method = InstallMethod::detect();
-    Some(UpdateInfo {
+    Ok(Some(UpdateInfo {
         current: current.to_string(),
         latest,
         tag,
@@ -140,7 +142,7 @@ pub async fn check() -> Option<UpdateInfo> {
         can_self_update: method == InstallMethod::Manual
             && cfg!(any(target_os = "linux", target_os = "macos"))
             && binary_is_replaceable(),
-    })
+    }))
 }
 
 /// Returns `true` when `latest` is a strictly greater semver than `current`.

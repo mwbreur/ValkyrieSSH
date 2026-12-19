@@ -25,12 +25,16 @@ use crate::dto::{
 };
 use crate::error::CommandError;
 
-/// Query GitHub for a newer release (tech-gui.md §4.2). `None` means up to date — the
-/// core swallows network/parse errors so a failed check never disrupts.
+/// Query GitHub for a newer release (tech-gui.md §4.2). `Ok(None)` means up to date;
+/// a failed check returns `Err` so the Settings screen shows the failure instead of
+/// passing it off as up-to-date (issue #251) — its `checkNow` error branch renders it.
 #[tauri::command]
 #[specta::specta]
 pub async fn check_update() -> Result<Option<UpdateInfoDto>, CommandError> {
-    Ok(update::check().await.as_ref().map(UpdateInfoDto::from))
+    let info = update::check().await.map_err(|e| CommandError {
+        message: format!("Update check failed: {e}"),
+    })?;
+    Ok(info.as_ref().map(UpdateInfoDto::from))
 }
 
 /// Download and install the latest desktop bundle via `tauri-plugin-updater` (tech-gui.md
@@ -201,16 +205,25 @@ pub async fn save_confirmations_config(config: ConfirmationsConfigDto) -> Result
 
 /// The startup update check (tech-gui.md §3.4/§4.3): honour `check_on_startup` and the
 /// user's skipped version, then emit `UpdateAvailable` on the shared engine channel (the
-/// bridge maps it to `update-available`). Errors are swallowed — a failed check never
-/// disrupts startup.
+/// bridge maps it to `update-available`). A failed check emits `CoreEvent::Error` so the
+/// user learns checking failed instead of seeing nothing (issue #251); a failure never
+/// disrupts startup itself.
 pub async fn startup_update_check(engine_tx: mpsc::Sender<CoreEvent>) {
     let config = load_app_config(None).unwrap_or_default().update;
     if !config.check_on_startup {
         return;
     }
-    if let Some(info) = update::check().await {
-        if info.latest != config.skip_version {
-            let _ = engine_tx.send(CoreEvent::UpdateAvailable(info)).await;
+    match update::check().await {
+        Ok(Some(info)) => {
+            if info.latest != config.skip_version {
+                let _ = engine_tx.send(CoreEvent::UpdateAvailable(info)).await;
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let _ = engine_tx
+                .send(CoreEvent::Error(format!("Update check failed: {e}")))
+                .await;
         }
     }
 }

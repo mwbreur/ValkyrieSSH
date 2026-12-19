@@ -525,14 +525,25 @@ impl App {
         }
 
         // Check GitHub for a newer release in a background task. A failed or
-        // slow check never delays startup; a skipped version is dropped here.
+        // slow check never delays startup; a skipped version is dropped here,
+        // but a failed check is logged and surfaced in the status bar instead
+        // of passing silently as "up to date" (issue #251).
         if self.config.update.check_on_startup {
             let tx = self.core_tx.clone();
             let skip_version = self.config.update.skip_version.clone();
             tokio::spawn(async move {
-                if let Some(info) = valkyriessh_core::update::check().await {
-                    if info.latest != skip_version {
-                        let _ = tx.send(CoreEvent::UpdateAvailable(info)).await;
+                match valkyriessh_core::update::check().await {
+                    Ok(Some(info)) => {
+                        if info.latest != skip_version {
+                            let _ = tx.send(CoreEvent::UpdateAvailable(info)).await;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::warn!("Update check failed: {}", e);
+                        let _ = tx
+                            .send(CoreEvent::Error(format!("Update check failed: {e}")))
+                            .await;
                     }
                 }
             });
