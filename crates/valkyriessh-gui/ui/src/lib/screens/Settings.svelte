@@ -45,6 +45,8 @@
     loadSyncStatus,
     previewSync,
     applySync,
+    forceSyncImport,
+    clearLocalSyncData,
     pushSync,
     previewPushSync,
     applyPushSync,
@@ -292,6 +294,65 @@
     try {
       const report = await applySync(syncKey, syncPreviewResult.conflictCount > 0);
       syncNotice = `Import applied — ${report.applied.length} updated, ${report.skipped.length} skipped.`;
+      syncPreviewResult = null;
+    } catch (e) {
+      syncError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  // Wedged-state escape hatch (issue lineage 248/269): the cloud snapshot wins
+  // wholesale regardless of the drift/conflict classification above. Gated on an
+  // explicit confirmation naming exactly what gets replaced; remote store untouched.
+  async function runForceImport(): Promise<void> {
+    if (syncKey === '') {
+      syncError = 'Enter the session sync key to force import.';
+      return;
+    }
+    const ok = window.confirm(
+      'Overwrite local with the server copy?\n\n' +
+      'This replaces your local hosts.toml and the synced settings subset WHOLESALELY ' +
+      'with the cloud snapshot, adopts the server baselines/origin stamps, and removes ' +
+      'locally copied entries the server tombstoned. Local-only edits inside those files ' +
+      'are lost. Your remote store is NOT touched.',
+    );
+    if (!ok) return;
+    syncBusy = true;
+    syncError = null;
+    syncNotice = null;
+    syncWarning = null;
+    try {
+      const report = await forceSyncImport(syncKey);
+      syncNotice = `Force import applied — ${report.applied.length} overwritten/removed, ${report.skipped.length} skipped.`;
+      syncPreviewResult = null;
+    } catch (e) {
+      syncError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  // Wedged-state escape hatch: erase the LOCAL synced copies + sync baseline so the
+  // next pull rebuilds cleanly. Confirmed first — local-only state inside those files
+  // is lost; vault secrets and restore generations are untouched. No key needed.
+  async function runClearLocal(): Promise<void> {
+    const ok = window.confirm(
+      'Clear local sync data?\n\n' +
+      'This erases the local synced copies (hosts, settings) and the sync baseline so ' +
+      'the next pull rebuilds cleanly from the cloud. Anything you edited ONLY on this ' +
+      'machine inside those files is lost. Vault secrets and sealed restore generations ' +
+      'are NOT touched.',
+    );
+    if (!ok) return;
+    syncBusy = true;
+    syncError = null;
+    syncNotice = null;
+    syncWarning = null;
+    try {
+      const report = await clearLocalSyncData();
+      const names = report.removed.length > 0 ? report.removed.join(', ') : 'nothing';
+      syncNotice = `Local sync data cleared — removed: ${names}${report.baselineCleared ? '; sync baseline erased' : ''}. Next pull rebuilds cleanly.`;
       syncPreviewResult = null;
     } catch (e) {
       syncError = message(e);
@@ -1385,6 +1446,16 @@ async function saveGeneral() {
                   {syncPreviewResult.conflictCount > 0 ? 'Apply import (confirm overwrite)' : 'Apply import'}
                 </button>
               {/if}
+              {#if syncPreviewResult !== null && syncPreviewResult.conflictCount > 0}
+              <button
+                  type="button"
+                  class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  disabled={syncBusy || !syncEnabled}
+                  onclick={runForceImport}
+                >
+                  Overwrite local with server copy
+                </button>
+              {/if}
               {#if pushPreview !== null}
                 <button
                   type="button"
@@ -1397,6 +1468,14 @@ async function saveGeneral() {
                     : 'Confirm push'}
                 </button>
               {/if}
+              <button
+                type="button"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                disabled={syncBusy}
+                onclick={runClearLocal}
+              >
+                Clear local sync data
+              </button>
             </div>
             <!-- Direction-explicit helper copy: the two verbs read almost identically at a glance,
                  and on a phone a silently-disabled button or a slow round looks like "nothing happened". -->

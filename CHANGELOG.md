@@ -7,6 +7,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## Unreleased
+
+### Added
+- **Sync escape hatches for wedged state** — a conflict-panel action **"Overwrite local with server copy"** force-imports the cloud snapshot wholesale (one fresh manifest+blob pass, each payload decrypted and verified AFTER decryption against the fresh manifest digest, deterministic server-wins over drifted locals, tombstones and origin-stamp baselines), and a sync-settings button **"Clear local sync data"** erases the local synced copies and the sync baseline so the next pull rebuilds cleanly; both sit behind explicit confirmations naming exactly what gets replaced, and neither touches vault secrets or sealed restore generations (#248/#269 lineage).
+
+### Fixed
+- **Spurious "manifest digest" refusals and false conflicts eliminated** — pulled host payloads were machine-normalized (#183) before digest comparison, so freshly pulled, correctly-paired blobs were hashed in normalized form against the manifest's raw-recorded sha256 and refused as stale/swapped, while cleanly imported copies masqueraded as "edited since the last sync"; payloads now stay wire-raw across pull/plan/integrity paths and normalization happens only at plan and write time.
+
 ## 2.9.2 (2026-12-20)
 
 ### Fixed

@@ -1064,6 +1064,40 @@ async syncApply(masterKey: string, confirmConflicts: boolean) : Promise<Result<S
 }
 },
 /**
+ * Escape hatch for wedged sync state (the conflict-dialog action behind an
+ * explicit shown-and-confirmed prompt): the cloud snapshot wins **wholesale**
+ * regardless of drift or origin-stamp checks. One fresh pass — manifest AND
+ * every selected blob are re-fetched together, each decrypted payload verified
+ * AFTER decryption against the freshly-fetched manifest digest — then all
+ * locally-synced stores and baselines are replaced deterministically. A
+ * server-side blob/manifest disagreement refuses the whole import with
+ * pre-import state untouched. The key is only borrowed for decryption and
+ * dropped on return; never persisted here (§1 invariant 2).
+ */
+async syncForceImport(masterKey: string) : Promise<Result<SyncForceImportDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_force_import", { masterKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Escape hatch for wedged sync state: erase the LOCAL synced copies and the sync
+ * baseline so the next pull rebuilds cleanly from the cloud mirror. Deliberately
+ * destructive, gated caller-side on a confirmation warning that local-only state
+ * inside those files is lost; vault secrets and sealed restore generations are
+ * NOT touched. Needs no session key — it never reads the cloud.
+ */
+async syncClearLocalData() : Promise<Result<SyncClearLocalDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_clear_local_data") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Push this machine's allowlisted state (hosts, settings subset, vault host-name
  * references) through the engine. Only ids in the core allowlist can ever be
  * pushed; host secrets and vault secrets are filtered out upstream
@@ -2056,6 +2090,19 @@ summary: string;
  * explicit confirmation before touching it.
  */
 isConflict: boolean }
+/**
+ * What clearing local sync data erased — mirrors the core's [`ClearLocalReport`].
+ */
+export type SyncClearLocalDto = { 
+/**
+ * Human names of the local synced copies that were erased ("hosts", "settings").
+ */
+removed: string[]; 
+/**
+ * True when the sync baseline (staging manifest: digests, versions, origin
+ * stamps) existed and was erased.
+ */
+baselineCleared: boolean }
 export type SyncEntryDto = { relativePath: string; kind: string; sourceSize: number | null; targetSize: number | null; sourceMtime: number | null; targetMtime: number | null }
 export type SyncFileInputDto = { relativePath: string; size: number; mtime?: number | null; 
 /**
@@ -2070,6 +2117,22 @@ hash?: string | null }
  * when hashing was requested and the file is small enough.
  */
 export type SyncFileMetaDto = { relativePath: string; size: number; mtime?: number | null; hash?: string | null }
+/**
+ * Outcome of a force-overwrite import, split so the UI can show what landed
+ * versus what was deliberately left alone. Mirrors the core's
+ * [`ForceImportReport`] field for field; nothing here re-interprets it.
+ */
+export type SyncForceImportDto = { 
+/**
+ * Entry ids whose local state was overwritten wholesale with the server
+ * snapshot (or removed because the server tombstoned them).
+ */
+applied: string[]; 
+/**
+ * Entry ids intentionally untouched: deselected categories, reference-only
+ * `vault-refs`, and ids the remote mirror carries no payload for.
+ */
+skipped: string[] }
 /**
  * Outcome of an applied import — reported to the user verbatim.
  */

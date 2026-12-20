@@ -860,6 +860,28 @@ export async function previewSync(masterKey: string): Promise<SyncPreviewDto> {
   return res.data;
 }
 
+/**
+ * Force-overwrite import for wedged sync state: the cloud snapshot wins wholesale
+ * regardless of drift/conflict checks — one fresh manifest+blob pass, decrypt-then-verify,
+ * then local stores and baselines are replaced. Callers gate this on a shown confirmation.
+ */
+export async function forceSyncImport(masterKey: string): Promise<{ applied: string[]; skipped: string[] }> {
+  const res = await commands.syncForceImport(masterKey);
+  if (res.status === "error") throw new Error(res.error);
+  return { applied: res.data.applied, skipped: res.data.skipped };
+}
+
+/**
+ * Erase the LOCAL synced copies and the sync baseline so the next pull rebuilds
+ * cleanly from the cloud mirror. Local-only state inside those files is lost;
+ * vault secrets and restore generations are untouched. Callers gate on confirmation.
+ */
+export async function clearLocalSyncData(): Promise<{ removed: string[]; baselineCleared: boolean }> {
+  const res = await commands.syncClearLocalData();
+  if (res.status === "error") throw new Error(res.error);
+  return { removed: res.data.removed, baselineCleared: res.data.baselineCleared };
+}
+
 /** Apply a previewed import; `confirmConflicts` must be true when the plan has conflicts. */
 export async function applySync(
   masterKey: string,

@@ -49,8 +49,8 @@ use commands::snippets::{
     delete_snippet, execute_snippet, list_snippets, save_snippet, stop_snippet_run,
 };
 use commands::sync::{
-    sync_apply, sync_configure, sync_key_persistence_set, sync_preview, sync_push, sync_push_apply,
-    sync_push_preview, sync_status,
+    sync_apply, sync_clear_local_data, sync_configure, sync_force_import, sync_key_persistence_set,
+    sync_preview, sync_push, sync_push_apply, sync_push_preview, sync_status,
 };
 use commands::sync_history::{sync_history_apply, sync_history_list, sync_history_preview};
 use commands::terminal::{
@@ -224,6 +224,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sync_key_persistence_set,
             sync_preview,
             sync_apply,
+            // Wedged-state escape hatches: force-overwrite import (server wins)
+            // and clear-local-sync-data; both are caller-confirmed in the UI.
+            sync_force_import,
+            sync_clear_local_data,
             sync_push,
             sync_push_preview,
             sync_push_apply,
