@@ -32,7 +32,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::app_config::{persist_config_at, ConfirmationsConfig, UiConfig};
 use crate::config::vault::SecretStore;
 use crate::ssh::client::{Host, HostSource};
-use crate::sync::{atomic_write_file, decrypt_blob, load_manifest, Manifest, SyncEngine};
+use crate::sync::{
+    atomic_write_file, decrypt_blob, load_manifest, Manifest, MergeConflict, SyncEngine,
+};
 
 /// The complete set of entry ids that may ever sync (design doc §1). Any id
 /// outside this list is rejected by [`push_allowlisted`] and ignored on import.
@@ -294,8 +296,9 @@ pub struct PushOutcome {
     /// Runtime degradation notices (issue #248): conditions the backend reports
     /// that weaken sync safety without failing this round — e.g. a WebDAV server
     /// ignoring RFC 4915 preconditions, where conditional writes silently
-    /// degrade to unconditional overwrites. Warnings, never errors: the round
-    /// itself may have been perfectly clean.
+    /// degrade to unconditional overwrites — or cross-device merge conflicts
+    /// recorded when two machines edited the same entry independently (issue #248).
+    /// Warnings, never errors: the round itself may have been perfectly clean.
     pub notices: Vec<String>,
 }
 
@@ -324,6 +327,24 @@ impl PushOutcome {
     }
 }
 
+/// Issue #248 first finding: turn each recorded cross-device merge conflict into one
+/// human-readable warning line. These notices ride [`PushOutcome::notices`], so every
+/// tracked push exit — the GUI push button, the TUI sync view, selective pushes —
+/// surfaces a divergence instead of letting wall-clock ordering silently drop one
+/// device's edit. The merge outcome itself is unchanged: deterministic newest-wins
+/// still picks the winner, so all devices converge.
+fn merge_conflict_notices(conflicts: &[MergeConflict]) -> Vec<String> {
+    conflicts
+        .iter()
+        .map(|c| {
+            format!(
+                "sync conflict on entry {}: two devices edited it independently — the merge kept {}'s version (v{}) and dropped {}'s version (v{}); wall-clock ordering decided, so a skewed clock may have discarded the genuinely newer edit. Reconcile manually if the dropped version matters.",
+                c.id, c.kept_origin, c.kept_version_ms, c.dropped_origin, c.dropped_version_ms
+            )
+        })
+        .collect()
+}
+
 /// One tracked round trip (issue #122): fetch → merge → per-entry push, tracking
 /// exactly which entries landed before a mid-round backend failure. This is the
 /// same sequence [`SyncEngine::sync_with_backend`] runs, minus its blind
@@ -338,8 +359,14 @@ async fn push_round(
 ) -> Result<(Vec<String>, Option<String>, Vec<String>)> {
     // Remote state first — so the merges below see what other devices did. A
     // failure here happens before anything is pushed, so it stays a hard error.
+    // The merge persists (issue #268) and its cross-device conflicts are recorded
+    // for surfacing (issue #248 first finding): winner selection is unchanged, but
+    // an edit dropped by wall-clock ordering becomes a visible warning instead of
+    // vanishing without a trace.
+    let mut conflicts: Vec<MergeConflict> = Vec::new();
     if let Some(remote) = engine.fetch_remote_manifest(backend, master_key).await? {
-        engine.merge_remote(&remote).await?;
+        let (_, recorded) = engine.merge_remote_report(&remote).await?;
+        conflicts = recorded;
     }
     let mut pushed: Vec<String> = Vec::new();
     let mut remote_error: Option<String> = None;
@@ -370,10 +397,14 @@ async fn push_round(
     // conditional write into an unconditional overwrite — surface the backend's
     // verdict as a warning instead of letting two devices silently clobber each
     // other. The backend probes once per host and caches the verdict.
-    let notices = match backend.precondition_warning().await {
+    let mut notices = match backend.precondition_warning().await {
         Some(warning) => vec![warning],
         None => Vec::new(),
     };
+    // Issue #248 first finding: cross-device divergences recorded at fetch-merge
+    // time ride out as warnings — newest-wins still decided the winner, but the
+    // dropped side is named instead of staying silent.
+    notices.extend(merge_conflict_notices(&conflicts));
     Ok((pushed, remote_error, notices))
 }
 
@@ -3381,5 +3412,73 @@ mod tests {
         );
         assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"local v1"); // untouched
         std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Issue #248 first finding: a push whose staging state diverges from the remote
+    /// mirror — same entry, different content, stamped by *different* devices — must
+    /// surface a conflict warning naming both sides instead of silently resolving by
+    /// wall clock. The winner stays deterministic newest-wins and convergence is
+    /// unchanged; only the silence is gone.
+    #[tokio::test]
+    async fn push_surfaces_cross_device_merge_conflict() {
+        let dir = std::env::temp_dir().join(format!("vsk-conflict-248-{}", std::process::id()));
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let backend = LocalDirBackend::new(dir.join("backend"));
+
+        // This machine's staging carries an entry stamped by "device-a".
+        let engine = SyncEngine::new(&staging);
+        let local = Manifest {
+            entries: vec![
+                crate::sync::ManifestEntry::new(ENTRY_HOSTS, b"local-edit", 1_000)
+                    .with_origin("device-a"),
+            ],
+        };
+        crate::sync::save_manifest(engine.staging_dir(), &local).expect("seed staging");
+
+        // The remote mirror carries the same entry with different content stamped by
+        // "device-b" — two devices, independently edited.
+        let remote = Manifest {
+            entries: vec![
+                crate::sync::ManifestEntry::new(ENTRY_HOSTS, b"remote-edit", 2_000)
+                    .with_origin("device-b"),
+            ],
+        };
+        let blob = crate::sync::encrypt_blob(
+            &serde_json::to_vec(&remote).expect("serialize mirror"),
+            "session-key",
+        )
+        .expect("seal mirror");
+        backend
+            .push(crate::sync::MANIFEST_ENTRY, &blob)
+            .await
+            .expect("seed mirror");
+
+        // This round pushes a fresh hosts edit: the fetch-merge sees both foreign
+        // stamps diverging on the same entry.
+        let mut payloads = BTreeMap::new();
+        payloads.insert(ENTRY_HOSTS.to_string(), b"this-machine-edit".to_vec());
+        let outcome = push_allowlisted(&engine, &backend, "session-key", &payloads)
+            .await
+            .expect("conflicted round");
+
+        assert!(
+            !outcome.is_clean(),
+            "a cross-device conflict must make the round unclean"
+        );
+        let warnings = outcome.warnings();
+        let conflict = warnings
+            .iter()
+            .find(|w| w.contains("sync conflict"))
+            .cloned()
+            .expect("cross-device conflict must be surfaced as a warning");
+        assert!(
+            conflict.contains("device-a") && conflict.contains("device-b"),
+            "{conflict}"
+        );
+        // The round still converged: the entry pushed, and the merge winner stayed
+        // deterministic (newest-wins) — only the silence is gone.
+        assert!(outcome.pushed.iter().any(|id| id == ENTRY_HOSTS));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
