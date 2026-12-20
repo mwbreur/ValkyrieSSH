@@ -93,6 +93,26 @@ jobs:
           npm --prefix crates/valkyriessh-gui/ui ci
           cargo install tauri-cli --version "=2.13.1" --locked
 
+      # Desktop parity with android.yml's stamp (see release.yml): the conf now carries
+      # a `version` field that the CLI prefers when bundling — stamp it from the manifest
+      # version the DMG check below expects, so naming can never drift from Cargo.toml.
+      - name: Stamp version into tauri.conf.json (desktop bundles)
+        run: |
+          VER=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          [ -n "$VER" ] || { echo "no version in root Cargo.toml"; exit 1; }
+          python3 - "$VER" <<'PYEOF'
+          import json, sys
+          p = 'crates/valkyriessh-gui/tauri.conf.json'
+          with open(p) as f:
+              conf = json.load(f)
+          conf['version'] = sys.argv[1]
+          with open(p, 'w') as f:
+              json.dump(conf, f, indent=2)
+              f.write('\n')
+          print(f"tauri.conf.json version stamped for bundling: {sys.argv[1]}")
+          PYEOF
+          grep -q "\"version\": \"$VER\"" crates/valkyriessh-gui/tauri.conf.json || { echo "stamp not visible in tauri.conf.json"; exit 1; }
+
       - name: Bundle GUI DMGs (arm64 + x86_64)
         run: |
           version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"

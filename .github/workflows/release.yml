@@ -282,6 +282,29 @@ jobs:
         shell: bash
         run: rm -rf "target/${{ matrix.target }}/release/bundle"
 
+      # Desktop parity with android.yml's stamp: tauri.conf.json now carries a `version`
+      # field and the Tauri CLI prefers it when bundling — a bump that edits only the
+      # root Cargo.toml would name bundles after the stale conf value (the collect check
+      # below would then fail loudly, but only after ~20 min of building). Stamp from the
+      # manifest version this run gates on so bundle naming can never drift from it.
+      - name: Stamp version into tauri.conf.json (desktop bundles)
+        shell: bash
+        run: |
+          VER=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          [ -n "$VER" ] || { echo "no version in root Cargo.toml"; exit 1; }
+          python3 - "$VER" <<'PYEOF'
+          import json, sys
+          p = 'crates/valkyriessh-gui/tauri.conf.json'
+          with open(p) as f:
+              conf = json.load(f)
+          conf['version'] = sys.argv[1]
+          with open(p, 'w') as f:
+              json.dump(conf, f, indent=2)
+              f.write('\n')
+          print(f"tauri.conf.json version stamped for bundling: {sys.argv[1]}")
+          PYEOF
+          grep -q "\"version\": \"$VER\"" crates/valkyriessh-gui/tauri.conf.json || { echo "stamp not visible in tauri.conf.json"; exit 1; }
+
       # `tauri build` runs the frontend build (beforeBuildCommand), compiles the
       # OmnySSH binary, and packages the requested bundles.
       - name: Build bundles
