@@ -1446,8 +1446,8 @@ async function saveGeneral() {
                   {syncPreviewResult.conflictCount > 0 ? 'Apply import (confirm overwrite)' : 'Apply import'}
                 </button>
               {/if}
-              {#if syncPreviewResult.conflictCount > 0}
-                <button
+              {#if syncPreviewResult !== null && syncPreviewResult.conflictCount > 0}
+              <button
                   type="button"
                   class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   disabled={syncBusy || !syncEnabled}
