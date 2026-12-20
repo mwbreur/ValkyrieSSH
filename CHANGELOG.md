@@ -7,7 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## Unreleased
+## 2.9.3 (2026-12-20)
 
 ### Added
 - **Sync escape hatches for wedged state** — a conflict-panel action **"Overwrite local with server copy"** force-imports the cloud snapshot wholesale (one fresh manifest+blob pass, each payload decrypted and verified AFTER decryption against the fresh manifest digest, deterministic server-wins over drifted locals, tombstones and origin-stamp baselines), and a sync-settings button **"Clear local sync data"** erases the local synced copies and the sync baseline so the next pull rebuilds cleanly; both sit behind explicit confirmations naming exactly what gets replaced, and neither touches vault secrets or sealed restore generations (#248/#269 lineage).

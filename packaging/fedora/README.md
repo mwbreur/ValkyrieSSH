@@ -30,8 +30,8 @@ COPR builds either from an attached SCM or from uploaded sources. Recommended lo
 copr build mwbreur/ValkyrieSSH
 
 # Or upload sources manually per release:
-tar czf valkyriessh-2.9.2.tar.gz --transform 's,^,ValkyrieSSH-2.9.2/,' .
-copr build mwbreur/ValkyrieSSH --source valkyriessh-2.9.2.tar.gz packaging/fedora/valkyriessh.spec
+tar czf valkyriessh-2.9.3.tar.gz --transform 's,^,ValkyrieSSH-2.9.3/,' .
+copr build mwbreur/ValkyrieSSH --source valkyriessh-2.9.3.tar.gz packaging/fedora/valkyriessh.spec
 ```
 
 **Verify on the first build:**
