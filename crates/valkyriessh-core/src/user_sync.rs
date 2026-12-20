@@ -1015,18 +1015,31 @@ pub fn plan_import(
         };
         let action = match local {
             None => ImportAction::Create,
-            Some(bytes) if bytes == *payload => ImportAction::Unchanged,
             Some(bytes) => {
-                let local_digest = hex_sha256(&bytes);
-                match manifest
-                    .entries
-                    .iter()
-                    .find(|e| e.id == entry_id && !e.deleted)
-                {
-                    // Local file matches what we last synced → a clean overwrite.
-                    Some(entry) if entry.sha256 == local_digest => ImportAction::Overwrite,
-                    // Local file drifted since the last sync → confirm first.
-                    _ => ImportAction::Conflict { local_digest },
+                // #183-on-arrival form: what a previously imported copy looks like
+                // on THIS machine (app-managed source, remapped key paths). Compare
+                // against that form so a clean import never masquerades as "edited
+                // since the last sync"; the digest branch below keeps the manifest's
+                // wire-raw vocabulary unchanged.
+                let expected = if entry_id == ENTRY_HOSTS {
+                    normalize_imported_hosts(payload)
+                } else {
+                    payload.clone()
+                };
+                if bytes == expected {
+                    ImportAction::Unchanged
+                } else {
+                    let local_digest = hex_sha256(&bytes);
+                    match manifest
+                        .entries
+                        .iter()
+                        .find(|e| e.id == entry_id && !e.deleted)
+                    {
+                        // Local file matches what we last synced → a clean overwrite.
+                        Some(entry) if entry.sha256 == local_digest => ImportAction::Overwrite,
+                        // Local file drifted since the last sync → confirm first.
+                        _ => ImportAction::Conflict { local_digest },
+                    }
                 }
             }
         };
@@ -1173,7 +1186,10 @@ pub fn apply_import(
 
 fn write_local(entry_id: &str, payload: &[u8], paths: &ImportPaths) -> Result<()> {
     match entry_id {
-        ENTRY_HOSTS => atomic_write_file(&paths.hosts_toml, payload),
+        // #183: machine-normalization happens at WRITE time — the stored copy
+        // carries the locally-resolvable form while the manifest digest keeps
+        // vouching for the wire-raw bytes it was recorded over.
+        ENTRY_HOSTS => atomic_write_file(&paths.hosts_toml, &normalize_imported_hosts(payload)),
         ENTRY_SETTINGS => {
             let text =
                 std::str::from_utf8(payload).context("synced settings payload is not UTF-8")?;
@@ -1199,6 +1215,179 @@ fn write_local(entry_id: &str, payload: &[u8], paths: &ImportPaths) -> Result<()
 }
 
 // ---------------------------------------------------------------------------
+// Force-overwrite import & local-clear escape hatch (wedged sync state)
+// ---------------------------------------------------------------------------
+
+/// Outcome of a force import — reported to the user verbatim.
+#[derive(Debug, Clone, Default)]
+pub struct ForceImportReport {
+    /// Entry ids whose local state was overwritten with the server snapshot
+    /// (or removed because the server tombstoned them).
+    pub applied: Vec<String>,
+    /// Entry ids intentionally left alone: deselected categories, reference-only
+    /// `vault-refs`, and ids the remote mirror carries no payload for.
+    pub skipped: Vec<String>,
+}
+
+/// Force-overwrite import: the server snapshot wins **wholesale**, deterministically.
+/// Built for the wedged case — local copies flagged as edited since the last sync
+/// while the cloud store itself is consistent — behind an explicit caller-side
+/// confirmation; this function itself takes no confirm flag because every intake
+/// path (TUI/GUI) gates it on a shown-and-confirmed prompt first.
+///
+/// One fresh pass, no cached state: the manifest mirror AND every selected blob
+/// are re-fetched together, each decrypted payload is verified AFTER decryption
+/// against the freshly-fetched mirror digest (the raw wire vocabulary the manifest
+/// records — the mismatch the old apply path spuriously hit), and only then does
+/// anything move locally:
+///
+/// - every locally-synced store (hosts.toml, the settings subset of config.toml)
+///   is overwritten with the server snapshot; conflicts are ignored by design;
+/// - remote tombstones remove their local copy (the retained remote blob stays);
+/// - the local baselines adopt the server entries wholesale via
+///   [`SyncEngine::adopt_remote_entries`] (version_ms, digest, origin stamp), so
+///   the next preview/round runs against true remote state instead of a stale or
+///   clock-skewed baseline.
+///
+/// All integrity checks happen before the first write: a server-side blob/manifest
+/// disagreement refuses the whole import with pre-import state untouched. The
+/// session key is only borrowed here; nothing stores it.
+pub async fn force_import(
+    engine: &SyncEngine,
+    backend: &dyn crate::sync::SyncBackend,
+    master_key: &str,
+    selection: &SyncSelection,
+    paths: &ImportPaths,
+) -> Result<ForceImportReport> {
+    // 1. Fresh mirror — the only authority for this pass. A wrong key, corruption
+    //    or an absent mirror degrades fetch to None: refuse rather than overwrite
+    //    from local state alone (that would be a silent downgrade, not a force).
+    let remote = engine
+        .fetch_remote_manifest(backend, master_key)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!(
+            "force import needs a reachable cloud manifest mirror — none could be \
+             fetched with this session key; check the sync key and backend, nothing \
+             was applied"
+        ))?;
+
+    // 2. One fresh pass: pull + decrypt + verify EVERY selected payload against
+    //    the freshly-fetched mirror BEFORE any write. Verification uses the raw
+    //    decrypted bytes — exactly the vocabulary the manifest digest was recorded
+    //    over — so correctly-paired blobs can never be refused as stale again.
+    let mut prepared: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    for id in allowed_entry_ids() {
+        if !selection.is_selected(id) {
+            skipped.push((*id).to_string()); // deselected: never touched (#151)
+            continue;
+        }
+        if *id == ENTRY_VAULT_REFS {
+            // Reference information is never written to disk — nothing to force.
+            skipped.push((*id).to_string());
+            continue;
+        }
+        let Some(entry) = remote.entries.iter().find(|e| e.id == *id) else {
+            skipped.push((*id).to_string()); // nothing synced remotely — leave local alone
+            continue;
+        };
+        if entry.deleted {
+            // Tombstone: the server deleted this category — the local copy goes.
+            prepared.push(((*id).to_string(), None));
+            continue;
+        }
+        let Some(blob) = backend.pull(id).await? else {
+            skipped.push((*id).to_string()); // blob absent: nothing to overwrite with
+            continue;
+        };
+        let plaintext = decrypt_payload(&blob, master_key)?;
+        anyhow::ensure!(
+            hex_sha256(&plaintext) == entry.sha256,
+            "force import refused: the freshly pulled payload for {id} does not match \
+             the freshly fetched manifest digest ({}) — the cloud blob and manifest \
+             disagree; nothing was applied",
+            entry.sha256
+        );
+        prepared.push(((*id).to_string(), Some(plaintext)));
+    }
+
+    // 3. Adopt the server snapshot into the local baselines wholesale for the
+    //    selected ids — server-wins even against a clock-skewed local baseline —
+    //    persisted under the engine's per-root transaction lock.
+    let selected_refs: Vec<&str> = selection.selected.iter().map(|s| s.as_str()).collect();
+    engine.adopt_remote_entries(&remote, &selected_refs).await?;
+
+    // 4. Wholesale overwrite of the locally-synced stores. Every check above
+    //    passed, so no write can carry stale or swapped bytes.
+    let mut report = ForceImportReport {
+        skipped,
+        ..Default::default()
+    };
+    for (entry_id, payload) in prepared {
+        match payload {
+            None => {
+                // Tombstoned remotely: remove the local copy (the blob stays remote).
+                if let Some(target) = local_target(&entry_id, paths) {
+                    if target.exists() {
+                        std::fs::remove_file(&target).with_context(|| {
+                            format!("removing tombstoned {entry_id:?} during force import")
+                        })?;
+                    }
+                    report.applied.push(entry_id);
+                } else {
+                    report.skipped.push(entry_id);
+                }
+            }
+            Some(plaintext) => {
+                write_local(&entry_id, &plaintext, paths)?;
+                report.applied.push(entry_id);
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// What clearing local sync data erased — reported to the user verbatim.
+#[derive(Debug, Clone, Default)]
+pub struct ClearLocalReport {
+    /// Human names of the local synced copies that were erased ("hosts", "settings").
+    pub removed: Vec<String>,
+    /// True when the sync baseline (staging manifest: digests, versions, origin
+    /// stamps) existed and was erased.
+    pub baseline_cleared: bool,
+}
+
+/// Escape hatch for wedged sync state: erase the LOCAL synced copies and the sync
+/// baseline so the next pull rebuilds cleanly from the cloud mirror. The remote
+/// store is untouched — this only ever destroys local state, deliberately, behind
+/// an explicit caller-side confirmation. Callers must warn that local-only state
+/// living inside those files (hosts edited only here, the settings subset) is lost
+/// with them; vault secrets and sealed restore generations are NOT touched.
+pub fn clear_local_sync_data(
+    staging_dir: &std::path::Path,
+    paths: &ImportPaths,
+) -> Result<ClearLocalReport> {
+    let mut report = ClearLocalReport::default();
+    for (name, file) in [
+        ("hosts", &paths.hosts_toml),
+        ("settings", &paths.config_toml),
+    ] {
+        match std::fs::remove_file(file) {
+            Ok(()) => report.removed.push(name.to_string()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => anyhow::bail!("could not erase the local {name} sync copy ({err})"),
+        }
+    }
+    let baseline = staging_dir.join(crate::sync::MANIFEST_FILE);
+    match std::fs::remove_file(&baseline) {
+        Ok(()) => report.baseline_cleared = true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => anyhow::bail!("could not erase the sync baseline ({err})"),
+    }
+    Ok(report)
+}
+
+// ---------------------------------------------------------------------------
 // Convenience: pull + plan in one call (used by the Tauri/TUI surfaces)
 // ---------------------------------------------------------------------------
 
@@ -1219,14 +1408,14 @@ pub async fn pull_payloads(
             continue; // deselected: never downloaded, never decrypted (#151)
         }
         if let Some(plaintext) = engine.pull_entry(backend, id, master_key).await? {
-            // Hosts are normalized for this machine on arrival (#183): app-managed
-            // source + locally resolvable key paths — preview and apply both see
-            // the corrected data because they share these payloads.
-            let plaintext = if *id == ENTRY_HOSTS {
-                normalize_imported_hosts(&plaintext)
-            } else {
-                plaintext
-            };
+            // The payload stays wire-RAW here: the manifest digest vouches for the
+            // bytes the source machine sealed, so every digest comparison on this
+            // path (pull integrity check, plan classification, binding verification)
+            // uses that same vocabulary. Machine-normalization for hosts (#183) now
+            // happens at PLAN and WRITE time instead of pull time — hashing the
+            // normalized form against the raw-recorded digest used to refuse
+            // correctly-paired fresh blobs as "stale or swapped" whenever arriving
+            // entries carried another machine's key paths or a non-manual source.
             payloads.insert((*id).to_string(), plaintext);
         }
     }
@@ -3480,5 +3669,291 @@ mod tests {
         // deterministic (newest-wins) — only the silence is gone.
         assert!(outcome.pushed.iter().any(|id| id == ENTRY_HOSTS));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // -----------------------------------------------------------------------
+    // Wedged-sync escape hatches + the normalization/digest root cause
+    // -----------------------------------------------------------------------
+
+    /// Root-cause regression (#183 x #205): a hosts payload carrying another
+    /// machine's `.ssh` key path and a non-manual source is normalized for THIS
+    /// machine on arrival, while the manifest digest vouches for the RAW pushed
+    /// bytes. The old path re-hashed the normalized form against the raw digest
+    /// and refused the correctly-paired fresh blob as "stale or swapped"; the
+    /// plan likewise flagged clean imports as permanent conflicts. Payloads now
+    /// stay wire-raw through pull/plan/verify; normalization happens at write
+    /// time only.
+    #[tokio::test]
+    async fn foreign_key_path_hosts_import_passes_the_digest_binding() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("foreign-key");
+        // The raw payload exactly as the source machine sealed it.
+        let raw: &[u8] = b"[[hosts]]\nname = \"web\"\nhostname = \"10.0.0.8\"\nsource = \"ssh_config\"\nidentity_file = \"/vsk-no-such-dir/.ssh/id_ed25519\"\n";
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, raw, "session-key")
+            .await
+            .expect("push raw");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror");
+
+        let paths = temp_paths(&format!("foreign-key-{}", std::process::id()));
+        let selection = SyncSelection::all();
+        let snapshot = build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+            .await
+            .expect("snapshot");
+        // Pulled payloads are wire-raw: the vocabulary the manifest digest uses.
+        assert_eq!(
+            snapshot.payloads.get(ENTRY_HOSTS).expect("payload").as_slice(),
+            raw
+        );
+
+        // Plain apply (no conflicts — fresh install) passes the binding and
+        // writes the machine-normalized form.
+        let report = apply_import(
+            &snapshot.plan,
+            &snapshot.payloads,
+            &snapshot.manifest,
+            &paths,
+            false,
+        )
+        .expect("a correctly-paired fresh blob must pass the binding");
+        assert!(report.applied.contains(&ENTRY_HOSTS.to_string()));
+        let written = String::from_utf8(std::fs::read(&paths.hosts_toml).expect("written"))
+            .expect("utf8");
+        assert!(written.contains("~/.ssh/id_ed25519"), "key path remapped locally: {written}");
+        assert!(!written.contains("/vsk-no-such-dir"), "foreign path gone: {written}");
+
+        // The imported copy previews as Unchanged — no perpetual "edited since
+        // the last sync" conflict for a file nobody edited.
+        let after = build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+            .await
+            .expect("snapshot after apply");
+        assert!(matches!(
+            after
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Unchanged
+        ));
+        assert!(after.plan.conflicts().is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Force import overrides a drifted local copy with NO confirm flag: the
+    /// server wins wholesale, the baselines adopt the server entries instead of
+    /// the stale local record, and the next preview is clean (Unchanged, zero
+    /// conflicts) — the wedge is gone.
+    #[tokio::test]
+    async fn force_import_overrides_drifted_local_copy_server_wins() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("force-drift");
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"remote hosts v2", "session-key")
+            .await
+            .expect("push");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror");
+
+        let paths = temp_paths(&format!("force-drift-{}", std::process::id()));
+        std::fs::write(&paths.hosts_toml, b"local edited").expect("seed drift");
+        // A stale local baseline recording different bytes — the wedged case.
+        crate::sync::save_manifest(
+            local_engine.staging_dir(),
+            &Manifest {
+                entries: vec![crate::sync::ManifestEntry::new(
+                    ENTRY_HOSTS,
+                    b"other bytes",
+                    1_000,
+                )],
+            },
+        )
+        .expect("seed stale baseline");
+
+        let selection = SyncSelection::all();
+        let report = force_import(&local_engine, &backend, "session-key", &selection, &paths)
+            .await
+            .expect("force import over drift");
+        assert!(report.applied.contains(&ENTRY_HOSTS.to_string()));
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"remote hosts v2");
+
+        // Baselines adopted wholesale from the server snapshot — not left to
+        // newest-wins against the clock-skewed local entry.
+        let staged = load_manifest(local_engine.staging_dir()).expect("staged");
+        let entry = staged
+            .entries
+            .iter()
+            .find(|e| e.id == ENTRY_HOSTS)
+            .expect("adopted");
+        assert!(!entry.deleted && !entry.sha256.is_empty());
+
+        // Next preview is clean: the overwritten copy previews Unchanged.
+        let after = build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+            .await
+            .expect("snapshot after force");
+        assert!(matches!(
+            after
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Unchanged
+        ));
+        assert!(after.plan.conflicts().is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Force import verifies AFTER decryption against the freshly-fetched mirror:
+    /// a server-side blob/manifest disagreement refuses the whole import with
+    /// local state untouched — fail-closed even in force mode.
+    #[tokio::test]
+    async fn force_import_refuses_server_side_blob_manifest_mismatch() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("force-mismatch");
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"remote v1", "session-key")
+            .await
+            .expect("push v1");
+        // Corrupt the pairing server-side: restamp the mirror with a digest for
+        // DIFFERENT bytes while the stored blob still carries v1.
+        crate::sync::save_manifest(
+            remote_engine.staging_dir(),
+            &Manifest {
+                entries: vec![crate::sync::ManifestEntry::new(
+                    ENTRY_HOSTS,
+                    b"remote v2",
+                    2_000,
+                )],
+            },
+        )
+        .expect("restamp");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror with v2 digest");
+
+        let paths = temp_paths(&format!("force-mismatch-{}", std::process::id()));
+        std::fs::write(&paths.hosts_toml, b"local v1").expect("seed");
+        let selection = SyncSelection::all();
+        let err = force_import(&local_engine, &backend, "session-key", &selection, &paths)
+            .await
+            .expect_err("must refuse a mismatched pair");
+        assert!(err.to_string().contains("does not match"), "{err}");
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"local v1"); // untouched
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Force import propagates a server tombstone by removing the local copy —
+    /// the retained remote blob stays (design) and the baseline adopts the marker.
+    #[tokio::test]
+    async fn force_import_removes_locally_copied_tombstoned_entry() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("force-tomb");
+        let paths = temp_paths(&format!("force-tomb-{}", std::process::id()));
+        std::fs::write(&paths.hosts_toml, b"local hosts").expect("seed local copy");
+
+        // Server-side tombstone, mirrored.
+        crate::sync::save_manifest(
+            remote_engine.staging_dir(),
+            &Manifest {
+                entries: vec![crate::sync::ManifestEntry::deleted(ENTRY_HOSTS, 2_000)],
+            },
+        )
+        .expect("seed tombstone");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror tombstone");
+
+        let selection = SyncSelection::all();
+        let report = force_import(&local_engine, &backend, "session-key", &selection, &paths)
+            .await
+            .expect("force tombstone");
+        assert!(report.applied.contains(&ENTRY_HOSTS.to_string()));
+        assert!(!paths.hosts_toml.exists());
+        let staged = load_manifest(local_engine.staging_dir()).expect("staged");
+        assert!(
+            staged.entries.iter().any(|e| e.id == ENTRY_HOSTS && e.deleted),
+            "tombstone adopted into the baseline"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Clear-then-pull: erasing the local synced copies and the baseline makes
+    /// the next snapshot rebuild cleanly from the cloud — Create, zero conflicts,
+    /// baseline re-seeded — and applying restores exact remote state.
+    #[tokio::test]
+    async fn clear_local_sync_data_then_pull_rebuilds_clean_state() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("clear-pull");
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"remote hosts v1", "session-key")
+            .await
+            .expect("push");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror");
+
+        let paths = temp_paths(&format!("clear-pull-{}", std::process::id()));
+        // Wedged local state: drifted copy + settings copy + stale baseline.
+        std::fs::write(&paths.hosts_toml, b"local edited").expect("drift");
+        std::fs::write(&paths.config_toml, b"[ui]\n").expect("settings copy");
+        crate::sync::save_manifest(
+            local_engine.staging_dir(),
+            &Manifest {
+                entries: vec![crate::sync::ManifestEntry::new(
+                    ENTRY_HOSTS,
+                    b"other bytes",
+                    1_000,
+                )],
+            },
+        )
+        .expect("stale baseline");
+
+        let report = clear_local_sync_data(local_engine.staging_dir(), &paths).expect("clear");
+        assert_eq!(report.removed, vec!["hosts".to_string(), "settings".to_string()]);
+        assert!(report.baseline_cleared);
+        assert!(!paths.hosts_toml.exists());
+        assert!(!paths.config_toml.exists());
+        assert!(!local_engine.staging_dir().join(crate::sync::MANIFEST_FILE).exists());
+
+        let selection = SyncSelection::all();
+        let snapshot = build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+            .await
+            .expect("fresh snapshot after clear");
+        assert!(matches!(
+            snapshot
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .unwrap()
+                .action,
+            ImportAction::Create
+        ));
+        assert!(snapshot.plan.conflicts().is_empty());
+        let applied =
+            apply_import(&snapshot.plan, &snapshot.payloads, &snapshot.manifest, &paths, false)
+                .expect("apply after clear");
+        assert!(applied.applied.contains(&ENTRY_HOSTS.to_string()));
+        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"remote hosts v1");
+        // The baseline was re-seeded from the mirror during the snapshot.
+        let staged = load_manifest(local_engine.staging_dir()).expect("re-seeded");
+        assert!(staged.entries.iter().any(|e| e.id == ENTRY_HOSTS && !e.deleted));
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
     }
 }

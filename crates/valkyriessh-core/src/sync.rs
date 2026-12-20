@@ -1210,6 +1210,39 @@ impl SyncEngine {
         Ok((merged, conflicts))
     }
 
+    /// Server-wins adoption for the force-overwrite import: every *selected* id
+    /// present in `remote` replaces its local staging entry **wholesale** —
+    /// version_ms, digest, origin stamp and tombstone flag all come from the
+    /// server snapshot, so a clock-skewed or drifted local baseline can never
+    /// outrank the remote truth the way newest-wins would allow. Ids outside
+    /// `selected` keep the ordinary newest-wins merge. Persisted under the same
+    /// per-root transaction lock as [`Self::push_entry`] (issue #85), so the
+    /// adopted baselines and the next pull's integrity checks agree. Returns the
+    /// resulting staged manifest.
+    pub async fn adopt_remote_entries(
+        &self,
+        remote: &Manifest,
+        selected: &[&str],
+    ) -> Result<Manifest> {
+        let lock = transaction_lock(&self.staging);
+        let _transaction = lock.lock().await;
+        let local = load_manifest(&self.staging)?;
+        let mut merged = Manifest::merge(&local, remote);
+        for entry in remote
+            .entries
+            .iter()
+            .filter(|e| selected.contains(&e.id.as_str()))
+        {
+            match merged.entries.iter().position(|m| m.id == e.id) {
+                Some(pos) => merged.entries[pos] = entry.clone(),
+                None => merged.entries.push(entry.clone()),
+            }
+        }
+        merged.entries.sort_by(|a, b| a.id.cmp(&b.id));
+        save_manifest(&self.staging, &merged)?;
+        Ok(merged)
+    }
+
     /// Record a deletion (phase 3 tombstones, issue #66): the local manifest's
     /// entry for `entry_id` is *replaced* by a delete marker stamped strictly
     /// newer than any existing version, under the same per-root transaction
