@@ -15,6 +15,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - **Android APK reports its real version** — `tauri.conf.json` is stamped from the workspace version before scaffold init, gated post-build by both the in-APK conf and `aapt` badging (versionName/versionCode), so Settings no longer shows 1.0 and update checks compare correctly; branded launcher icons are refreshed (Lanczos, MAD≤15 shipping gate); headless WorkManager starts load the JNI library explicitly, fixing the boot-time `UnsatisfiedLinkError` (#267).
 - **Silent failures surfaced** — update-check, terminal-I/O and metric-alert persistence problems now report instead of degrading quietly (#262); WebDAV precondition warnings reach the UI (#263).
 - **Detached external-editor edits survive until confirmed** (#250, #261).
+- **Cross-device sync merges no longer silently drop edits** — every manifest entry now carries a stable per-device origin stamp; when two devices edited the same entry independently, the merge still resolves newest-wins (so all devices converge) but records the conflict and surfaces a warning naming both sides instead of letting wall-clock ordering quietly discard one device's edit (#248).
 
 ### CI
 - The sftp handle-recycle regression mock is portable and clippy-clean: Windows runners get path-mapped remote args (no drive-letter locals as SFTP names) and the mock no longer trips rust 1.100's `manual_async_fn` lint (#266).

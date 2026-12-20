@@ -165,6 +165,16 @@ pub struct ManifestEntry {
     /// place (the manifest is the authority on "deleted", not the object store).
     #[serde(default)]
     pub deleted: bool,
+    /// Stable identifier of the device that stamped this entry (issue #248): lets
+    /// a merge distinguish "this machine edited twice" (sequential history, where
+    /// newest-wins is simply correct) from "two machines edited independently"
+    /// (concurrent divergence — [`Manifest::merge_report`] records it as a
+    /// [`MergeConflict`] instead of letting wall-clock ordering silently drop one
+    /// side). Empty on manifests written before issue #248 and on hand-built
+    /// entries; an unknown origin cannot prove concurrency, so it never records a
+    /// conflict.
+    #[serde(default)]
+    pub origin: String,
 }
 
 impl ManifestEntry {
@@ -176,6 +186,7 @@ impl ManifestEntry {
             version_ms,
             sha256: hex_lower(&digest),
             deleted: false,
+            origin: String::new(),
         }
     }
 
@@ -187,7 +198,15 @@ impl ManifestEntry {
             version_ms,
             sha256: String::new(),
             deleted: true,
+            origin: String::new(),
         }
+    }
+
+    /// Stamp the originating device's id for merge provenance (issue #248). Pure
+    /// bookkeeping: it never changes the digest, ordering or the merge winner.
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = origin.into();
+        self
     }
 }
 
@@ -197,12 +216,49 @@ pub struct Manifest {
     pub entries: Vec<ManifestEntry>,
 }
 
+/// A cross-device divergence recorded by [`Manifest::merge_report`] (issue #248,
+/// first finding): the same entry id reached both sides with different content and
+/// different origin stamps — two machines edited independently while their wall
+/// clocks disagreed. The merge still resolves deterministically (newest-wins) so
+/// every device converges to the same bytes, but the loser is *reported* instead
+/// of silently applied: a skewed clock may have discarded the genuinely newer edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeConflict {
+    /// The entry id both sides carried.
+    pub id: String,
+    /// True when this device's local staging entry survived the merge.
+    pub kept_local: bool,
+    /// Origin stamp (device id) of the surviving entry.
+    pub kept_origin: String,
+    /// Origin stamp of the discarded entry. Its blob is never deleted from the
+    /// remote store — only the manifest line loses it until someone re-pushes or
+    /// reconciles.
+    pub dropped_origin: String,
+    /// `version_ms` of the surviving entry.
+    pub kept_version_ms: i64,
+    /// `version_ms` of the discarded entry.
+    pub dropped_version_ms: i64,
+}
+
 impl Manifest {
-    /// Deterministic newest-wins merge (design doc §Merge policy): per entry
-    /// id the higher `version_ms` wins; a tie keeps the *local* side so merges
-    /// are stable and repeatable. Result is always sorted by id, so two
-    /// machines merging the same two manifests converge to byte-identical JSON.
+    /// Deterministic newest-wins merge (design doc §Merge policy) — see
+    /// [`Self::merge_report`] for the conflict-recording variant; this convenience
+    /// path discards the report. Callers that surface divergences (issue #248) use
+    /// [`Self::merge_report`] instead.
     pub fn merge(local: &Manifest, remote: &Manifest) -> Manifest {
+        Self::merge_report(local, remote).0
+    }
+
+    /// Newest-wins per entry id with **conflict recording** (issue #248, first
+    /// finding). The winner logic is unchanged — per entry id the higher
+    /// `version_ms` wins, a tie keeps the *local* side, result sorted by id — so
+    /// two machines merging the same pair still converge to byte-identical JSON.
+    /// What is new: when an id present on both sides carries different content
+    /// under *different* origin stamps, that is a concurrent edit by two machines,
+    /// not sequential history; [`MergeConflict`] records which side survived so
+    /// callers can surface it instead of letting wall-clock ordering silently drop
+    /// one device's edit. Deterministic: conflicts come back sorted by entry id.
+    pub fn merge_report(local: &Manifest, remote: &Manifest) -> (Manifest, Vec<MergeConflict>) {
         let mut merged: std::collections::BTreeMap<String, ManifestEntry> =
             std::collections::BTreeMap::new();
         for e in local.entries.iter().chain(remote.entries.iter()) {
@@ -216,12 +272,73 @@ impl Manifest {
                 }
             }
         }
-        Manifest {
-            entries: merged.into_values().collect(), // BTreeMap ⇒ sorted by id
-        }
+        let conflicts = collect_merge_conflicts(&local.entries, &remote.entries);
+        let entries = merged.into_values().collect(); // BTreeMap ⇒ sorted by id
+        (Manifest { entries }, conflicts)
     }
 }
 
+/// Issue #248: an id present on both sides whose content differs under different
+/// non-empty origins is a concurrent edit — record it. Deliberately NOT recorded:
+/// identical content (nothing diverged), tombstones on either side (they propagate
+/// by design, #138 — a delete racing an edit is intent, not clock skew), the same
+/// origin (one machine's sequential history), or an unknown origin (legacy
+/// manifests cannot prove two devices were involved). Winner reconstruction needs
+/// no bookkeeping: the merge replaces only on strictly-newer versions and keeps
+/// the first-seen entry on ties with local chained first, so the local side wins
+/// exactly when `local.version_ms >= remote.version_ms`.
+fn collect_merge_conflicts(
+    local: &[ManifestEntry],
+    remote: &[ManifestEntry],
+) -> Vec<MergeConflict> {
+    fn first_by_id(entries: &[ManifestEntry]) -> HashMap<&str, &ManifestEntry> {
+        let mut map = HashMap::new();
+        for e in entries {
+            map.entry(e.id.as_str()).or_insert(e);
+        }
+        map
+    }
+    let local_ids = first_by_id(local);
+    let remote_ids = first_by_id(remote);
+    let mut conflicts: Vec<MergeConflict> = Vec::new();
+    for (id, le) in &local_ids {
+        let Some(re) = remote_ids.get(*id) else {
+            continue;
+        };
+        if le.deleted || re.deleted || le.sha256 == re.sha256 {
+            continue;
+        }
+        if le.origin.is_empty() || re.origin.is_empty() || le.origin == re.origin {
+            continue;
+        }
+        let kept_local = le.version_ms >= re.version_ms;
+        let (kept_origin, kept_version_ms, dropped_origin, dropped_version_ms) = if kept_local {
+            (
+                le.origin.as_str(),
+                le.version_ms,
+                re.origin.as_str(),
+                re.version_ms,
+            )
+        } else {
+            (
+                re.origin.as_str(),
+                re.version_ms,
+                le.origin.as_str(),
+                le.version_ms,
+            )
+        };
+        conflicts.push(MergeConflict {
+            id: (*id).to_string(),
+            kept_local,
+            kept_origin: kept_origin.to_string(),
+            dropped_origin: dropped_origin.to_string(),
+            kept_version_ms,
+            dropped_version_ms,
+        });
+    }
+    conflicts.sort_by(|a, b| a.id.cmp(&b.id));
+    conflicts
+}
 fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -365,6 +482,38 @@ pub fn load_manifest(dir: &Path) -> Result<Manifest> {
 pub fn save_manifest(dir: &Path, manifest: &Manifest) -> Result<()> {
     let text = serde_json::to_string_pretty(manifest).context("serializing sync manifest")?;
     atomic_write_file(&manifest_path(dir), text.as_bytes())
+}
+
+/// Filename under a staging root holding this machine's stable sync device id (#248).
+const DEVICE_ID_FILE: &str = "device-id";
+
+/// Stable per-device identifier stamped onto entries pushed from this machine (#248):
+/// read or create `<staging>/device-id` once, then reuse it forever. The purpose is
+/// provenance, not secrecy — the id lets a merge distinguish one machine editing
+/// twice (sequential history, where newest-wins is simply correct) from two machines
+/// editing independently (concurrent divergence worth recording as a [`MergeConflict`]).
+/// Best-effort by contract: on filesystem failure the stamp degrades to "" and push
+/// never fails for bookkeeping's sake; an empty origin only disables conflict
+/// detection for that machine's entries, nothing else.
+fn device_id(staging: &Path) -> String {
+    let path = staging.join(DEVICE_ID_FILE);
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let fresh: String = vault::random_bytes::<16>()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // Best-effort create + atomic write; failure degrades to no stamp.
+    if std::fs::create_dir_all(staging).is_ok()
+        && atomic_write_file(&path, fresh.as_bytes()).is_ok()
+    {
+        return fresh;
+    }
+    String::new()
 }
 
 // ---------------------------------------------------------------------------
@@ -978,7 +1127,10 @@ impl SyncEngine {
         // pushes land in the same millisecond — the newest-wins merge then
         // always picks *this* push's digest.
         let version_ms = next_version_ms(&local, entry_id);
-        let entry = ManifestEntry::new(entry_id, plaintext, version_ms);
+        // Stamp the originating device so a later merge can tell this machine's
+        // sequential edits from another device's concurrent edit (#248).
+        let entry = ManifestEntry::new(entry_id, plaintext, version_ms)
+            .with_origin(device_id(&self.staging));
         let remote = Manifest {
             entries: vec![entry],
         };
@@ -1036,12 +1188,26 @@ impl SyncEngine {
     /// Serialized under the same per-root transaction lock as [`Self::push_entry`]
     /// (issue #85), so it cannot interleave with a concurrent push.
     pub async fn merge_remote(&self, remote: &Manifest) -> Result<Manifest> {
+        Ok(self.merge_remote_report(remote).await?.0)
+    }
+
+    /// Same persisted merge as [`Self::merge_remote`], but also returns the
+    /// cross-device conflicts recorded along the way (issue #248, first finding):
+    /// entries both sides edited independently with different content and
+    /// different origin stamps. The winner selection is unchanged — convergence
+    /// stays deterministic newest-wins — the report lets callers surface
+    /// divergences instead of letting wall-clock ordering silently drop one
+    /// device's edit.
+    pub async fn merge_remote_report(
+        &self,
+        remote: &Manifest,
+    ) -> Result<(Manifest, Vec<MergeConflict>)> {
         let lock = transaction_lock(&self.staging);
         let _transaction = lock.lock().await;
         let local = load_manifest(&self.staging)?;
-        let merged = Manifest::merge(&local, remote);
+        let (merged, conflicts) = Manifest::merge_report(&local, remote);
         save_manifest(&self.staging, &merged)?;
-        Ok(merged)
+        Ok((merged, conflicts))
     }
 
     /// Record a deletion (phase 3 tombstones, issue #66): the local manifest's
@@ -1061,7 +1227,11 @@ impl SyncEngine {
             .into_iter()
             .filter(|e| e.id != entry_id)
             .collect();
-        entries.push(ManifestEntry::deleted(entry_id, version_ms));
+        // Origin stamp on tombstones too (#248): provenance travels with the
+        // record even though tombstones never themselves conflict-record.
+        entries.push(
+            ManifestEntry::deleted(entry_id, version_ms).with_origin(device_id(&self.staging)),
+        );
         save_manifest(&self.staging, &Manifest { entries })?;
         Ok(())
     }
@@ -1216,6 +1386,137 @@ mod tests {
     use std::collections::BTreeMap;
     use std::io::{BufRead, Read, Write};
     use std::sync::{Arc, Mutex};
+
+    /// Issue #248 first finding: content differing under different device stamps is
+    /// a concurrent edit — the merge still picks the deterministic winner, but
+    /// records the divergence so pushes can surface it instead of silently dropping
+    /// one side's edit.
+    #[test]
+    fn merge_reports_cross_device_conflicts_without_changing_the_winner() {
+        let local = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"local-v2", 200).with_origin("dev-a")],
+        };
+        let remote = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"remote-v3", 400).with_origin("dev-b")],
+        };
+
+        let (merged, conflicts) = Manifest::merge_report(&local, &remote);
+        // Winner unchanged — deterministic newest-wins decides it.
+        assert_eq!(merged.entries.len(), 1);
+        assert_eq!(merged.entries[0].version_ms, 400);
+        assert_eq!(conflicts.len(), 1);
+        let c = &conflicts[0];
+        assert_eq!(c.id, "hosts");
+        assert!(!c.kept_local);
+        assert_eq!(c.kept_origin, "dev-b");
+        assert_eq!(c.dropped_origin, "dev-a");
+        assert_eq!((c.kept_version_ms, c.dropped_version_ms), (400, 200));
+
+        // Merging from the other device's point of view records the mirror-image
+        // conflict: both sides learn a divergence happened and converge on the same
+        // winner.
+        let (_, back) = Manifest::merge_report(&remote, &local);
+        assert_eq!(back.len(), 1);
+        assert!(back[0].kept_local);
+        assert_eq!(back[0].kept_origin, "dev-b");
+        assert_eq!(back[0].dropped_origin, "dev-a");
+    }
+
+    /// Issue #248: sequential edits by one device, identical content under different
+    /// stamps, and legacy manifests without origins cannot prove two devices
+    /// diverged — none of them record a conflict.
+    #[test]
+    fn merge_records_no_conflict_without_provable_cross_device_divergence() {
+        // Same device edited twice: history, not divergence.
+        let local = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"v2", 200).with_origin("dev-a")],
+        };
+        let same_device = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"v3", 300).with_origin("dev-a")],
+        };
+        assert!(Manifest::merge_report(&local, &same_device).1.is_empty());
+
+        // Identical content under different stamps: nothing was actually lost.
+        let same_content = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"v2", 300).with_origin("dev-b")],
+        };
+        assert!(Manifest::merge_report(&local, &same_content).1.is_empty());
+
+        // Legacy manifest without an origin stamp: cannot prove concurrency.
+        let legacy_local = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"v2", 200)],
+        };
+        let stamped_remote = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"v3", 300).with_origin("dev-b")],
+        };
+        assert!(Manifest::merge_report(&legacy_local, &stamped_remote)
+            .1
+            .is_empty());
+    }
+
+    /// Issue #248 + #138: a tombstone racing an edit on another device propagates by
+    /// design and never records as a conflict — otherwise every legitimate
+    /// delete/edit interleave would fire a warning.
+    #[test]
+    fn tombstone_propagation_is_not_recorded_as_a_conflict() {
+        let local = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"v2", 400).with_origin("dev-a")],
+        };
+        let remote = Manifest {
+            entries: vec![ManifestEntry::deleted("hosts", 500).with_origin("dev-b")],
+        };
+        let (merged, conflicts) = Manifest::merge_report(&local, &remote);
+        assert!(conflicts.is_empty());
+        assert!(merged.entries[0].deleted);
+        assert_eq!(merged.entries[0].version_ms, 500);
+    }
+
+    /// Issue #248: the origin travels through the manifest JSON round-trip, and a
+    /// manifest written before the field existed still loads cleanly (serde
+    /// default — no migration step for existing installs).
+    #[test]
+    fn origin_round_trips_and_legacy_manifests_load_clean() {
+        let legacy_raw =
+            r#"{"entries":[{"id":"hosts","version_ms":7,"sha256":"abc","deleted":false}]}"#;
+        let parsed: Manifest = serde_json::from_str(legacy_raw).expect("legacy manifest parses");
+        assert_eq!(parsed.entries[0].origin, "");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stamped = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"payload", 9).with_origin("dev-x")],
+        };
+        save_manifest(dir.path(), &stamped).expect("save");
+        assert_eq!(load_manifest(dir.path()).expect("load"), stamped);
+    }
+
+    /// Issue #248: pushes stamp entries with a stable per-device id, persisted across
+    /// engine instances over the same staging root.
+    #[tokio::test]
+    async fn pushed_entries_carry_a_stable_device_stamp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staging");
+        let backend = LocalDirBackend::new(dir.path().join("backend"));
+        let engine = SyncEngine::new(&staging);
+
+        engine
+            .push_entry(&backend, "hosts", b"payload-v1", "session-key")
+            .await
+            .expect("push");
+
+        let id = device_id(&staging);
+        assert!(!id.is_empty(), "device id must be generated and persisted");
+        assert_eq!(id, device_id(&staging), "device id is stable across calls");
+
+        // A second engine over the same staging root sees the same identity.
+        let reopened = SyncEngine::new(&staging);
+        assert_eq!(device_id(reopened.staging_dir()), id);
+
+        let staged = load_manifest(&staging).expect("load");
+        assert_eq!(
+            staged.entries[0].origin, id,
+            "the pushed entry carries the device stamp"
+        );
+    }
 
     const MASTER: &str = "correct-horse-battery-staple";
 
