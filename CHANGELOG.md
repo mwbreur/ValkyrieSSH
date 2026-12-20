@@ -7,6 +7,20 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.2 (2026-12-20)
+
+### Fixed
+- **Cloud "preview import" no longer fails the plaintext integrity check** — the import path now persists its manifest merge before pulling payloads (previously it verified freshly pulled blobs against the stale on-disk staging manifest, so any device that had pushed a newer hosts/settings file wedged the preview), and deleted entries with their deliberately-retained remote blob no longer compare against the empty tombstone digest. Live-entry mismatches still fail closed (#268).
+- **SFTP handle slots are recycled again** — bumped russh-sftp to 4.0 so long-lived connections stop exhausting the server's handle cap (#265).
+- **Android APK reports its real version** — `tauri.conf.json` is stamped from the workspace version before scaffold init, gated post-build by both the in-APK conf and `aapt` badging (versionName/versionCode), so Settings no longer shows 1.0 and update checks compare correctly; branded launcher icons are refreshed (Lanczos, MAD≤15 shipping gate); headless WorkManager starts load the JNI library explicitly, fixing the boot-time `UnsatisfiedLinkError` (#267).
+- **Silent failures surfaced** — update-check, terminal-I/O and metric-alert persistence problems now report instead of degrading quietly (#262); WebDAV precondition warnings reach the UI (#263).
+- **Detached external-editor edits survive until confirmed** (#250, #261).
+
+### CI
+- The sftp handle-recycle regression mock is portable and clippy-clean: Windows runners get path-mapped remote args (no drive-letter locals as SFTP names) and the mock no longer trips rust 1.100's `manual_async_fn` lint (#266).
+
+---
+
 ## 2.9.1 (2026-12-19)
 
 ### Added

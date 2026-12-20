@@ -11,7 +11,7 @@
 %global crate valkyriessh-gui
 
 Name:           valkyriessh
-Version:        2.9.1
+Version:        2.9.2
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
 
@@ -103,6 +103,9 @@ EOF
 %{_datadir}/applications/valkyriessh.desktop
 
 %changelog
+
+* Sun Dec 20 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.2-1
+- Release v2.9.2: cloud import-preview integrity fix (#268), SFTP handle-slot recycling via russh-sftp 4.0 (#265), real Android APK version stamp + branded icons + headless JNI guard (#267), surfaced silent failures (#262, #263).
 
 * Sat Dec 19 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.1-1
 - Release v2.9.1: signed Android APK launch-crash fix — R8 keep rules for the JNI bridges and WorkManager/Room/sqlite runtime (#255); CI dex sanity gate (#256).
