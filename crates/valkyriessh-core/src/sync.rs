@@ -1011,6 +1011,17 @@ impl SyncEngine {
         // Integrity check against the manifest when we have an entry for it.
         let manifest = load_manifest(&self.staging)?;
         if let Some(expected) = manifest.entries.iter().find(|e| e.id == entry_id) {
+            // A tombstone carries no digest by design and the remote blob is
+            // deliberately left in place (ManifestEntry::deleted) — there is
+            // nothing to verify against. Report no payload instead: the
+            // leftover bytes must never ride as importable content, and
+            // plan_import plans Delete from the tombstone alone. Without this
+            // skip, any preview after this machine deleted the entry itself
+            // (staging tombstone + retained blob) wedges on a guaranteed
+            // "fails plaintext integrity check".
+            if expected.deleted || expected.sha256.is_empty() {
+                return Ok(None);
+            }
             let digest = hex_lower(&Sha256::digest(&plaintext));
             anyhow::ensure!(
                 digest == expected.sha256,
@@ -1441,6 +1452,42 @@ mod tests {
             .expect("pull_entry")
             .expect("blob present after retry");
         assert_eq!(pulled, b"hostname = srv\n");
+    }
+
+    /// Regression guard for the tombstone skip in pull_entry: a LIVE entry
+    /// whose recorded digest no longer matches the blob must still fail closed
+    /// (#195) — the early return applies only to tombstones / digest-less
+    /// entries, never to a versioned record that disagrees with its blob.
+    #[tokio::test]
+    async fn pull_entry_live_digest_mismatch_still_fails_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staging");
+        let backend = LocalDirBackend::new(dir.path().join("backend"));
+        let engine = SyncEngine::new(&staging);
+
+        engine
+            .push_entry(&backend, "hosts", b"hostname = srv\n", MASTER)
+            .await
+            .expect("push");
+        // The blob moves under an unchanged manifest entry: different bytes
+        // re-sealed over the same id. The live entry keeps the old digest →
+        // verification must refuse, exactly as before the tombstone skip.
+        backend
+            .push(
+                "hosts",
+                &encrypt_blob(b"swapped payload\n", MASTER).expect("seal"),
+            )
+            .await
+            .expect("overwrite blob");
+
+        let err = engine
+            .pull_entry(&backend, "hosts", MASTER)
+            .await
+            .expect_err("live digest mismatch must fail closed");
+        assert!(
+            err.to_string().contains("fails plaintext integrity check"),
+            "{err}"
+        );
     }
 
     // -----------------------------------------------------------------------
