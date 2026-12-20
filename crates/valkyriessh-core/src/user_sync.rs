@@ -1265,11 +1265,13 @@ pub async fn force_import(
     let remote = engine
         .fetch_remote_manifest(backend, master_key)
         .await?
-        .ok_or_else(|| anyhow::anyhow!(
-            "force import needs a reachable cloud manifest mirror — none could be \
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "force import needs a reachable cloud manifest mirror — none could be \
              fetched with this session key; check the sync key and backend, nothing \
              was applied"
-        ))?;
+            )
+        })?;
 
     // 2. One fresh pass: pull + decrypt + verify EVERY selected payload against
     //    the freshly-fetched mirror BEFORE any write. Verification uses the raw
@@ -3699,12 +3701,17 @@ mod tests {
 
         let paths = temp_paths(&format!("foreign-key-{}", std::process::id()));
         let selection = SyncSelection::all();
-        let snapshot = build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
-            .await
-            .expect("snapshot");
+        let snapshot =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot");
         // Pulled payloads are wire-raw: the vocabulary the manifest digest uses.
         assert_eq!(
-            snapshot.payloads.get(ENTRY_HOSTS).expect("payload").as_slice(),
+            snapshot
+                .payloads
+                .get(ENTRY_HOSTS)
+                .expect("payload")
+                .as_slice(),
             raw
         );
 
@@ -3719,16 +3726,23 @@ mod tests {
         )
         .expect("a correctly-paired fresh blob must pass the binding");
         assert!(report.applied.contains(&ENTRY_HOSTS.to_string()));
-        let written = String::from_utf8(std::fs::read(&paths.hosts_toml).expect("written"))
-            .expect("utf8");
-        assert!(written.contains("~/.ssh/id_ed25519"), "key path remapped locally: {written}");
-        assert!(!written.contains("/vsk-no-such-dir"), "foreign path gone: {written}");
+        let written =
+            String::from_utf8(std::fs::read(&paths.hosts_toml).expect("written")).expect("utf8");
+        assert!(
+            written.contains("~/.ssh/id_ed25519"),
+            "key path remapped locally: {written}"
+        );
+        assert!(
+            !written.contains("/vsk-no-such-dir"),
+            "foreign path gone: {written}"
+        );
 
         // The imported copy previews as Unchanged — no perpetual "edited since
         // the last sync" conflict for a file nobody edited.
-        let after = build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
-            .await
-            .expect("snapshot after apply");
+        let after =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot after apply");
         assert!(matches!(
             after
                 .plan
@@ -3781,7 +3795,10 @@ mod tests {
             .await
             .expect("force import over drift");
         assert!(report.applied.contains(&ENTRY_HOSTS.to_string()));
-        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"remote hosts v2");
+        assert_eq!(
+            std::fs::read(&paths.hosts_toml).unwrap(),
+            b"remote hosts v2"
+        );
 
         // Baselines adopted wholesale from the server snapshot — not left to
         // newest-wins against the clock-skewed local entry.
@@ -3794,9 +3811,10 @@ mod tests {
         assert!(!entry.deleted && !entry.sha256.is_empty());
 
         // Next preview is clean: the overwritten copy previews Unchanged.
-        let after = build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
-            .await
-            .expect("snapshot after force");
+        let after =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("snapshot after force");
         assert!(matches!(
             after
                 .plan
@@ -3883,7 +3901,10 @@ mod tests {
         assert!(!paths.hosts_toml.exists());
         let staged = load_manifest(local_engine.staging_dir()).expect("staged");
         assert!(
-            staged.entries.iter().any(|e| e.id == ENTRY_HOSTS && e.deleted),
+            staged
+                .entries
+                .iter()
+                .any(|e| e.id == ENTRY_HOSTS && e.deleted),
             "tombstone adopted into the baseline"
         );
 
@@ -3923,16 +3944,23 @@ mod tests {
         .expect("stale baseline");
 
         let report = clear_local_sync_data(local_engine.staging_dir(), &paths).expect("clear");
-        assert_eq!(report.removed, vec!["hosts".to_string(), "settings".to_string()]);
+        assert_eq!(
+            report.removed,
+            vec!["hosts".to_string(), "settings".to_string()]
+        );
         assert!(report.baseline_cleared);
         assert!(!paths.hosts_toml.exists());
         assert!(!paths.config_toml.exists());
-        assert!(!local_engine.staging_dir().join(crate::sync::MANIFEST_FILE).exists());
+        assert!(!local_engine
+            .staging_dir()
+            .join(crate::sync::MANIFEST_FILE)
+            .exists());
 
         let selection = SyncSelection::all();
-        let snapshot = build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
-            .await
-            .expect("fresh snapshot after clear");
+        let snapshot =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("fresh snapshot after clear");
         assert!(matches!(
             snapshot
                 .plan
@@ -3944,14 +3972,25 @@ mod tests {
             ImportAction::Create
         ));
         assert!(snapshot.plan.conflicts().is_empty());
-        let applied =
-            apply_import(&snapshot.plan, &snapshot.payloads, &snapshot.manifest, &paths, false)
-                .expect("apply after clear");
+        let applied = apply_import(
+            &snapshot.plan,
+            &snapshot.payloads,
+            &snapshot.manifest,
+            &paths,
+            false,
+        )
+        .expect("apply after clear");
         assert!(applied.applied.contains(&ENTRY_HOSTS.to_string()));
-        assert_eq!(std::fs::read(&paths.hosts_toml).unwrap(), b"remote hosts v1");
+        assert_eq!(
+            std::fs::read(&paths.hosts_toml).unwrap(),
+            b"remote hosts v1"
+        );
         // The baseline was re-seeded from the mirror during the snapshot.
         let staged = load_manifest(local_engine.staging_dir()).expect("re-seeded");
-        assert!(staged.entries.iter().any(|e| e.id == ENTRY_HOSTS && !e.deleted));
+        assert!(staged
+            .entries
+            .iter()
+            .any(|e| e.id == ENTRY_HOSTS && !e.deleted));
 
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();

@@ -19,9 +19,9 @@ use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::sync::{backend_from_config, staging_dir, SyncBackend, SyncEngine};
 use valkyriessh_core::user_sync::{
     apply_import, build_export_bundle, build_import_snapshot, build_outgoing_snapshot,
-    push_selected, require_confirmed_outgoing, require_matching_outgoing_preview,
-    require_matching_preview, ImportAction, ImportPaths, OutgoingAction, SyncSelection,
-    SyncedSettings,
+    clear_local_sync_data, force_import, push_selected, require_confirmed_outgoing,
+    require_matching_outgoing_preview, require_matching_preview, ImportAction, ImportPaths,
+    OutgoingAction, SyncSelection, SyncedSettings,
 };
 
 /// Fixed name of the Keystore-backed session-key entry (#169 remainder / #182).
@@ -718,6 +718,79 @@ pub async fn sync_push_apply(
         pushed: outcome.pushed,
         history_recorded: outcome.history_recorded,
         no_op,
+    })
+}
+
+/// Outcome of a force-overwrite import, split so the UI can show what landed
+/// versus what was deliberately left alone. Mirrors the core's
+/// [`ForceImportReport`] field for field; nothing here re-interprets it.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncForceImportDto {
+    /// Entry ids whose local state was overwritten wholesale with the server
+    /// snapshot (or removed because the server tombstoned them).
+    pub applied: Vec<String>,
+    /// Entry ids intentionally untouched: deselected categories, reference-only
+    /// `vault-refs`, and ids the remote mirror carries no payload for.
+    pub skipped: Vec<String>,
+}
+
+/// Escape hatch for wedged sync state (the conflict-dialog action behind an
+/// explicit shown-and-confirmed prompt): the cloud snapshot wins **wholesale**
+/// regardless of drift or origin-stamp checks. One fresh pass — manifest AND
+/// every selected blob are re-fetched together, each decrypted payload verified
+/// AFTER decryption against the freshly-fetched manifest digest — then all
+/// locally-synced stores and baselines are replaced deterministically. A
+/// server-side blob/manifest disagreement refuses the whole import with
+/// pre-import state untouched. The key is only borrowed for decryption and
+/// dropped on return; never persisted here (§1 invariant 2).
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_force_import(
+    master_key: String,
+    state: State<'_, GuiState>,
+) -> Result<SyncForceImportDto, String> {
+    state.set_sync_key(&master_key); // session memory only (issue #99)
+    let (engine, backend) = sync_engine()?;
+    // Issue #151: only this machine's selected categories can be force-imported;
+    // a deselected entry stays remote-only even when the cloud carries it.
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    let selection = SyncSelection::from_sync_entries(&app.cloud_sync.sync_entries);
+    let paths = ImportPaths::from_platform().map_err(|e| e.to_string())?;
+    let report = force_import(&engine, backend.as_ref(), &master_key, &selection, &paths)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(SyncForceImportDto {
+        applied: report.applied,
+        skipped: report.skipped,
+    })
+}
+
+/// What clearing local sync data erased — mirrors the core's [`ClearLocalReport`].
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncClearLocalDto {
+    /// Human names of the local synced copies that were erased ("hosts", "settings").
+    pub removed: Vec<String>,
+    /// True when the sync baseline (staging manifest: digests, versions, origin
+    /// stamps) existed and was erased.
+    pub baseline_cleared: bool,
+}
+
+/// Escape hatch for wedged sync state: erase the LOCAL synced copies and the sync
+/// baseline so the next pull rebuilds cleanly from the cloud mirror. Deliberately
+/// destructive, gated caller-side on a confirmation warning that local-only state
+/// inside those files is lost; vault secrets and sealed restore generations are
+/// NOT touched. Needs no session key — it never reads the cloud.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_clear_local_data() -> Result<SyncClearLocalDto, String> {
+    let staging = staging_dir().ok_or_else(|| "sync staging directory unavailable".to_string())?;
+    let paths = ImportPaths::from_platform().map_err(|e| e.to_string())?;
+    let report = clear_local_sync_data(&staging, &paths).map_err(|e| e.to_string())?;
+    Ok(SyncClearLocalDto {
+        removed: report.removed,
+        baseline_cleared: report.baseline_cleared,
     })
 }
 
