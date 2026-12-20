@@ -156,6 +156,44 @@ jobs:
         # would not satisfy it).
         run: cargo install tauri-cli --locked --version "=2.13.1"
 
+      # Version stamping (v2.9.1 phone evidence): `aapt dump badging` on the installed
+      # v2.9.1 APK self-reported versionCode=1/versionName=1.0 because tauri.conf.json
+      # carried NO `version` field — tauri-cli only writes tauri.android.versionName/
+      # versionCode into gen/android/app/tauri.properties when the conf has one (the
+      # scaffold template then falls back to 1/"1.0"), and it injects the conf verbatim
+      # into assets/tauri.conf.json at build time. This job used to stamp the Cargo.toml
+      # version into the APK *filename* only. Stamp the conf BEFORE init/build so both
+      # the gradle metadata and the injected assets config carry the real version; the
+      # gate below proves it in the finished APK. On tags the tag must equal the workspace
+      # version (release.yml enforces the same pair) — refuse to stamp a divergent one.
+      - name: Stamp version into tauri.conf.json (before scaffold init/build)
+        run: |
+          CARGO_VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ -n "$CARGO_VER" ] || { echo "no version in root Cargo.toml"; exit 1; }
+          case "$GITHUB_REF" in
+            refs/tags/*)
+              TAG_VER="${GITHUB_REF_NAME#v}"
+              if [ "$TAG_VER" != "$CARGO_VER" ]; then
+                echo "tag ${GITHUB_REF_NAME} does not match workspace version ${CARGO_VER} — refusing to stamp a divergent APK version"
+                exit 1
+              fi
+              ;;
+          esac
+          python3 - "$CARGO_VER" <<'PYEOF'
+          import json, sys
+          ver = sys.argv[1]
+          p = 'crates/valkyriessh-gui/tauri.conf.json'
+          with open(p) as f:
+              conf = json.load(f)
+          conf['version'] = ver
+          with open(p, 'w') as f:
+              json.dump(conf, f, indent=2)
+              f.write('\n')
+          print(f"tauri.conf.json version stamped: {ver}")
+          PYEOF
+          grep -q "\"version\": \"$CARGO_VER\"" crates/valkyriessh-gui/tauri.conf.json || { echo "stamp not visible in tauri.conf.json"; exit 1; }
+          echo "STAMPED_VERSION=$CARGO_VER" >> "$GITHUB_ENV"
+
       # gen/ is gitignored, so a fresh CI checkout has no Android scaffold —
       # initialize it each run (same flow as the local on-device proof).
       - name: Initialize Android project (scaffold gen/android)
@@ -256,6 +294,85 @@ jobs:
           EOF
           grep -qF 'dev.valkyruessh.mobile' "$P" || { echo "keep-rules write failed"; exit 1; }
           echo "ProGuard keep rules written ($(grep -c '^-keep' "$P") keep lines)"
+
+      # Launcher icon refresh (v2.9.1 phone evidence): the shipped APK's manifest icon
+      # (@mipmap/ic_launcher rasters, no adaptive XML in the 2.13 scaffold) matched NO
+      # repo artwork — tauri-cli's android template ships PLACEHOLDER mipmap PNGs and
+      # never regenerates them from bundle.icon (local `cargo tauri android init` output
+      # measures MAD ~52/255 vs icons/icon.png at 64x64 LANCZOS). Overwrite every density
+      # bucket with Lanczos resizes of the branded source and gate on the result: an icon
+      # still >15/255 off the brand fails this job loudly instead of shipping a
+      # placeholder launcher icon again. Nothing in `tauri android build` regenerates
+      # res/ afterwards (verified against tauri-cli 2.13.1 source), so the overwrite wins.
+      - name: Refresh scaffold launcher icons from branded source
+        run: |
+          python3 -c 'import PIL' 2>/dev/null || \
+            python3 -m pip install --quiet pillow 2>/dev/null || \
+            python3 -m pip install --quiet --break-system-packages pillow
+          python3 -c 'import PIL' || { echo "pillow unavailable — cannot refresh launcher icons"; exit 1; }
+          python3 - <<'PYEOF'
+          import glob, os, sys
+          from PIL import Image
+
+          SRC = 'crates/valkyriessh-gui/icons/icon.png'
+          ROOTS = [r for r in (
+              'crates/valkyriessh-gui/gen/android/app/src/main/res',
+              'crates/valkyriessh-gui/gen/android/app/res',
+          ) if os.path.isdir(r)]
+          DENSITIES = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+
+          src = Image.open(SRC).convert('RGB')
+          brand_bytes = src.resize((64, 64), Image.LANCZOS).tobytes()
+          if not ROOTS:
+              print('no scaffold res root found under gen/android — init failed?')
+              sys.exit(1)
+
+          def mad(path):
+              im = Image.open(path).convert('RGB').resize((64, 64), Image.LANCZOS)
+              return sum(abs(a - b) for a, b in zip(im.tobytes(), brand_bytes)) / len(brand_bytes)
+
+          refreshed = 0
+          for root in ROOTS:
+              buckets = sorted(glob.glob(os.path.join(root, 'mipmap-*')))
+              if not buckets:
+                  continue
+              for d in buckets:
+                  bucket = os.path.basename(d)[len('mipmap-'):]
+                  if bucket not in DENSITIES:
+                      print(f'unexpected resource bucket {d} — scaffold layout changed?')
+                      sys.exit(1)
+                  size = DENSITIES[bucket]
+                  for icon in ('ic_launcher.png', 'ic_launcher_round.png'):
+                      p = os.path.join(d, icon)
+                      if os.path.exists(p):
+                          src.resize((size, size), Image.LANCZOS).save(p)
+                          refreshed += 1
+                  fg = os.path.join(d, 'ic_launcher_foreground.png')
+                  if os.path.exists(fg):
+                      # adaptive canvas is 108dp — keep the scaffold's pixel dims so a
+                      # future anydpi-v26 layer still finds the expected bitmap size.
+                      with Image.open(fg) as old:
+                          w, h = old.size
+                      src.resize((w, h), Image.LANCZOS).save(fg)
+                      refreshed += 1
+
+          if refreshed == 0:
+              print('no launcher icons found to refresh — scaffold layout changed?')
+              sys.exit(1)
+
+          # MAD gate: every mipmap icon must now BE the brand (threshold 15/255;
+          # placeholder measured ~52, Lanczos-from-source lands at ~0).
+          worst, worst_path = 0.0, None
+          for root in ROOTS:
+              for p in sorted(glob.glob(os.path.join(root, 'mipmap-*/ic_launcher*.png'))):
+                  m = mad(p)
+                  if m > worst:
+                      worst, worst_path = m, p
+          print(f'refreshed {refreshed} icon(s); worst MAD vs brand @64x64: {worst:.1f}/255 ({worst_path})')
+          if worst > 15:
+              print('launcher icons are still not the branded artwork — refusing to ship')
+              sys.exit(1)
+          PYEOF
 
       # Release signing: TAG PUSHES ONLY (#205) — an unsigned release APK is not
       # installable, but only tagged builds are ever signed; main pushes get the
@@ -370,6 +487,60 @@ jobs:
               sys.exit(1)
           print('dex sanity OK:', len(apks), 'apk(s);', len(blob), 'dex bytes scanned')
           EOF
+
+      # Loud version gate (v2.9.1 phone evidence): prove the finished APK carries the
+      # stamped version TWICE — in the assets/tauri.conf.json the CLI injects at build
+      # time, and in the manifest metadata gradle derived from it via tauri.properties
+      # (versionCode = major*1000000 + minor*1000 + patch, per tauri-cli 2.13.1). The
+      # installed v2.9.1 reported versionCode=1/versionName=1.0 here; never ship that
+      # again — fail loudly on any mismatch, debug AND release variants alike.
+      - name: Verify APK version stamp (assets conf + badging)
+        run: |
+          test -n "$STAMPED_VERSION" || { echo "STAMPED_VERSION missing — stamp step did not run?"; exit 1; }
+          python3 - <<'PYEOF'
+          import glob, json, os, re, subprocess, sys, zipfile
+
+          expected = os.environ['STAMPED_VERSION']
+          parts = expected.split('.')
+          if len(parts) != 3 or not all(p.isdigit() for p in parts):
+              print(f'expected version {expected!r} is not major.minor.patch — cannot compute a versionCode')
+              sys.exit(1)
+          apks = glob.glob('crates/valkyriessh-gui/gen/android/app/build/outputs/apk/*/*/*.apk')
+          if not apks:
+              print('no APK produced — build outputs empty')
+              sys.exit(1)
+          apk = apks[0]
+
+          # 1) the config the CLI injected into the APK must carry the stamped version
+          with zipfile.ZipFile(apk) as z:
+              if 'assets/tauri.conf.json' not in z.namelist():
+                  print('assets/tauri.conf.json missing from APK — CLI injection did not run?')
+                  sys.exit(1)
+              conf = json.loads(z.read('assets/tauri.conf.json'))
+          got = conf.get('version')
+          if got != expected:
+              print(f'APK assets/tauri.conf.json version={got!r}, expected {expected!r} — refusing to ship')
+              sys.exit(1)
+          print(f'assets/tauri.conf.json version OK: {got}')
+
+          # 2) the manifest self-report gradle derived from it (aapt badging; build-tools
+          #    pinned by the NDK step — absence fails loudly, same stance as #200).
+          aapt = os.path.join(os.environ.get('ANDROID_HOME', ''), 'build-tools/35.0.1/aapt')
+          if not os.path.exists(aapt):
+              print(f'aapt missing at {aapt} — pinned build-tools install did not run; refusing to skip the badging check')
+              sys.exit(1)
+          exp_code = int(parts[0]) * 1000000 + int(parts[1]) * 1000 + int(parts[2])
+          out = subprocess.run([aapt, 'dump', 'badging', apk], capture_output=True, text=True).stdout
+          vc = re.search(r"versionCode='([^']+)'", out)
+          vn = re.search(r"versionName='([^']+)'", out)
+          if not vc or not vn:
+              print('could not parse aapt badging output — is the APK readable?')
+              sys.exit(1)
+          if vn.group(1) != expected or int(vc.group(1)) != exp_code:
+              print(f'badging self-report versionName={vn.group(1)} versionCode={vc.group(1)}, expected {expected}/{exp_code} — refusing to ship')
+              sys.exit(1)
+          print(f'badging OK: versionName={vn.group(1)} versionCode={vc.group(1)}')
+          PYEOF
 
       # Ship it under a human name: Valkyriessh(<workspace version>).apk — the
       # version comes from Cargo.toml so every bump renames automatically.

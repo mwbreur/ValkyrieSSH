@@ -57,6 +57,15 @@ import java.util.HashMap
  */
 object KeystoreBridge {
 
+    // JNI boot-time guard — same rationale as BackgroundSync: headless process
+    // starts (boot-received work, background threads) never pass through the
+    // Activity that makes Tauri load libvalkyriessh_gui.so. Idempotent per
+    // classloader (no-op when Tauri already loaded it); loud on failure — do NOT
+    // wrap in runCatching (#251 forbids silent failures).
+    init {
+        System.loadLibrary("valkyriessh_gui")
+    }
+
     private const val PREFS_FILE = "valkyruessh_secrets"
     private const val BIOMETRIC_GATE_ENABLED = false
 
