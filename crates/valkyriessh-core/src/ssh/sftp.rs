@@ -3130,6 +3130,10 @@ mod tests {
     struct CapsServer {
         handles: std::collections::HashMap<Vec<u8>, MockState>,
         next: u32,
+        // Remote paths arrive as POSIX strings ("/src/f0.bin"); `root` maps them onto
+        // the host filesystem so one mock serves every CI platform — a Windows
+        // drive-letter path is not an SFTP name do_download accepts.
+        root: std::path::PathBuf,
     }
 
     enum MockState {
@@ -3158,6 +3162,12 @@ mod tests {
             self.next += 1;
             let bytes = self.next.to_be_bytes();
             russh_sftp::protocol::SftpHandle::from(&bytes)
+        }
+
+        /// Maps a POSIX remote path onto the host filesystem under `root`. Windows'
+        /// Path accepts '/' separators, so this mapping is portable by construction.
+        fn resolve(&self, remote: &str) -> std::path::PathBuf {
+            self.root.join(remote.trim_start_matches('/'))
         }
     }
 
@@ -3212,7 +3222,7 @@ mod tests {
             id: u32,
             path: String,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
-            let p = std::path::PathBuf::from(path.as_str());
+            let p = self.resolve(&path);
             let meta =
                 std::fs::metadata(&p).map_err(|_| russh_sftp::protocol::StatusCode::NoSuchFile)?;
             Ok(russh_sftp::protocol::Attrs {
@@ -3226,7 +3236,7 @@ mod tests {
             id: u32,
             path: String,
         ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
-            let p = std::path::PathBuf::from(path.as_str());
+            let p = self.resolve(&path);
             let rd =
                 std::fs::read_dir(&p).map_err(|_| russh_sftp::protocol::StatusCode::NoSuchFile)?;
             let mut entries = Vec::new();
@@ -3277,7 +3287,7 @@ mod tests {
             _pflags: russh_sftp::protocol::OpenFlags,
             _attrs: russh_sftp::protocol::FileAttributes,
         ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
-            let p = std::path::PathBuf::from(filename.as_str());
+            let p = self.resolve(&filename);
             std::fs::metadata(&p).map_err(|_| russh_sftp::protocol::StatusCode::NoSuchFile)?;
             let handle = self.alloc();
             self.handles
@@ -3336,6 +3346,11 @@ mod tests {
         }
         let dst = tmp.path().join("dst");
 
+        // Serve the source dir under a fixed POSIX remote root rather than the host
+        // tempdir path: do_download treats its second arg as an SFTP name, and on
+        // Windows a drive-letter/backslash path is rejected before any handle opens.
+        let remote = "/src";
+
         // The advertised cap is applied to the session automatically at connect.
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
         tokio::spawn(russh_sftp::server::run(
@@ -3343,6 +3358,7 @@ mod tests {
             CapsServer {
                 handles: Default::default(),
                 next: 0,
+                root: tmp.path().to_path_buf(),
             },
         ));
         let sftp = russh_sftp::client::SftpSession::new(client_io)
@@ -3355,7 +3371,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(64);
         do_download(
             &sftp,
-            src.to_str().expect("utf-8 temp dir"),
+            remote,
             dst.to_str().expect("utf-8 temp dir"),
             1,
             &tx,
