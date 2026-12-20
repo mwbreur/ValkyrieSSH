@@ -302,7 +302,7 @@
     }
   }
 
-  // Wedged-state escape hatch (issue lineage #248/#269): the cloud snapshot wins
+  // Wedged-state escape hatch (issue lineage 248/269): the cloud snapshot wins
   // wholesale regardless of the drift/conflict classification above. Gated on an
   // explicit confirmation naming exactly what gets replaced; remote store untouched.
   async function runForceImport(): Promise<void> {
