@@ -1233,7 +1233,7 @@ impl SyncEngine {
             .iter()
             .filter(|e| selected.contains(&e.id.as_str()))
         {
-            match merged.entries.iter().position(|m| m.id == e.id) {
+            match merged.entries.iter().position(|m| m.id == entry.id) {
                 Some(pos) => merged.entries[pos] = entry.clone(),
                 None => merged.entries.push(entry.clone()),
             }
