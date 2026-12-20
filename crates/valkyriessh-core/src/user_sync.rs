@@ -1233,10 +1233,17 @@ pub async fn build_import_snapshot(
     paths: &ImportPaths,
 ) -> Result<ImportSnapshot> {
     let remote = engine.fetch_remote_manifest(backend, master_key).await?;
-    let local = load_manifest(engine.staging_dir())?;
+    // The merge the plan rides on must also be the PERSISTED one: pull_entry
+    // integrity-checks every pulled blob against the on-disk staging manifest.
+    // Merging in memory only (the old shape here) left a machine that had ever
+    // synced an entry verifying another device's freshly pushed blob against
+    // its own stale digest — the reported "synced blob ... fails plaintext
+    // integrity check" on preview import. push_round and sync_with_backend
+    // already persist their merges; the import path does the same now. With no
+    // remote state there is nothing to merge and staging stays untouched.
     let manifest = match remote {
-        Some(remote) => Manifest::merge(&local, &remote),
-        None => local,
+        Some(remote) => engine.merge_remote(&remote).await?,
+        None => load_manifest(engine.staging_dir())?,
     };
     let payloads = pull_payloads(engine, backend, master_key, selection).await?;
     let plan = plan_import(&manifest, &payloads, paths, selection);
@@ -2638,6 +2645,168 @@ mod tests {
             stored.iter().any(|f| f.contains(ENTRY_HOSTS)),
             "tombstone keeps the remote blob: {stored:?}"
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    // -----------------------------------------------------------------------
+    // Regression (reported 2026-12-20): "Preview import from cloud" failed
+    // with `synced blob for hosts fails plaintext integrity check` after
+    // another device had pushed. Both wedges below compare the pulled blob
+    // against the WRONG local record — a stale digest or a tombstone.
+    // -----------------------------------------------------------------------
+
+    /// Bug 1: this machine once synced `hosts`; another machine then pushed a
+    /// newer version and mirrored it. Preview merged the mirror in memory but
+    /// verified the pulled blob against the on-disk staging — the stale local
+    /// digest — so preview died instead of planning the remote content. The
+    /// merge is persisted before pulling now (as push_round already did), and
+    /// verification rides the merged truth: foreign v2 passes, the old local
+    /// file surfaces as an honest Conflict for confirmation (#150/#205).
+    #[tokio::test]
+    async fn preview_after_foreign_push_verifies_remote_not_stale_local() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("stale-wedge");
+
+        // Foreign push: blob sealed on the backend; its staging entry is
+        // restamped deterministically so merge order cannot race now().
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"hosts v2", "session-key")
+            .await
+            .expect("foreign push");
+        crate::sync::save_manifest(
+            remote_engine.staging_dir(),
+            &Manifest {
+                entries: vec![crate::sync::ManifestEntry::new(
+                    ENTRY_HOSTS,
+                    b"hosts v2",
+                    2_000,
+                )],
+            },
+        )
+        .expect("seed remote staging");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror");
+
+        // This machine's staging still records the OLD version — exactly the
+        // state that wedged preview against a moved remote.
+        crate::sync::save_manifest(
+            local_engine.staging_dir(),
+            &Manifest {
+                entries: vec![crate::sync::ManifestEntry::new(
+                    ENTRY_HOSTS,
+                    b"hosts v1",
+                    1_000,
+                )],
+            },
+        )
+        .expect("seed stale staging");
+
+        let paths = temp_paths(&format!("wedge-{}", std::process::id()));
+        std::fs::write(&paths.hosts_toml, b"hosts v1").expect("seed local");
+        let selection = SyncSelection::all();
+
+        let snapshot =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("preview must plan against the remote state, not fail integrity");
+
+        // Remote truth won newest-wins and rode through to the payload.
+        assert_eq!(
+            snapshot.payloads.get(ENTRY_HOSTS),
+            Some(&b"hosts v2".to_vec())
+        );
+        // The persisted staging now carries the merged entry — pull_entry's
+        // verification basis moved with the remote state.
+        let staging = load_manifest(local_engine.staging_dir()).expect("reload staging");
+        let entry = staging
+            .entries
+            .iter()
+            .find(|e| e.id == ENTRY_HOSTS)
+            .expect("hosts entry persisted");
+        assert_eq!(entry.version_ms, 2_000);
+        assert!(!entry.deleted);
+        // Local file is the old version → honest Conflict (confirm before
+        // overwrite), never an integrity failure.
+        assert!(matches!(
+            snapshot
+                .plan
+                .changes
+                .iter()
+                .find(|c| c.entry_id == ENTRY_HOSTS)
+                .map(|c| &c.action),
+            Some(ImportAction::Conflict { .. })
+        ));
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
+    }
+
+    /// Bug 2, same error message: a tombstoned entry keeps its remote blob by
+    /// design (the manifest is the authority on "deleted", not the object
+    /// store) and carries no digest — verifying against that empty placeholder
+    /// can never pass. Once this machine deleted `hosts` itself (staging
+    /// tombstone via push_tombstone or a persisted merge), every preview
+    /// wedged on the retained blob. pull_entry now reports no payload for
+    /// tombstones; plan_import surfaces Delete from the manifest alone, and
+    /// apply removes the local file while the remote blob stays put (#150).
+    #[tokio::test]
+    async fn tombstoned_local_entry_with_retained_blob_plans_delete_not_error() {
+        let (dir, remote_engine, local_engine, backend) = import_fixture("tomb-wedge");
+
+        // Blob present on the backend — deletion never removes it.
+        remote_engine
+            .push_entry(&backend, ENTRY_HOSTS, b"hosts v1", "session-key")
+            .await
+            .expect("seed blob");
+
+        // Both machines carry the tombstone (deterministic stamp): the mirror
+        // agrees, so the merge keeps it either way.
+        let tomb = Manifest {
+            entries: vec![crate::sync::ManifestEntry::deleted(ENTRY_HOSTS, 2_000)],
+        };
+        crate::sync::save_manifest(local_engine.staging_dir(), &tomb)
+            .expect("seed local tombstone");
+        crate::sync::save_manifest(remote_engine.staging_dir(), &tomb)
+            .expect("seed remote tombstone");
+        remote_engine
+            .push_manifest_mirror(&backend, "session-key")
+            .await
+            .expect("mirror tombstone");
+
+        let paths = temp_paths(&format!("tomb-wedge-{}", std::process::id()));
+        std::fs::write(&paths.hosts_toml, b"hosts v1").expect("seed local file");
+        let selection = SyncSelection::all();
+
+        let snapshot =
+            build_import_snapshot(&local_engine, &backend, "session-key", &selection, &paths)
+                .await
+                .expect("a tombstone must not fail plaintext integrity check");
+
+        // Nothing importable: the leftover blob is never offered as content.
+        assert!(!snapshot.payloads.contains_key(ENTRY_HOSTS));
+        let change = snapshot
+            .plan
+            .changes
+            .iter()
+            .find(|c| c.entry_id == ENTRY_HOSTS)
+            .expect("hosts planned");
+        assert!(matches!(change.action, ImportAction::Delete));
+
+        // Apply: the local file goes; the remote blob stays (design).
+        require_matching_preview(Some(&snapshot.fingerprint), &snapshot).expect("binding holds");
+        let report = apply_import(
+            &snapshot.plan,
+            &snapshot.payloads,
+            &snapshot.manifest,
+            &paths,
+            false,
+        )
+        .expect("apply");
+        assert_eq!(report.applied, vec![ENTRY_HOSTS.to_string()]);
+        assert!(!paths.hosts_toml.exists());
 
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(paths.hosts_toml.parent().unwrap()).ok();
