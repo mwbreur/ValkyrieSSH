@@ -58,7 +58,7 @@ vt100 = { package = "vt100-omnyssh", version = "0.15" }
 # Update checker — GitHub Releases query, archive extraction, self-replace
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 semver = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 
 # Password vault (#100/#149): argon2id KDF (already built via russh's ssh-key),
 # AES-256-GCM through ring (already built as russh's crypto backend), getrandom
