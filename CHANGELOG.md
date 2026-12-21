@@ -7,6 +7,16 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.4 (2026-12-21)
+
+### Fixed
+- **Android 17 direct LAN SSH connections (`ACCESS_LOCAL_NETWORK`)** — declares `android.permission.ACCESS_LOCAL_NETWORK` in `AndroidManifest.xml` and requests it at startup on Android 17+ (`LocalNetworkPermission.kt`), so direct `192.168.x.x` / `10.x.x.x` LAN SSH connections no longer time out after 10 s without Tailscale (#286).
+
+### Changed
+- **Dependency upgrades** — migrated `russh` to `0.66.2` (#276), `jni` Android Keystore bridge to `0.22.5` (#281), `sha2` to `0.11.3` (#282), `dirs` to `7.0.0` (#284), `getrandom` to `0.4.4` (#279), `typescript` to `7.1.2` with `@sveltejs/ts-content-mapper` (#283), `vite` `8.4.4` (#277), `svelte` `5.61.1` (#280), `svelte-check` `4.8.1` (#285), `jsdom` `31.3.0` (#278), and GitHub Actions workflow pins (#271–#275).
+
+---
+
 ## 2.9.3 (2026-12-20)
 
 ### Added
