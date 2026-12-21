@@ -256,7 +256,11 @@ fn verify_checksum(archive: &[u8], sums: &str, archive_name: &str) -> Result<()>
 
     let mut hasher = Sha256::new();
     hasher.update(archive);
-    let actual = format!("{:x}", hasher.finalize());
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     if actual != expected {
         anyhow::bail!("checksum mismatch: expected {expected}, got {actual}");
@@ -461,7 +465,11 @@ mod tests {
         let archive = b"release archive contents";
         let mut hasher = Sha256::new();
         hasher.update(archive);
-        let digest = format!("{:x}", hasher.finalize());
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
 
         let sums = format!(
             "{digest}  valkyriessh-x86_64-apple-darwin.tar.gz\nffff  valkyriessh-other.tar.gz\n"

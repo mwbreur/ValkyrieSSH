@@ -395,7 +395,8 @@ fn hash_local_file(path: &Path) -> io::Result<Option<String>> {
     }
     let bytes = fs::read(path)?;
     let digest = Sha256::digest(&bytes);
-    Ok(Some(format!("{digest:x}")))
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(Some(hex))
 }
 
 /// Recursively scan a local directory with hard depth/entry caps and a cooperative
