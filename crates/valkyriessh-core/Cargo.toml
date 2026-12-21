@@ -16,7 +16,20 @@ libc = "0.2"
 
 # SSH. The ring backend, not aws-lc-rs: aws-lc-sys needs cmake and NASM on
 # Windows. flate2 keeps zlib compression.
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh = { version = "0.66", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
 # Handle recycling (#264): in 2.x close_nowait() only sends CLOSE — the client-side
 # handle counter is never decremented (verified: no decrement site exists anywhere in
 # 2.4.0), so recursive copies die with "Limit exceeded: handle limit reached" once the

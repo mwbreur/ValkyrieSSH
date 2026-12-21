@@ -1940,10 +1940,16 @@ async fn try_cert_auth(
         Err(e) => return Err(e),
     };
 
+    let hash = rsa.for_key(handle, key_pair.public_key()).await;
+
     // russh signs file keys itself, so giving up on the wait leaves it free.
     let result = time::timeout(
         AUTH_TIMEOUT,
-        handle.authenticate_openssh_cert(user, Arc::new(key_pair), cert),
+        handle.authenticate_openssh_cert(
+            user,
+            PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash),
+            cert,
+        ),
     )
     .await
     .map_err(|_| Stalled)?
