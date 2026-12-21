@@ -134,11 +134,9 @@ jobs:
           shasum -a 256 valkyriessh-*.tar.gz ValkyrieSSH-*.dmg > SHA256SUMS-macos
           ls -lh
 
-      # The main Release workflow creates the draft only after its Linux/Windows
-      # builds and full CI gates pass. The macOS build may finish first because this
-      # is a separate workflow, so wait for the release before attaching assets.
-      # This workflow is the only one that publishes the draft; cancellation leaves
-      # an unpublished draft instead of an incomplete public release.
+      # The main Release workflow publishes Linux/Windows immediately after its
+      # builds and full CI gates pass, so a slow or flaky macOS runner never holds
+      # up a release. Wait for that release to exist, then attach the macOS assets.
       - name: Wait for the main workflow's release
         if: startsWith(github.ref, 'refs/tags/')
         env:

@@ -487,7 +487,7 @@ jobs:
         with:
           name: ValkyrieSSH ${{ github.ref_name }}
           body: ${{ steps.changelog.outputs.body }}
-          draft: true
+          draft: false
           prerelease: false
           fail_on_unmatched_files: true
           files: |
