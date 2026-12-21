@@ -258,6 +258,29 @@ jobs:
           fi
           grep -qF 'BackgroundSync.schedule' "$MA" || { echo "schedule wiring failed"; exit 1; }
 
+      # Android 17 Local Network Protection: declare ACCESS_LOCAL_NETWORK in the
+      # manifest and request it at runtime in MainActivity.onCreate when the OS
+      # defines the permission. Without it, Android 17 silently drops LAN TCP
+      # sockets (192.168.x.x / 10.x.x.x) causing 10 s SSH timeouts unless routed
+      # through a VPN like Tailscale.
+      - name: Wire Android 17 ACCESS_LOCAL_NETWORK permission into scaffold
+        run: |
+          mkdir -p crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile
+          cp mobile/android/network/LocalNetworkPermission.kt \
+             crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/LocalNetworkPermission.kt
+          MANIFEST=crates/valkyriessh-gui/gen/android/app/src/main/AndroidManifest.xml
+          test -f "$MANIFEST" || { echo "AndroidManifest.xml not found"; exit 1; }
+          if ! grep -qF 'android.permission.ACCESS_LOCAL_NETWORK' "$MANIFEST"; then
+            sed -i '/android\.permission\.INTERNET/a\    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />' "$MANIFEST"
+          fi
+          grep -qF 'android.permission.ACCESS_LOCAL_NETWORK' "$MANIFEST" || { echo "ACCESS_LOCAL_NETWORK manifest injection failed"; exit 1; }
+          MA=$(find crates/valkyriessh-gui/gen/android -name MainActivity.kt -print -quit)
+          test -n "$MA" || { echo "no MainActivity.kt under gen/android"; exit 1; }
+          if ! grep -qF 'LocalNetworkPermission.requestIfNeeded' "$MA"; then
+            sed -i '/super\.onCreate(savedInstanceState)/a\    dev.valkyruessh.mobile.LocalNetworkPermission.requestIfNeeded(this)' "$MA"
+          fi
+          grep -qF 'LocalNetworkPermission.requestIfNeeded' "$MA" || { echo "LocalNetworkPermission wiring failed"; exit 1; }
+
       # R8 keep rules (#255): the release variant's `optimization { enable = true }`
       # (AGP 9) runs R8 over the scaffold's EMPTY proguard-rules.pro and stripped
       # androidx.room + androidx.sqlite — plus dev.valkyruessh.mobile.BackgroundSync
