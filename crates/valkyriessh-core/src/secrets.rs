@@ -277,8 +277,11 @@ pub const SIG_NATIVE_RUN_ONCE: &str = "()I";
 #[cfg(target_os = "android")]
 pub mod android {
     use jni::errors::Error as JniError;
-    use jni::objects::{GlobalRef, JByteArray, JObject, JValue};
-    use jni::{JNIEnv, JavaVM};
+    use jni::objects::{JByteArray, JClass, JObject, JValue};
+    use jni::refs::Global;
+    use jni::signature::RuntimeMethodSignature;
+    use jni::strings::JNIString;
+    use jni::{Env, JavaVM};
     use std::sync::{Arc, OnceLock};
 
     /// JNI name of the reference Kotlin helper (see mobile/android/keystore/KeystoreBridge.kt).
@@ -294,7 +297,7 @@ pub mod android {
     /// application Context once; repeat calls are ignored (first capture wins) and
     /// nothing ever panics across the JNI boundary.
     pub fn capture(
-        env: &mut JNIEnv<'_>,
+        env: &mut Env<'_>,
         context: jni::sys::jobject,
     ) -> Result<(), super::SecretStoreError> {
         let vm = env.get_java_vm().map_err(|e| from_jni("get_java_vm", e))?;
@@ -302,7 +305,7 @@ pub mod android {
         // of this native call (JNI spec ch. 2); `from_raw` wraps it without taking
         // ownership, and `new_global_ref` pins it via NewGlobalRef before this frame
         // ends — the global ref outlives the local one by design.
-        let ctx: JObject<'_> = unsafe { JObject::from_raw(context) };
+        let ctx: JObject<'_> = unsafe { JObject::from_raw(env, context) };
         let store = AndroidKeystoreStore::new(vm, &ctx)?;
         // First capture wins; a repeat nativeInit (e.g. activity recreation) is harmless.
         let _ = CAPTURED_STORE.set(Arc::new(store));
@@ -313,7 +316,7 @@ pub mod android {
     /// EncryptedSharedPreferences with a hardware-backed MasterKey.
     pub struct AndroidKeystoreStore {
         vm: JavaVM,
-        context: GlobalRef,
+        context: Global<JObject<'static>>,
     }
 
     impl AndroidKeystoreStore {
@@ -324,15 +327,9 @@ pub mod android {
         /// or the Context global reference cannot be created. The error never
         /// carries secret material.
         pub fn new(vm: JavaVM, context: &JObject<'_>) -> Result<Self, super::SecretStoreError> {
-            // Scoped so the attach guard's borrow of `vm` ends before `Self` moves it.
-            let context = {
-                let guard = vm
-                    .attach_current_thread()
-                    .map_err(|e| from_jni("attach_current_thread", e))?;
-                guard
-                    .new_global_ref(context)
-                    .map_err(|e| from_jni("new_global_ref(context)", e))?
-            };
+            let context = vm
+                .attach_current_thread(|env| env.new_global_ref(context))
+                .map_err(|e| from_jni("new_global_ref(context)", e))?;
             Ok(Self { vm, context })
         }
 
@@ -351,57 +348,41 @@ pub mod android {
         fn with_env<R>(
             &self,
             op: &str,
-            f: impl FnOnce(&mut JNIEnv<'_>) -> Result<R, JniError>,
+            f: impl FnOnce(&mut Env<'_>) -> Result<R, JniError>,
         ) -> Result<R, super::SecretStoreError> {
-            let mut guard = self
-                .vm
-                .attach_current_thread()
-                .map_err(|e| from_jni(op, e))?;
-            let env = &mut *guard;
-            // `&mut *env` reborrows so `env` stays usable on the error path below.
-            let result = f(&mut *env);
-            match result {
-                Ok(value) => Ok(value),
-                Err(e) => Err(Self::classify_java_failure(op, e, env)),
+            let attached: Result<Result<R, super::SecretStoreError>, JniError> =
+                self.vm.attach_current_thread(|env| {
+                    let result = f(env);
+                    Ok(match result {
+                        Ok(value) => Ok(value),
+                        Err(e) => Err(Self::classify_java_failure(op, e, env)),
+                    })
+                });
+            match attached {
+                Ok(inner) => inner,
+                Err(e) => Err(from_jni(op, e)),
             }
         }
 
-        /// #172a error classification: jni-0.21 records a thrown Java exception as
-        /// `JavaException` but LEAVES the throwable pending (documented behaviour).
-        /// Clear it first — JNI spec ch. 2 allows only exception-handling calls while
-        /// one is pending — then read the Kotlin flag channel
-        /// (`wasLastOperationInvalidated`). A flagged op means
-        /// KeyPermanentlyInvalidatedException → typed recovery signal; unflagged Java
-        /// exceptions fall back to the generic backend error. The readback itself is
-        /// tri-state (#205): when the flag channel cannot be read at all, the outcome
-        /// is explicitly UNCLASSIFIED — never collapsed to "not invalidated". Never
-        /// silent, never "absent", never a guess.
+        /// #172a error classification: jni records a thrown Java exception as
+        /// `JavaException` and leaves the throwable pending. Clear it first — JNI
+        /// spec ch. 2 allows only exception-handling calls while one is pending —
+        /// then read the Kotlin flag channel (`wasLastOperationInvalidated`).
         fn classify_java_failure(
             op: &str,
             e: JniError,
-            env: &mut JNIEnv<'_>,
+            env: &mut Env<'_>,
         ) -> super::SecretStoreError {
             if !matches!(e, JniError::JavaException) {
                 return from_jni(op, e);
             }
-            // Clear so further JNI calls are legal; if even this fails there is
-            // nothing typed left to salvage.
-            if env.exception_clear().is_err() {
-                return from_jni(op, e);
-            }
-            // Tri-state readback (#205): keep the flag-channel call's error so an
-            // outright failed readback stays distinct from a definitive "not
-            // invalidated" answer. jni errors describe JNI-level failures only —
-            // never secret material (contract 3).
+            env.exception_clear();
             let answer = Self::bridge_class(env)
                 .and_then(|class| {
-                    env.call_static_method(
-                        &class,
-                        "wasLastOperationInvalidated",
-                        super::SIG_WAS_INVALIDATED,
-                        &[],
-                    )
-                    .and_then(|value| value.z())
+                    let name = JNIString::from("wasLastOperationInvalidated");
+                    let sig = RuntimeMethodSignature::from_str(super::SIG_WAS_INVALIDATED)?;
+                    env.call_static_method(&class, &name, sig.method_signature(), &[])
+                        .and_then(|value| value.z())
                 })
                 .map_err(|e| e.to_string());
             match super::InvalidationReadback::from_answer(&answer) {
@@ -410,10 +391,6 @@ pub mod android {
                      invalidated (flag handshake, #172a); explicit re-enrolment required"
                 )),
                 super::InvalidationReadback::Unflagged => from_jni(op, e),
-                // The readback itself failed: neither recovery path is proven. This
-                // must not read as "not invalidated", or a genuine
-                // KeyPermanentlyInvalidatedException would steer recovery to retry
-                // instead of re-enrolment (#205).
                 super::InvalidationReadback::Unknown => {
                     let reason = answer
                         .as_ref()
@@ -436,10 +413,11 @@ pub mod android {
                 let jname: JObject<'_> = env.new_string(name)?.into();
                 let jsecret: JObject<'_> = env.byte_array_from_slice(secret)?.into();
                 let ctx = self.context.as_obj();
-                let args: Vec<JValue<'_, '_>> =
-                    vec![(&ctx).into(), (&jname).into(), (&jsecret).into()];
+                let args: Vec<JValue<'_>> = vec![ctx.into(), (&jname).into(), (&jsecret).into()];
+                let method = JNIString::from("storeSecret");
+                let sig = RuntimeMethodSignature::from_str(super::SIG_STORE)?;
                 let ok: bool = env
-                    .call_static_method(&class, "storeSecret", super::SIG_STORE, &args)?
+                    .call_static_method(&class, &method, sig.method_signature(), &args)?
                     .z()?;
                 if ok {
                     Ok(())
@@ -455,18 +433,16 @@ pub mod android {
                 let class = Self::bridge_class(env)?;
                 let jname: JObject<'_> = env.new_string(name)?.into();
                 let ctx = self.context.as_obj();
-                let args: Vec<JValue<'_, '_>> = vec![(&ctx).into(), (&jname).into()];
-                let ret = env.call_static_method(&class, "loadSecret", super::SIG_LOAD, &args)?;
+                let args: Vec<JValue<'_>> = vec![ctx.into(), (&jname).into()];
+                let method = JNIString::from("loadSecret");
+                let sig = RuntimeMethodSignature::from_str(super::SIG_LOAD)?;
+                let ret = env.call_static_method(&class, &method, sig.method_signature(), &args)?;
                 // Kotlin `ByteArray?` -> byte[] or null. Distinguish absent from empty.
                 let obj: JObject<'_> = ret.l()?;
-                if obj.as_raw().is_null() {
+                if obj.is_null() {
                     return Ok(None);
                 }
-                // SAFETY: `obj` is the byte[] this closure just received from the
-                // JVM in this local frame; no other JByteArray represents it, and
-                // it does not outlive `env`. Consuming the raw pointer here keeps
-                // exactly one wrapper alive (JObject was moved into this call).
-                let bytes = unsafe { JByteArray::from_raw(obj.as_raw()) };
+                let bytes = env.cast_local::<JByteArray>(obj)?;
                 let len = env.get_array_length(&bytes)? as usize;
                 let mut raw: Vec<jni::sys::jbyte> = vec![0; len];
                 if len > 0 {
@@ -484,9 +460,11 @@ pub mod android {
                 let class = Self::bridge_class(env)?;
                 let jname: JObject<'_> = env.new_string(name)?.into();
                 let ctx = self.context.as_obj();
-                let args: Vec<JValue<'_, '_>> = vec![(&ctx).into(), (&jname).into()];
+                let args: Vec<JValue<'_>> = vec![ctx.into(), (&jname).into()];
+                let method = JNIString::from("deleteSecret");
+                let sig = RuntimeMethodSignature::from_str(super::SIG_DELETE)?;
                 let ok: bool = env
-                    .call_static_method(&class, "deleteSecret", super::SIG_DELETE, &args)?
+                    .call_static_method(&class, &method, sig.method_signature(), &args)?
                     .z()?;
                 if ok {
                     Ok(())
@@ -498,10 +476,9 @@ pub mod android {
             })
         }
 
-        fn bridge_class<'local>(
-            env: &mut JNIEnv<'local>,
-        ) -> Result<jni::objects::JClass<'local>, JniError> {
-            env.find_class(KEYSTORE_BRIDGE_CLASS)
+        fn bridge_class<'local>(env: &mut Env<'local>) -> Result<JClass<'local>, JniError> {
+            let class_name = JNIString::from(KEYSTORE_BRIDGE_CLASS);
+            env.find_class(&class_name)
         }
     }
 
