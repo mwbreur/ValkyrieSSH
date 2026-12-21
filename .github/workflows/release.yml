@@ -483,7 +483,7 @@ jobs:
       # the only workflow that publishes it. If macOS is cancelled, users never see
       # an incomplete release as the latest version.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           name: ValkyrieSSH ${{ github.ref_name }}
           body: ${{ steps.changelog.outputs.body }}
