@@ -96,7 +96,7 @@ pageant = "0.2"
 # `secrets::android` backend only. Scoped to the android target so desktop and
 # CI builds are completely untouched by this dependency.
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+jni = "0.22"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full", "test-util"] }

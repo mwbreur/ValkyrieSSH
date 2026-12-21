@@ -16,7 +16,7 @@
 //! outcome-returning export, and the (still empty) capture slot for the
 //! Unit-returning one, whose pinned `V` descriptor leaves no room for a code.
 
-use jni::{sys, JNIEnv};
+use jni::{sys, EnvUnowned};
 use std::panic::{self, AssertUnwindSafe};
 use valkyriessh_core::secrets;
 
@@ -43,20 +43,20 @@ pub unsafe extern "system" fn Java_dev_valkyruessh_mobile_KeystoreBridge_nativeI
         if env.is_null() || context.is_null() {
             return;
         }
-        // SAFETY: JNI guarantees `env` is a valid JNIEnv* for this call and `context`
-        // a valid jobject local reference (JNI spec ch. 2/4). `JNIEnv::from_raw`
-        // wraps the pointer without taking ownership, exactly like any native-method
-        // body would use it; the raw jobject is consumed by core's capture(), which
-        // immediately pins it via NewGlobalRef before this frame ends.
-        let mut env = match unsafe { JNIEnv::from_raw(env) } {
-            Ok(env) => env,
-            Err(_) => return,
-        };
-        if let Err(err) = secrets::android::capture(&mut env, context) {
-            // Log-only: panicking here would abort the app at startup. The vault layer
-            // surfaces a typed error later if capture never succeeded.
-            eprintln!("KeystoreBridge.nativeInit capture failed: {err}");
-        }
+        // SAFETY: JNI guarantees `env` is a valid non-null JNIEnv* for this call and
+        // `context` a valid jobject local reference (JNI spec ch. 2/4). `EnvUnowned::from_raw`
+        // wraps the pointer without taking ownership, and `with_env` yields an `Env`
+        // for `secrets::android::capture` which immediately pins `context` via NewGlobalRef.
+        let mut unowned = unsafe { EnvUnowned::from_raw(env) };
+        let outcome = unowned.with_env(|env| -> Result<(), jni::errors::Error> {
+            if let Err(err) = secrets::android::capture(env, context) {
+                // Log-only: panicking here would abort the app at startup. The vault layer
+                // surfaces a typed error later if capture never succeeded.
+                eprintln!("KeystoreBridge.nativeInit capture failed: {err}");
+            }
+            Ok(())
+        });
+        let _ = outcome.into_outcome();
     }));
     if captured.is_err() {
         // Same downstream outcome as a failed capture: the slot stays empty and every
