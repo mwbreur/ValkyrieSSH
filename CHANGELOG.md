@@ -7,6 +7,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.5 (2026-12-22)
+
+### Fixed
+- **Android 17 / HyperOS automatic Local Network prompt (#287):** Deferred `ActivityCompat.requestPermissions` for `ACCESS_LOCAL_NETWORK` via `decorView.postDelayed` (350 ms) with an `SDK_INT >= 37` check and once-per-launch guard, so Android 17 / HyperOS shows the runtime permission dialog automatically instead of silently dropping it inside `onCreate`.
+- **Non-blocking Windows/Linux/Android releases:** Main release workflow now publishes immediately (`draft: false`) without waiting for the separate macOS workflow; macOS attaches its `.dmg` assets whenever it completes.
+
+---
+
 ## 2.9.4 (2026-12-21)
 
 ### Fixed

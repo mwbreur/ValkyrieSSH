@@ -11,7 +11,7 @@
 %global crate valkyriessh-gui
 
 Name:           valkyriessh
-Version:        2.9.4
+Version:        2.9.5
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
 
@@ -103,6 +103,9 @@ EOF
 %{_datadir}/applications/valkyriessh.desktop
 
 %changelog
+
+* Tue Dec 22 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.5-1
+- Release v2.9.5: defer Android 17 ACCESS_LOCAL_NETWORK runtime prompt until activity window is attached (#287); publish Windows/Linux/Android releases immediately without waiting on macOS.
 
 * Mon Dec 21 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.4-1
 - Release v2.9.4: Android 17 ACCESS_LOCAL_NETWORK permission for direct LAN SSH without Tailscale (#286); dependency upgrades (russh 0.66.2, jni 0.22.5, sha2 0.11.3, dirs 7.0, getrandom 0.4, TypeScript 7.1.2, Vite 8.4.4, Svelte 5.61.1).
