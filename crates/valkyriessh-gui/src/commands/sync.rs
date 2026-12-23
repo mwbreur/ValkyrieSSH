@@ -17,6 +17,7 @@ use valkyriessh_core::config::app_config::{
 };
 use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::sync::{backend_from_config, staging_dir, SyncBackend, SyncEngine};
+use valkyriessh_core::sync_warning::{ConfigReadWatch, WatchSignal};
 use valkyriessh_core::user_sync::{
     apply_import, build_export_bundle, build_import_snapshot, build_outgoing_snapshot,
     clear_local_sync_data, force_import, push_selected, require_confirmed_outgoing,
@@ -164,13 +165,26 @@ const BG_TICK_SECS: u64 = 60;
 /// runs").
 pub async fn background_sync_loop(handle: tauri::AppHandle) {
     let mut last_round: Option<std::time::Instant> = None;
+    // Issue #291: config-read failures are classified, deduplicated and cleared
+    // on recovery — never swallowed by `Err(_) => continue`. The watcher emits at
+    // most once per distinct message (no tick flooding); secrets never ride it.
+    let mut cfg_watch = ConfigReadWatch::default();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(BG_TICK_SECS)).await;
-
         // Re-read every tick: a hand-edited or stale config must not spin the timer.
         let app = match load_app_config(None) {
-            Ok(app) => app,
-            Err(_) => continue, // unreadable config: stay quiet, try again next tick
+            Ok(app) => {
+                if matches!(cfg_watch.observe_ok(), WatchSignal::Cleared) {
+                    emit_config_warning(&handle, None).await;
+                }
+                app
+            }
+            Err(err) => {
+                if let WatchSignal::Emit(msg) = cfg_watch.observe_err(&err) {
+                    emit_config_warning(&handle, Some(&msg)).await;
+                }
+                continue; // retry next tick either way — the warning rides above
+            }
         };
         let cs = &app.cloud_sync;
         if !cs.enabled || !cs.background_sync {
@@ -249,6 +263,18 @@ async fn run_background_round(
         outcome.pushed,
         (!warnings.is_empty()).then(|| warnings.join("; ")),
     ))
+}
+
+/// Issue #291: forward a config-read warning (or its clear) to the UI. A dropped
+/// receiver just means no UI is listening — nothing else to do. Secret-free by
+/// construction: [`ConfigReadWatch`] messages carry category and count only.
+async fn emit_config_warning(handle: &tauri::AppHandle, warning: Option<&str>) {
+    let sender = handle.state::<GuiState>().engine_sender();
+    let _ = sender
+        .send(CoreEvent::BackgroundSyncConfigWarning {
+            warning: warning.map(str::to_string),
+        })
+        .await;
 }
 
 /// Current cloud-sync configuration. Safe to call at any time; never touches the

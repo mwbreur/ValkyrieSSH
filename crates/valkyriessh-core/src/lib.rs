@@ -25,6 +25,9 @@ pub mod sync;
 /// snapshots, retention pruning, and preview/apply rollback that rides the same
 /// import transaction engine as user_sync.
 pub mod sync_history;
+/// Issue #291: classified, deduplicated warnings for app-config read failures in
+/// the background sync loop — visible degradation instead of silent skipping.
+pub mod sync_warning;
 pub mod update;
 /// User-facing cloud-sync orchestration (issue #66 phase 3): allowlisted export/import,
 /// preview-before-overwrite, per-session sync key. Built on the `sync` engine.

@@ -266,6 +266,11 @@ pub enum CoreEvent {
         pushed: Vec<String>,
         error: Option<String>,
     },
+    /// Issue #291: the background loop could not read the app config. `warning`
+    /// carries a deduplicated, secret-free message; `None` means the config reads
+    /// again and any earlier warning is cleared. Emitted at most once per distinct
+    /// message — never per tick.
+    BackgroundSyncConfigWarning { warning: Option<String> },
 }
 
 // ---------------------------------------------------------------------------

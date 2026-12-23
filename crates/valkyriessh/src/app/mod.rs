@@ -1624,6 +1624,18 @@ impl App {
                     }
                 }
             }
+            // Issue #291: config-read degradation must stay visible here too —
+            // the warning rides the status line; `None` is the recovery clear.
+            CoreEvent::BackgroundSyncConfigWarning { warning } => match warning {
+                Some(msg) => {
+                    self.view.status_message = Some(format!("Background sync: {msg}"));
+                    tracing::warn!(warning = %msg, "cloud-sync config unreadable");
+                }
+                None => {
+                    self.view.status_message = None;
+                    tracing::info!("cloud-sync config readable again");
+                }
+            },
         }
         Ok(())
     }

@@ -289,7 +289,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::KbdChallengeRequired,
             events::HostKeyVerificationRequired,
             events::Error,
-            events::BackgroundSyncDone
+            events::BackgroundSyncDone,
+            events::BackgroundSyncConfigWarning
         ])
 }
 

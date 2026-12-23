@@ -148,6 +148,10 @@ pub async fn forward_core_events(
             CoreEvent::BackgroundSyncDone { pushed, error } => {
                 let _ = events::BackgroundSyncDone { pushed, error }.emit(&app);
             }
+            // Issue #291: config-read degradation rides its own event — message or clear.
+            CoreEvent::BackgroundSyncConfigWarning { warning } => {
+                let _ = events::BackgroundSyncConfigWarning { warning }.emit(&app);
+            }
             // Other variants are mapped as their producers start. `HostsLoaded`
             // is emitted directly by its command, SFTP results by the per-session
             // forwarder, and `PtyOutput` is superseded by the raw tap (§3.4/§3.6).

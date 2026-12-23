@@ -36,6 +36,7 @@ import { sessions } from '#lib/stores/sessions';
 import { sftp } from '#lib/stores/sftp';
 import { performClose } from '#lib/stores/navigation';
 import { lastError } from '#lib/stores/notifications';
+import { syncConfigWarning } from '#lib/stores/syncWarning';
 import {
   keySetup,
   reduceComplete,
@@ -201,6 +202,13 @@ export function applyBackgroundSyncDone(
   payload: { pushed: string[]; error: string | null }
 ): void {
   if (payload.error !== null) lastError.set(`Background sync failed: ${payload.error}`);
+}
+
+// Issue #291: config-read degradation in the background loop. `warning` shows the
+// deduplicated message; null clears it once the config reads again. Unlike round
+// failures this must also CLEAR, so it rides its own store instead of lastError.
+export function applyBackgroundSyncConfigWarning(payload: { warning: string | null }): void {
+  syncConfigWarning.set(payload.warning);
 }
 
 // An encrypted key the core could not use (tech-gui.md §4.3). Queued per key, so
