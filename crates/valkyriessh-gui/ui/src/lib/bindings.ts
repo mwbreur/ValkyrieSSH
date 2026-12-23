@@ -1978,7 +1978,7 @@ group?: string | null;
 /**
  * Favourite pin (issue #307).
  */
-favourite: boolean; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; 
+favourite?: boolean; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean;
 /**
  * Command a terminal runs instead of a login shell (issue #163); `None` means a plain shell.
  */
