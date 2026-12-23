@@ -488,6 +488,22 @@ jobs:
       # Loud gate (#255): prove the finished APK's dex still carries the symbols
       # R8 must not eat. Runs for debug AND release builds — if this ever fires,
       # the artifact would crash on launch exactly like v2.9.0 did; never ship it.
+      # Issue #288: run the permission-prompt decision unit tests against the
+      # scaffold AFTER the APK build, so gradle's Android SDK platforms are
+      # already provisioned; junit is added only if the template lacks it.
+      - name: Kotlin unit tests (#288)
+        run: |
+          APP=crates/valkyriessh-gui/gen/android/app
+          BUILD="$APP/build.gradle.kts"
+          test -f "$BUILD" || { echo "scaffold build.gradle.kts missing — init failed?"; exit 1; }
+          grep -qF 'junit:junit' "$BUILD" || \
+            sed -i '/^dependencies {/a\    testImplementation("junit:junit:4.13.2")' "$BUILD"
+          mkdir -p "$APP/src/test/java/dev/valkyruessh/mobile"
+          cp mobile/android/network/LocalNetworkPermissionTest.kt \
+             "$APP/src/test/java/dev/valkyruessh/mobile/LocalNetworkPermissionTest.kt"
+          cd crates/valkyriessh-gui/gen/android
+          ./gradlew :app:testDebugUnitTest --no-daemon
+
       - name: Verify APK dex kept JNI + WorkManager symbols (#255)
         run: |
           python3 - <<'EOF'
