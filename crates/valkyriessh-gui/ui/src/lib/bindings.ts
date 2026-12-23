@@ -1244,6 +1244,33 @@ async quickCheck(hostName: string) : Promise<Result<AddressProbeDto[], CommandEr
 }
 },
 /**
+ * Application-wide Diagnostics Centre (#294): read-only health across version,
+ * cloud-sync config, background state, last recorded run, vault and key flags.
+ * Never touches the network and needs no key.
+ */
+async diagnosticsCentre() : Promise<Result<DiagnosticsCentreDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("diagnostics_centre") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Export a redacted support bundle beside the rolling logs (#294). Metadata
+ * only — no password, key or payload bytes; host names/addresses join solely
+ * on the caller's explicit choice. The path is returned so the user can attach
+ * it to an issue after reviewing the centre above.
+ */
+async exportSupportBundle(includeHosts: boolean) : Promise<Result<SupportBundleDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("export_support_bundle", { includeHosts }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Start a manual fleet scan over the current host scope (#221). One run at a time:
  * a second click while a scan is in flight is rejected, mirroring the TUI's model.
  * Cancel via [`fleet_scan_cancel`]; unreported hosts come back `Cancelled`.
@@ -1732,6 +1759,7 @@ droppedBlob: string | null }
 export type ConnectionStatusDto = { kind: "unknown" } | { kind: "connecting" } | { kind: "connected" } | { kind: "failed"; message: string }
 export type ContainerInfoDto = { id: string; name: string; image: string; state: string; status: string; ports: string }
 export type ContainerListDto = { runtime: string; containers: ContainerInfoDto[] }
+export type DiagnosticsCentreDto = { appVersion: string; generatedAtMs: number; checks: HealthCheckDto[] }
 export type DiagnosticsReportDto = { hostName: string; durationMs: number; 
 /**
  * Ordered; one group per candidate address tried.
@@ -1861,6 +1889,27 @@ settings: number | null;
  * Vault-reference name count in the sealed payload.
  */
 vaultRefs: number | null }
+/**
+ * One centre check: a verdict plus the plain-language cause/next action the
+ * UI renders verbatim — it never re-derives remediation text.
+ */
+export type HealthCheckDto = { 
+/**
+ * Stable snake_case name (`version`, `cloud-sync-config`, …).
+ */
+name: string; 
+/**
+ * True when the check found nothing unhealthy.
+ */
+ok: boolean; 
+/**
+ * Human-readable state line ("WebDAV backend configured", "no generation recorded").
+ */
+detail: string; 
+/**
+ * Likely cause + next safe action when `ok` is false; null otherwise.
+ */
+causeHint: string | null }
 /**
  * Read-only snapshot of one host; every field degrades to `None` when the probe
  * missed a section — the frontend renders those as an em-dash, never blank.
@@ -2150,6 +2199,11 @@ failureLabel: string | null;
  * One-line remediation for the failure, if any.
  */
 failureHint: string | null }
+export type SupportBundleDto = { 
+/**
+ * Where the redacted JSON landed — safe to attach to an issue.
+ */
+path: string; bytes: number; includeHosts: boolean; hostCount: number }
 /**
  * One planned import change for the preview list — rendered verbatim from the
  * core's [`ImportAction::summary`]; nothing is written before the user has seen it.

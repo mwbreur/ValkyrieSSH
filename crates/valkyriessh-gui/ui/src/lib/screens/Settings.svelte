@@ -16,6 +16,7 @@
   import { Surface, Icon } from '#lib/theme';
   import Select from '#lib/components/Select.svelte';
   import BackgroundControls from '#lib/components/BackgroundControls.svelte';
+  import DiagnosticsCentre from '#lib/components/DiagnosticsCentre.svelte';
   import { theme } from '#lib/stores/theme';
   import { windowBackground, terminalBackground } from '#lib/stores/background';
   import {
@@ -1815,6 +1816,9 @@ async function saveGeneral() {
         </div>
       </div>
     </Surface>
+
+    <!-- Application-wide health + redacted support bundle, issue 294 -->
+    <DiagnosticsCentre />
 
     <!-- About: selectable, so the version can be pasted into a bug report -->
     {#if version}
