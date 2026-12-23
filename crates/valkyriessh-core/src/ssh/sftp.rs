@@ -645,9 +645,17 @@ async fn sftp_task_loop(
                 remote,
                 transfer_id,
             } => {
-                let result = do_upload(&local, &sftp, &remote, transfer_id, &event_tx, &cancel)
-                    .await
-                    .map_err(|e| format!("{e:#}"));
+                let result = do_upload(
+                    &local,
+                    &sftp,
+                    &remote,
+                    transfer_id,
+                    &event_tx,
+                    &cancel,
+                    &resumes,
+                )
+                .await
+                .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
                 let _ = event_tx
                     .send(CoreEvent::SftpOpDone {
@@ -687,9 +695,17 @@ async fn sftp_task_loop(
                 remote,
                 transfer_id,
             } => {
-                let result = do_upload(&local, &sftp, &remote, transfer_id, &event_tx, &cancel)
-                    .await
-                    .map_err(|e| format!("{e:#}"));
+                let result = do_upload(
+                    &local,
+                    &sftp,
+                    &remote,
+                    transfer_id,
+                    &event_tx,
+                    &cancel,
+                    &resumes,
+                )
+                .await
+                .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
                 let _ = event_tx
                     .send(CoreEvent::SftpOpDone {
@@ -1857,6 +1873,7 @@ async fn do_upload(
     transfer_id: TransferId,
     event_tx: &mpsc::Sender<CoreEvent>,
     cancel: &Cancel<'_>,
+    resumes: &ResumeLog,
 ) -> anyhow::Result<()> {
     check_paths(local, remote)?;
     cancel.check()?;
@@ -1880,7 +1897,7 @@ async fn do_upload(
         // server may not have: `CREATE|TRUNCATE|WRITE` fails when a parent is missing,
         // so create the remote ancestors on demand before opening the file.
         ensure_remote_parents(sftp, remote, mode).await?;
-        let result = upload_file(local, sftp, remote, mode, &mut progress, cancel).await;
+        let result = upload_file(local, sftp, remote, mode, &mut progress, cancel, resumes).await;
         if result.is_ok() {
             progress.finish_file().await;
         }
@@ -1909,7 +1926,17 @@ async fn do_upload(
     }
     for file in &plan.files {
         progress.set_current_file(&file.src).await;
-        match upload_file(&file.src, sftp, &file.dst, file.mode, &mut progress, cancel).await {
+        match upload_file(
+            &file.src,
+            sftp,
+            &file.dst,
+            file.mode,
+            &mut progress,
+            cancel,
+            resumes,
+        )
+        .await
+        {
             Err(e) if e.is::<Cancelled>() => return Err(e),
             Err(e) => {
                 skipped.add(&file.src, format_args!("{e:#}"));
@@ -1989,6 +2016,10 @@ async fn create_remote_dir(
     Ok(())
 }
 
+/// Uploads `local` to `remote`. A failed attempt keeps its remote part and records it;
+/// a retry appends only when the guard holds — remote size equals the recorded offset and
+/// the local source length is unchanged — so a changed source never continues into a wrong
+/// remote part (issue 293). A cancel removes the part, as before.
 async fn upload_file(
     local: &str,
     sftp: &russh_sftp::client::SftpSession,
@@ -1996,8 +2027,21 @@ async fn upload_file(
     mode: Option<u32>,
     progress: &mut Progress<'_>,
     cancel: &Cancel<'_>,
+    resumes: &ResumeLog,
 ) -> anyhow::Result<()> {
     cancel.check()?;
+    let key = (local.to_string(), remote.to_string());
+    let record = resumes.lock().expect("resume log").get(&key).copied();
+    let mut resume_at: Option<u64> = None;
+    if let Some((offset, seen_local)) = record {
+        let current_remote = sftp.metadata(remote).await.ok().and_then(|m| m.size);
+        let local_len = tokio::fs::metadata(local).await.ok().map(|m| m.len());
+        if let (Some(cr), Some(ll)) = (current_remote, local_len) {
+            if cr == offset && ll == seen_local && offset <= ll {
+                resume_at = Some(offset);
+            }
+        }
+    }
     let mut local_file = tokio::fs::File::open(local)
         .await
         .context("open local file for upload")?;
@@ -2007,11 +2051,24 @@ async fn upload_file(
         permissions: mode.map(|mode| mode | 0o200),
         ..FileAttributes::empty()
     };
-    let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
+    // A guarded resume appends onto the retained remote part; anything else starts fresh.
+    let flags = if resume_at.is_some() {
+        OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::APPEND
+    } else {
+        OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE
+    };
     let mut remote_file = sftp
         .open_with_flags_and_attributes(remote, flags, attrs)
         .await
         .context("create remote file for upload")?;
+    if let Some(offset) = resume_at {
+        // Skip the already-sent prefix of the local source; the remote keeps its part.
+        let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
+        local_file
+            .read_exact(&mut prefix)
+            .await
+            .context("drain sent prefix")?;
+    }
 
     let mut buf = vec![0u8; 65_536];
     let copied = async {
@@ -2034,13 +2091,29 @@ async fn upload_file(
     .await;
 
     if copied.is_err() {
-        // Bounded: a server that stalled the copy may not answer these either.
-        let _ = time::timeout(Duration::from_secs(5), async {
-            // Closed first, or the handle would close only after the removal.
-            let _ = remote_file.shutdown().await;
-            let _ = sftp.remove_file(remote).await;
-        })
-        .await;
+        // Bounded: a server that stalled the copy may not answer these either. Closed
+        // first, or the handle would close only after any follow-up request.
+        let _ = time::timeout(Duration::from_secs(5), remote_file.shutdown()).await;
+        if copied
+            .as_ref()
+            .err()
+            .map_or(false, |e: &anyhow::Error| e.is::<Cancelled>())
+        {
+            // A cancel leaves the server as clean as before: the part goes away.
+            let _ = time::timeout(Duration::from_secs(5), sftp.remove_file(remote)).await;
+            resumes.lock().expect("resume log").remove(&key);
+        } else {
+            // Any other failure keeps the partial for a guarded resume (issue 293).
+            if let Ok(Ok(meta)) = time::timeout(Duration::from_secs(5), sftp.metadata(remote)).await
+            {
+                if let (Some(sz), Ok(ll)) = (meta.size, tokio::fs::metadata(local).await) {
+                    resumes
+                        .lock()
+                        .expect("resume log")
+                        .insert(key.clone(), (sz, ll.len()));
+                }
+            }
+        }
     }
     // Writes are pipelined (russh-sftp >= 2.4): dropping the file without
     // closing it discards pending write acks. A successful copy is not complete
@@ -2050,9 +2123,7 @@ async fn upload_file(
             .await
             .map_err(|_| anyhow::anyhow!("timed out waiting for remote upload to close"))?
             .context("close remote file after upload")?;
-    } else {
-        // Preserve the original copy/cancellation error; cleanup is best effort.
-        let _ = time::timeout(Duration::from_secs(5), remote_file.shutdown()).await;
+        resumes.lock().expect("resume log").remove(&key);
     }
     copied
 }
@@ -2923,6 +2994,7 @@ mod tests {
             1,
             &tx,
             &no_cancel(&cancels),
+            &resume_log(),
         )
         .await
         .expect_err("the link is reported");
@@ -3026,6 +3098,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let cancels = Cancels::default();
         let cancel = no_cancel(&cancels);
+        let resumes = resume_log();
         let upload = do_upload(
             src.to_str().expect("utf-8"),
             &sftp,
@@ -3033,6 +3106,7 @@ mod tests {
             1,
             &tx,
             &cancel,
+            &resumes,
         );
         let watch = async {
             while let Some(CoreEvent::FileTransferProgress {
@@ -3054,6 +3128,123 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_guarded_upload_resume_appends_only_when_the_pair_matches() {
+        let Some(sftp) = local_sftp(&[]).await else {
+            eprintln!("no sftp-server on this machine; skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let str_of = |rel: &str| {
+            tmp.path()
+                .join(rel)
+                .to_str()
+                .expect("utf-8 temp dir")
+                .to_string()
+        };
+        std::fs::write(tmp.path().join("seed"), "abcdef").expect("seed");
+
+        // A first attempt got four bytes up before it broke; the pair matches now.
+        let resumes = resume_log();
+        let part_flags = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
+        let mut part = sftp
+            .open_with_flags_and_attributes(
+                str_of("remote.txt"),
+                part_flags,
+                FileAttributes::empty(),
+            )
+            .await
+            .expect("open partial");
+        part.write_all(b"abcd").await.expect("write partial");
+        part.shutdown().await.expect("close partial");
+        resumes
+            .lock()
+            .expect("resume log")
+            .insert((str_of("seed"), str_of("remote.txt")), (4, 6));
+
+        let cancels = Cancels::default();
+        do_upload(
+            &str_of("seed"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&cancels),
+            &resumes,
+        )
+        .await
+        .expect("guarded resume upload");
+
+        assert_eq!(
+            do_read_file(&sftp, &str_of("remote.txt"))
+                .await
+                .expect("read back"),
+            "abcdef"
+        );
+        assert!(
+            resumes.lock().expect("resume log").is_empty(),
+            "a finished pair leaves no guard behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stale_upload_guard_restarts_fresh_instead_of_corrupting() {
+        let Some(sftp) = local_sftp(&[]).await else {
+            eprintln!("no sftp-server on this machine; skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let str_of = |rel: &str| {
+            tmp.path()
+                .join(rel)
+                .to_str()
+                .expect("utf-8 temp dir")
+                .to_string()
+        };
+        std::fs::write(tmp.path().join("seed"), "abcdef").expect("seed");
+
+        // The recorded offset is beyond what the server actually holds: stale.
+        let resumes = resume_log();
+        let part_flags = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
+        let mut part = sftp
+            .open_with_flags_and_attributes(
+                str_of("remote.txt"),
+                part_flags,
+                FileAttributes::empty(),
+            )
+            .await
+            .expect("open partial");
+        part.write_all(b"abcd").await.expect("write partial");
+        part.shutdown().await.expect("close partial");
+        resumes
+            .lock()
+            .expect("resume log")
+            .insert((str_of("seed"), str_of("remote.txt")), (10, 6));
+
+        let cancels = Cancels::default();
+        do_upload(
+            &str_of("seed"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&cancels),
+            &resumes,
+        )
+        .await
+        .expect("fresh upload over the stale guard");
+
+        assert_eq!(
+            do_read_file(&sftp, &str_of("remote.txt"))
+                .await
+                .expect("read back"),
+            "abcdef"
+        );
+        assert!(resumes.lock().expect("resume log").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_folder_uploads_to_a_server_that_will_not_set_modes() {
         let Some(sftp) = local_sftp(&["-P", "setstat"]).await else {
             eprintln!("no sftp-server on this machine; skipped");
@@ -3068,9 +3259,17 @@ mod tests {
         let cancels = Cancels::default();
         let cancel = no_cancel(&cancels);
         let (tx, _rx) = mpsc::channel(64);
-        do_upload(&str_of("src"), &sftp, &str_of("up"), 1, &tx, &cancel)
-            .await
-            .expect("uploaded");
+        do_upload(
+            &str_of("src"),
+            &sftp,
+            &str_of("up"),
+            1,
+            &tx,
+            &cancel,
+            &resume_log(),
+        )
+        .await
+        .expect("uploaded");
         assert_eq!(std::fs::read(path("up/a/b/f.txt")).expect("read"), b"hello");
     }
 
@@ -3118,9 +3317,17 @@ mod tests {
             )
             .await
             .expect("file downloaded");
-            do_upload(&str_of("key"), &sftp, &str_of("up"), round, &tx, &cancel)
-                .await
-                .expect("file uploaded");
+            do_upload(
+                &str_of("key"),
+                &sftp,
+                &str_of("up"),
+                round,
+                &tx,
+                &cancel,
+                &resume_log(),
+            )
+            .await
+            .expect("file uploaded");
         }
         // As sftp's get leaves it: the owner may write, nobody else gains anything.
         assert_eq!(mode_of(&path("dl")), 0o600);
@@ -3150,6 +3357,7 @@ mod tests {
             1,
             &mpsc::channel(8).0,
             &no_cancel(&Cancels::default()),
+            &resume_log(),
         )
         .await
         .expect("seed uploaded");
@@ -3209,6 +3417,7 @@ mod tests {
             1,
             &mpsc::channel(8).0,
             &no_cancel(&Cancels::default()),
+            &resume_log(),
         )
         .await
         .expect("seed uploaded");
