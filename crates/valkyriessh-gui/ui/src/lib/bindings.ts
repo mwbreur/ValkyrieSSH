@@ -1970,7 +1970,15 @@ failedServices: string[] }
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;
  * the key path itself never crosses the boundary.
  */
-export type HostDto = { name: string; hostname: string; user: string; port: number; tags: string[]; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; 
+export type HostDto = { name: string; hostname: string; user: string; port: number; tags: string[]; 
+/**
+ * User-defined group label (issue #307); `None` = ungrouped.
+ */
+group?: string | null; 
+/**
+ * Favourite pin (issue #307).
+ */
+favourite: boolean; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; 
 /**
  * Command a terminal runs instead of a login shell (issue #163); `None` means a plain shell.
  */

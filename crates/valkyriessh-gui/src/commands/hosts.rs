@@ -193,6 +193,10 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
             if !read_only_given {
                 host.read_only = existing.read_only;
             }
+            // Issue #307: group and favourite live outside the edit form; an edit
+            // (or a rename through this same machinery) must never drop them.
+            host.group = host.group.or_else(|| existing.group.clone());
+            host.favourite = host.favourite || existing.favourite;
             host.password = host.password.or_else(|| existing.password.clone());
             host.identity_file = host
                 .identity_file
@@ -521,6 +525,22 @@ mod tests {
         assert_eq!(hosts.len(), 1, "a rename is in-place, not an append");
         assert_eq!(hosts[0].name, "new-name");
         assert_eq!(hosts[0].hostname, "renamed.example.com");
+    }
+
+    #[test]
+    fn edit_keeps_group_and_favourite_the_form_cannot_observe() {
+        // Issue #307: neither field is in the edit payload, so an ordinary edit
+        // must carry them over exactly like the other backend-only fields.
+        let mut hosts = vec![Host {
+            name: "web".to_string(),
+            group: Some("eu".to_string()),
+            favourite: true,
+            source: HostSource::Manual,
+            ..Host::default()
+        }];
+        upsert(&mut hosts, input("web"), None);
+        assert_eq!(hosts[0].group.as_deref(), Some("eu"));
+        assert!(hosts[0].favourite);
     }
 
     #[test]
