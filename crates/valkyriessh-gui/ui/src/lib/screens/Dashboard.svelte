@@ -14,6 +14,7 @@
     serverCards,
     filterHosts,
     filterByTags,
+    filterFavourites,
     allTags,
     groupByTag,
     sortCards,
@@ -154,15 +155,20 @@
   const keyOf = $derived(orderKeys($hosts));
   const hiddenSet = $derived(new Set($dashboardView.hiddenHosts));
   const hiddenCount = $derived($serverCards.filter((c) => hiddenSet.has(c.host.name)).length);
+  // The favourites switch only earns its place once a host is pinned (upstream issue 307).
+  const hasFavourites = $derived($serverCards.some((c) => c.host.favourite));
   const visibleCards = $derived.by(() => {
-    const base = filterByTags(filterHosts($serverCards, query), selectedTags).filter((c) => {
+    const withFavs = filterFavourites(
+        filterByTags(filterHosts($serverCards, query), selectedTags),
+        $dashboardView.favouritesOnly
+      ).filter((c) => {
       if (!showHidden && hiddenSet.has(c.host.name)) return false;
       if ($dashboardView.onlineOnly && (c.offline || c.overall === 'off' || c.overall === 'unknown')) {
         return false;
       }
       return true;
     });
-    return onScreen(base);
+    return onScreen(withFavs);
   });
   const groups = $derived($dashboardView.groupByTag ? groupByTag(visibleCards) : []);
 
@@ -210,6 +216,7 @@
     $dashboardView.groupByTag ||
       $dashboardView.sort !== 'custom' ||
       $dashboardView.onlineOnly ||
+      $dashboardView.favouritesOnly ||
       hiddenCount > 0
   );
 
@@ -658,6 +665,30 @@
                 ></span>
               </button>
             </div>
+            {#if hasFavourites}
+              <div class="flex items-center justify-between gap-4 border-t border-default pt-4 max-[480px]:flex-wrap max-[480px]:gap-2 max-[480px]:pt-2">
+                <div class="min-w-0">
+                  <p class="text-sm">Favourites only</p>
+                  <p class="text-xs text-muted">Show pinned hosts, hide the rest.</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={$dashboardView.favouritesOnly}
+                  aria-label="Favourites only"
+                  onclick={() => dashboardView.toggleFavouritesOnly()}
+                  class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {$dashboardView.favouritesOnly
+                    ? 'bg-accent'
+                    : 'bg-surface-inset'}"
+                >
+                  <span
+                    class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {$dashboardView.favouritesOnly
+                      ? 'left-[1.375rem]'
+                      : 'left-0.5'}"
+                  ></span>
+                </button>
+              </div>
+            {/if}
             {#if hiddenCount > 0}
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4 text-xs max-[480px]:pt-2">
                 <span class="min-w-0 truncate text-muted">{hiddenCount} hidden host{hiddenCount === 1 ? '' : 's'}</span>

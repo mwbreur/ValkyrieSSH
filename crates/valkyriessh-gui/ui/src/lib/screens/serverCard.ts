@@ -244,7 +244,8 @@ export const serverCards = derived(
     )
 );
 
-// Case-insensitive substring filter over a card's name / hostname / tags / notes,
+// Case-insensitive substring filter over a card's name / hostname / tags / group label (issue
+// #307) / notes,
 // mirroring the TUI host search (crates/valkyriessh/src/app/host.rs `filter_hosts`). An
 // empty query keeps every card.
 export function filterHosts(cards: ServerCard[], query: string): ServerCard[] {
@@ -255,6 +256,7 @@ export function filterHosts(cards: ServerCard[], query: string): ServerCard[] {
       host.name.toLowerCase().includes(q) ||
       host.hostname.toLowerCase().includes(q) ||
       host.tags.some((t) => t.toLowerCase().includes(q)) ||
+      (host.group?.toLowerCase().includes(q) ?? false) ||
       (host.notes?.toLowerCase().includes(q) ?? false)
   );
 }
@@ -264,6 +266,12 @@ export function filterHosts(cards: ServerCard[], query: string): ServerCard[] {
 export function filterByTags(cards: ServerCard[], selected: ReadonlySet<string>): ServerCard[] {
   if (selected.size === 0) return cards;
   return cards.filter(({ host }) => host.tags.some((t) => selected.has(t.trim())));
+}
+
+// Favourites filter (issue #307): when on, only pinned favourites stay; off keeps all.
+export function filterFavourites(cards: ServerCard[], favouritesOnly: boolean): ServerCard[] {
+  if (!favouritesOnly) return cards;
+  return cards.filter(({ host }) => host.favourite === true);
 }
 
 // The TUI's status sort on card state: connected first, failed last. The card can't

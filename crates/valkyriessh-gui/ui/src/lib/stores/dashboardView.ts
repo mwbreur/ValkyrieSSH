@@ -24,6 +24,8 @@ interface DashboardView {
   order: string[];
   /** Show only currently online (connected) hosts (upstream issue 147). */
   onlineOnly: boolean;
+  /** Show only favourited hosts (issue #307). */
+  favouritesOnly: boolean;
   /** Individual host names hidden from the dashboard grid (upstream issue 147). */
   hiddenHosts: string[];
 }
@@ -43,6 +45,7 @@ function parseView(raw: unknown): DashboardView {
     sort: SORTS.find((s) => s === v.sort) ?? 'custom',
     order: strings(v.order),
     onlineOnly: typeof v.onlineOnly === 'boolean' ? v.onlineOnly : false,
+    favouritesOnly: typeof v.favouritesOnly === 'boolean' ? v.favouritesOnly : false,
     hiddenHosts: strings(v.hiddenHosts)
   };
 }
@@ -125,6 +128,8 @@ function createDashboardView() {
     setOrder: (order: string[]) => apply({ ...current, sort: 'custom', order }, true),
     /** Toggle filtering the dashboard to only online (connected) hosts. */
     toggleOnlineOnly: () => apply({ ...current, onlineOnly: !current.onlineOnly }, true),
+    /** Toggle filtering the dashboard to only favourited hosts. */
+    toggleFavouritesOnly: () => apply({ ...current, favouritesOnly: !current.favouritesOnly }, true),
     /** Hide or unhide an individual host on the dashboard. */
     toggleHiddenHost: (hostName: string) =>
       apply(

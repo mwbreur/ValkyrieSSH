@@ -6,6 +6,7 @@ import {
   deriveCard,
   deriveTunnel,
   filterHosts,
+  filterFavourites,
   filterByTags,
   allTags,
   groupByTag,
@@ -193,6 +194,25 @@ describe('filterHosts — mirrors the TUI host search', () => {
 
   it('returns nothing when no card matches', () => {
     expect(filterHosts(cards, 'nope')).toEqual([]);
+  });
+
+  it('matches a host group label too (issue #307)', () => {
+    const grouped = [card({ name: 'web-prod', group: 'Fleet' }), card({ name: 'db-staging' })];
+    expect(filterHosts(grouped, 'fleet')).toEqual([grouped[0]]);
+  });
+});
+
+describe('favourites filter (issue #307)', () => {
+  const card = (o: Partial<HostDto>) => deriveCard({ ...host(), ...o }, CONNECTED, undefined, undefined);
+  const cards = [card({ name: 'web', favourite: true }), card({ name: 'db' })];
+
+  it('keeps every card while off', () => {
+    expect(filterFavourites(cards, false)).toHaveLength(2);
+  });
+
+  it('keeps only pinned hosts when on, none when nothing is pinned', () => {
+    expect(filterFavourites(cards, true).map((c) => c.host.name)).toEqual(['web']);
+    expect(filterFavourites([card({ name: 'db' })], true)).toHaveLength(0);
   });
 });
 
