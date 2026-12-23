@@ -93,7 +93,10 @@ pub fn classify_integrity(
 /// skip them with a warning ([#251]: never silent).
 pub fn record(path: &Path, rec: &HistoryRecord) -> anyhow::Result<()> {
     let mut lines: Vec<String> = if path.exists() {
-        std::fs::read_to_string(path)?.lines().map(str::to_string).collect()
+        std::fs::read_to_string(path)?
+            .lines()
+            .map(str::to_string)
+            .collect()
     } else {
         Vec::new()
     };
@@ -259,7 +262,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("h.jsonl");
         let mut queue = TransferQueue::new();
-        queue.enqueue(1, "download /big".to_string(), TransferDirection::Download, "/r/big".to_string(), "/l/big".to_string());
+        queue.enqueue(
+            1,
+            "download /big".to_string(),
+            TransferDirection::Download,
+            "/r/big".to_string(),
+            "/l/big".to_string(),
+        );
         let id = queue.activate_next(1).expect("first item dispatches");
         let outcome = queue.report(id, Err("network lost".into())); // attempt 1 < 3 → Failed
         assert_eq!(outcome, TransferState::Failed);
@@ -269,7 +278,12 @@ mod tests {
         queue.activate_next(1);
         let outcome = queue.report(id, Err("gave up".into()));
         assert_eq!(outcome, TransferState::Cancelled); // budget exhausted
-        let item = queue.items().iter().find(|i| i.id == id).cloned().expect("item remains");
+        let item = queue
+            .items()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .expect("item remains");
         journal_terminal(Some(&path), &item, outcome, Err("gave up".into()));
         let recs = read(&path).unwrap();
         assert_eq!(recs.len(), 1);

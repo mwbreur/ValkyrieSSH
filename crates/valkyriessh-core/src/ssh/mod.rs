@@ -26,11 +26,11 @@ pub mod services;
 pub mod session;
 pub mod sftp;
 pub mod sftp_sync;
-/// Persistent transfer history journal + integrity classification (#293 slice).
-pub mod transfer_history;
 /// Sudo password auto-fill (issue #59, phase 2): anchored PTY prompt detection
 /// and one-shot masked credential injection behind double opt-in.
 pub mod sudo_autofill;
 pub mod systemd;
+/// Persistent transfer history journal + integrity classification (#293 slice).
+pub mod transfer_history;
 pub mod transfer_queue;
 pub mod tunnel;
