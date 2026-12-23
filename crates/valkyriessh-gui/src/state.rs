@@ -1247,7 +1247,10 @@ mod tests {
         // replaces it, and unflagged hosts never carry `true`.
         let (engine_tx, _engine_rx) = mpsc::channel(1);
         let state = GuiState::new(engine_tx, PtyManager::new());
-        let mk = |name: &str| Host { name: name.to_string(), ..Host::default() };
+        let mk = |name: &str| Host {
+            name: name.to_string(),
+            ..Host::default()
+        };
         state.set_hosts(vec![mk("a"), mk("b"), mk("c")]);
 
         state.toggle_maintenance("b", true);
