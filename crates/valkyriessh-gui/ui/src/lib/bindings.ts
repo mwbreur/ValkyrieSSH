@@ -17,6 +17,32 @@ async listHosts() : Promise<Result<HostDto[], CommandError>> {
 }
 },
 /**
+ * Opt-in terminal bookkeeping (#305 slice 2): record which host a closed
+ * terminal belonged to when `[general] persist_sessions` is true. Silent no-op
+ * when the flag is off — the log stays empty until the user opts in, and no
+ * secret ever rides along (metadata only).
+ */
+async recordSession(hostName: string) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("record_session", { hostName }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Host names with recorded terminal sessions, most recent first (#305 slice 2).
+ * Empty while the feature is off; powers the restore list.
+ */
+async recentSessions() : Promise<Result<string[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("recent_sessions") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Reload hosts from the shared config, refresh the cache, restart the pollers,
  * bring running tunnels in line with the edit, and broadcast the new list via
  * `hosts-loaded` followed by every live tunnel's status (tech-gui.md §4.2). Also
@@ -1904,7 +1930,12 @@ osc52Enabled: boolean;
  * Redacted fleet-op history persistence (#222 — F3); mirrors the core default (ON).
  * Absent in older inbound payloads → treated as true.
  */
-fleetHistoryEnabled?: boolean | null; persistSessions?: boolean | null }
+fleetHistoryEnabled?: boolean | null; 
+/**
+ * Opt-in session persistence for restore after restart (issue #305). Default OFF;
+ * absent in older inbound payloads → treated as false.
+ */
+persistSessions?: boolean | null }
 /**
  * One restore point for the settings list — the non-secret sidecar fields only.
  * `None` per category means that category was not part of the generation;

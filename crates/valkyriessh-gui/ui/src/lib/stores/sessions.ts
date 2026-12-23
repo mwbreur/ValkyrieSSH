@@ -1,4 +1,4 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import type { Status } from '#lib/theme';
 import type { TerminalBackgroundOverride } from '#lib/theme/background';
 import {
@@ -7,6 +7,8 @@ import {
   serializeSavedTabs,
   type SavedTerminalTab
 } from '#lib/screens/terminalReconnect';
+import { recordSession } from '#lib/ipc/commands';
+import { generalConfigStore } from '#lib/stores/generalConfig';
 
 const SAVED_TABS_LOCAL_KEY = 'valkyriessh-saved-tabs';
 const STORE_FILE = 'settings.json';
@@ -27,6 +29,15 @@ function mirrorLocalSavedTabs(tabs: SavedTerminalTab[]): void {
   } catch {
     // localStorage unavailable (hardened webview): the plugin store copy is canonical.
   }
+}
+
+// Opt-in flag (#305 slice 2): read from the persisted config at boot and kept in
+// step by the Settings toggle. Off -> nothing is recorded or restored; on -> the
+// restore list may repopulate (tabs still stay closed until Reconnect).
+let persistEnabled = false;
+
+export function setPersistEnabled(enabled: boolean): void {
+  persistEnabled = enabled;
 }
 
 async function persistSavedTabs(tabs: SavedTerminalTab[]): Promise<void> {
@@ -170,14 +181,31 @@ function createSessions() {
     },
     close(id: number): void {
       userMutated = true;
+      const closing = get(sessions).find((s) => s.id === id);
       update((list) => {
         const next = list.filter((s) => s.id !== id);
         saveList(next);
         return next;
       });
+      // Opt-in bookkeeping (#305): remember which host this terminal belonged to.
+      // Fire-and-forget - a recording failure must never break the close itself.
+      if (persistEnabled && closing?.kind === 'terminal' && closing.hostName !== undefined) {
+        void recordSession(closing.hostName).catch(() => {});
+      }
     },
     /** Restore non-secret terminal tab metadata from the previous app session without auto-connecting. */
     async hydrateSavedTabs(): Promise<void> {
+      // #305 slice 2: the restore list is opt-in - when persist_sessions is off,
+      // do nothing at all (an unreadable config counts as off; no silent restore).
+      let enabled = false;
+      try {
+        const config = await generalConfigStore.load();
+        enabled = config.persistSessions ?? false;
+        persistEnabled = enabled;
+      } catch {
+        return;
+      }
+      if (!enabled) return;
       const localTabs = readLocalSavedTabs();
       try {
         const { load } = await import('@tauri-apps/plugin-store');

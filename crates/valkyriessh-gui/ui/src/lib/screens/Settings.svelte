@@ -66,6 +66,7 @@
   import { setKeyPersistence } from '#lib/ipc/commands';
   import { installedVersion } from '#lib/ipc/appInfo';
   import { generalConfigStore } from '#lib/stores/generalConfig';
+  import { setPersistEnabled } from '#lib/stores/sessions';
   import { confirmationsStore } from '#lib/stores/confirmations';
   import { thresholdsStore } from '#lib/stores/thresholds';
   import { saveConfirmationsConfig, saveThresholdConfig } from '#lib/ipc/commands';
@@ -126,6 +127,7 @@
   let critPercent = $state(85);
   let thresholdError = $state<string | null>(null);
   let osc52Enabled = $state(true);
+  let persistSessions = $state(false);
   type CheckState =
     | { kind: 'idle' }
     | { kind: 'checking' }
@@ -572,6 +574,8 @@
       promptLargeFiles = config.promptLargeFiles;
       autoUploadExternal = config.autoUploadExternal;
       osc52Enabled = config.osc52Enabled;
+      persistSessions = config.persistSessions ?? false;
+      setPersistEnabled(persistSessions);
       await confirmationsStore.load();
       const thresholds = await thresholdsStore.load();
       warnPercent = thresholds.warnPercent;
@@ -652,6 +656,7 @@ async function saveGeneral() {
     promptLargeFiles,
     autoUploadExternal,
     osc52Enabled,
+    persistSessions,
   };
 
   try {
@@ -1213,6 +1218,18 @@ async function saveGeneral() {
                 true,
                 () => {
                   osc52Enabled = !osc52Enabled;
+                  void saveGeneral();
+                }
+              )}
+
+              {@render traySwitch(
+                'Remember open terminals between launches',
+                'Opt-in session history: records which hosts had terminal tabs so the restore list can offer them again at next launch. Nothing reconnects automatically - restored tabs stay closed until you press Reconnect. Only host names and timestamps are stored, never secrets.',
+                persistSessions,
+                true,
+                () => {
+                  persistSessions = !persistSessions;
+                  setPersistEnabled(persistSessions);
                   void saveGeneral();
                 }
               )}

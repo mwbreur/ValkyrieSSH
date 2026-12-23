@@ -44,6 +44,18 @@ import type {
   UpdateInfoDto,
 } from "#lib/bindings";
 
+// Opt-in terminal bookkeeping (#305 slice 2): record/close metadata only.
+export async function recordSession(hostName: string): Promise<void> {
+  const res = await commands.recordSession(hostName);
+  if (res.status === 'error') throw new Error(String(res.error));
+}
+
+export async function recentSessions(): Promise<string[]> {
+  const res = await commands.recentSessions();
+  if (res.status === 'error') throw new Error(String(res.error));
+  return res.data;
+}
+
 export async function listHosts(): Promise<HostDto[]> {
   const res = await commands.listHosts();
   if (res.status === "error") throw new Error(res.error.message);

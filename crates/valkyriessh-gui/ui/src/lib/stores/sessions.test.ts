@@ -1,9 +1,41 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { sessions, sessionLabel, sessionTitle, sessionStatusDot } from './sessions';
+import { sessions, sessionLabel, sessionTitle, sessionStatusDot, setPersistEnabled } from './sessions';
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+// #305 slice 2: opt-in gating - recording and restore only when the flag is on.
+vi.mock('#lib/ipc/commands', () => ({
+  recordSession: vi.fn(async (_hostName: string) => {}),
+}));
+vi.mock('#lib/stores/generalConfig', () => ({
+  generalConfigStore: { load: vi.fn(async () => ({ persistSessions: false })) },
+}));
+
+describe('opt-in gating (#305)', () => {
+  it('records the host on terminal close only while enabled', async () => {
+    const { recordSession } = await import('#lib/ipc/commands');
+    setPersistEnabled(true);
+    const a = sessions.spawn('terminal', 'web-9');
+    sessions.close(a.id);
+    expect(vi.mocked(recordSession)).toHaveBeenCalledWith('web-9');
+    setPersistEnabled(false);
+    const b = sessions.spawn('terminal', 'web-10');
+    sessions.close(b.id);
+    expect(vi.mocked(recordSession)).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restore saved tabs when the flag is off', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    });
+    await sessions.hydrateSavedTabs();
+    expect(get(sessions)).toHaveLength(0);
+  });
 });
 
 // The sessions list backs the sidebar rows and the terminal layer (tech-gui.md §2,

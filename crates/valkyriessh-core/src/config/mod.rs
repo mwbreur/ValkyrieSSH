@@ -654,9 +654,9 @@ mod tests {
 /// scrollback text rides the same opt-in in a later slice.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedSession {
-    host: String,
+    pub host: String,
     #[serde(default)]
-    saved_at: String,
+    pub saved_at: String,
 }
 
 /// Sidecar wrapping the log list; kept separate from `hosts.toml` so the host
@@ -705,6 +705,28 @@ pub fn save_session_log(entries: &[SavedSession]) -> anyhow::Result<()> {
     save_session_log_to(&dir.join("session_log.toml"), entries)
 }
 
+/// Cap on recorded hosts (#305 slice 2): the restore list stays short; overflow
+/// drops the oldest records by timestamp.
+pub const SESSION_LOG_CAP: usize = 20;
+
+/// Merge one record into the log (opt-in bookkeeping, #305 slice 2): an existing
+/// host's timestamp is refreshed in place; a new host is appended; overflow trims
+/// to [`SESSION_LOG_CAP`] keeping the newest records.
+pub fn record_session_entry(log: &mut Vec<SavedSession>, host: &str, now: &str) {
+    if let Some(entry) = log.iter_mut().find(|e| e.host == host) {
+        entry.saved_at = now.to_string();
+        return;
+    }
+    log.push(SavedSession {
+        host: host.to_string(),
+        saved_at: now.to_string(),
+    });
+    if log.len() > SESSION_LOG_CAP {
+        log.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+        log.truncate(SESSION_LOG_CAP);
+    }
+}
+
 #[cfg(test)]
 mod session_log_tests {
     use super::*;
@@ -715,6 +737,35 @@ mod session_log_tests {
             host: host.to_string(),
             saved_at: at.to_string(),
         }
+    }
+
+    #[test]
+    fn record_entry_refreshes_existing_and_caps_at_limit() {
+        let mut log = vec![rec("alpha", "old"), rec("beta", "mid")];
+        record_session_entry(&mut log, "alpha", "new");
+        assert_eq!(log.len(), 2, "a known host must not grow the list");
+        assert_eq!(
+            log.iter().find(|e| e.host == "alpha").unwrap().saved_at,
+            "new"
+        );
+
+        let mut big: Vec<SavedSession> = Vec::new();
+        for i in 0..(SESSION_LOG_CAP + 5) {
+            record_session_entry(
+                &mut big,
+                &format!("h{i:03}"),
+                &format!("2026-12-23T{:02}:00:00Z", i),
+            );
+        }
+        assert_eq!(big.len(), SESSION_LOG_CAP, "overflow must trim to the cap");
+        assert!(
+            big.iter().any(|e| e.host == "h024"),
+            "newest record survives"
+        );
+        assert!(
+            !big.iter().any(|e| e.host == "h000"),
+            "oldest record is dropped"
+        );
     }
 
     #[test]
