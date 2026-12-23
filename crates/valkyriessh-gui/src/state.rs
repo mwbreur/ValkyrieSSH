@@ -89,6 +89,9 @@ pub struct SnippetRunHandle {
 pub struct GuiState {
     /// Cached host list, mapped to `HostDto` on demand for `list_hosts`.
     hosts: RwLock<Vec<Host>>,
+    /// Host names under maintenance (issue #304 slice 1), loaded from the sidecar on
+    /// reload and injected into every HostDto so badges/filters need no core change.
+    maintenance: Mutex<std::collections::HashSet<String>>,
     /// Metrics/status/discovery poller; replaced on reload, dropped on exit.
     poll: Mutex<Option<PollManager>>,
     /// All terminal sessions; constructed with the raw-byte tap (§3.6).
@@ -173,6 +176,7 @@ impl GuiState {
     pub fn new(engine_tx: mpsc::Sender<CoreEvent>, pty: PtyManager) -> Self {
         Self {
             hosts: RwLock::new(Vec::new()),
+            maintenance: Mutex::new(std::collections::HashSet::new()),
             poll: Mutex::new(None),
             pty: Mutex::new(pty),
             term_channels: Mutex::new(HashMap::new()),
@@ -289,12 +293,47 @@ impl GuiState {
 
     /// Snapshot the cached hosts as wire DTOs (secret fields dropped by the map).
     pub fn host_dtos(&self) -> Vec<HostDto> {
+        let maintenance = self.maintenance_names();
         self.hosts
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .map(HostDto::from)
+            .map(|host| {
+                let mut dto = HostDto::from(host);
+                dto.maintenance = maintenance.contains(&dto.name);
+                dto
+            })
             .collect()
+    }
+
+    /// Snapshot of the maintenance set for DTO injection and command echo.
+    pub fn maintenance_names(&self) -> std::collections::HashSet<String> {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Toggle one host's flag; returns the updated snapshot.
+    pub fn toggle_maintenance(&self, name: &str, on: bool) -> std::collections::HashSet<String> {
+        let mut set = self
+            .maintenance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if on {
+            set.insert(name.to_string());
+        } else {
+            set.remove(name);
+        }
+        set.clone()
+    }
+
+    /// Replace the whole set — the reload hook loads the sidecar before hosts are used.
+    pub fn set_maintenance(&self, set: std::collections::HashSet<String>) {
+        *self
+            .maintenance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = set;
     }
 
     /// Snapshot of every cached host record, secret material included — backend-only,
