@@ -7,6 +7,7 @@
   import { syncConfigWarning } from '#lib/stores/syncWarning';
   import type {
     CloudSyncStatusDto,
+    ConflictDto,
     GenerationMetaDto,
     SyncPreviewDto,
     SyncPushPreviewDto,
@@ -52,6 +53,8 @@
     previewPushSync,
     applyPushSync,
     listSyncHistory,
+    listSyncConflicts,
+    resolveSyncConflict,
     previewRestore,
     applyRestore,
     saveSyncConfig,
@@ -152,6 +155,10 @@
   let syncBusy = $state(false);
   let syncError = $state<string | null>(null);
   let syncNotice = $state<string | null>(null);
+  // Issue 292: preserved cross-device divergences awaiting an explicit resolve.
+  let syncConflicts = $state<ConflictDto[] | null>(null);
+  let conflictsError = $state<string | null>(null);
+  let conflictsNotice = $state<string | null>(null);
   // Issue 122 (push/history divergence): durable-but-diverged outcomes (partial push, missed restore point) —
   // shown like an error but not fatal; the push itself succeeded.
   let syncWarning = $state<string | null>(null);
@@ -464,6 +471,34 @@
     }
   }
 
+  /// Issue 292: conflict ledger refresh — a failed read stays an error note, never hides the panel.
+  async function loadConflicts(): Promise<void> {
+    conflictsError = null;
+    try {
+      syncConflicts = await listSyncConflicts();
+    } catch (e) {
+      conflictsError = message(e);
+    }
+  }
+
+  /// Resolve explicitly: keep the winner, or promote the preserved other-device revision.
+  async function runResolveConflict(entryId: string, restoreDropped: boolean): Promise<void> {
+    syncBusy = true;
+    conflictsError = null;
+    conflictsNotice = null;
+    try {
+      await resolveSyncConflict(entryId, restoreDropped);
+      conflictsNotice = restoreDropped
+        ? "Restored the other device's revision — the next sync converges on it."
+        : "Kept the current winner — the divergence is cleared.";
+      await loadConflicts();
+    } catch (e) {
+      conflictsError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
   async function runHistoryPreview(generationId: string): Promise<void> {
     if (syncKey === '') {
       historyError = 'Enter the session sync key to preview a generation.';
@@ -526,6 +561,8 @@
     loadSyncStatus().then(applySyncStatus, (e) => (syncError = message(e)));
     // Restore history (issue 106): metadata-only listing needs no key and never fails loudly.
     loadHistory();
+    // Issue 292: preserved divergences listed on mount; a failed read stays quiet.
+    loadConflicts();
     try {
       updateConfig = await loadUpdateConfig();
       const config = await generalConfigStore.load();
@@ -1664,6 +1701,63 @@ async function saveGeneral() {
             {#if historyNotice !== null}
               <p class="text-xs text-muted">{historyNotice}</p>
             {/if}
+            <!-- Issue 292: conflict ledger — both sides of a concurrent edit stay
+                 preserved until resolved here; a merge never discards silently. -->
+            <div class="space-y-3 border-t border-default pt-4">
+              <div class="flex min-w-0 flex-wrap items-center justify-between gap-2 max-sm:gap-1">
+                <h3 class="text-sm font-medium">Sync conflicts</h3>
+                <button
+                  type="button"
+                  class="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-[480px]:px-2 max-[480px]:py-1 max-[480px]:text-xs max-[320px]:px-1.5 max-[320px]:gap-1"
+                  disabled={syncBusy}
+                  onclick={loadConflicts}
+                >
+                  Refresh
+                </button>
+              </div>
+              {#if syncConflicts === null}
+                <p class="text-xs text-muted">Loading conflicts…</p>
+              {:else if syncConflicts.length === 0}
+                <p class="text-xs text-muted">No unresolved conflicts — concurrent edits are preserved here until resolved.</p>
+              {:else}
+                <ul class="space-y-1">
+                  {#each syncConflicts as c (c.id)}
+                    <li class="rounded-lg border border-default px-3 py-2 space-y-1">
+                      <p class="text-sm">
+                        <span class="font-mono">{c.id}</span> — kept
+                        <span class="font-mono">{c.keptOrigin || 'unknown device'}</span> (v{c.keptVersionMs}),
+                        preserved <span class="font-mono">{c.droppedOrigin || 'unknown device'}</span> (v{c.droppedVersionMs})
+                      </p>
+                      <p class="text-xs text-muted">Recorded {new Date(c.recordedAtMs).toLocaleString()}. Both revisions stay recoverable until you resolve.</p>
+                      <div class="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          class="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-[480px]:px-2 max-[480px]:py-1 max-[480px]:text-xs max-[320px]:px-1.5 max-[320px]:gap-1"
+                          disabled={syncBusy}
+                          onclick={() => runResolveConflict(c.id, false)}
+                        >
+                          Keep current winner
+                        </button>
+                        <button
+                          type="button"
+                          class="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-[480px]:px-2 max-[480px]:py-1 max-[480px]:text-xs max-[320px]:px-1.5 max-[320px]:gap-1"
+                          disabled={syncBusy}
+                          onclick={() => runResolveConflict(c.id, true)}
+                        >
+                          Restore other device's version
+                        </button>
+                      </div>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if conflictsError !== null}
+                <p class="text-xs text-status-warn">{conflictsError}</p>
+              {/if}
+              {#if conflictsNotice !== null}
+                <p class="text-xs text-muted">{conflictsNotice}</p>
+              {/if}
+            </div>
           </div>
         </div>
       {/if}

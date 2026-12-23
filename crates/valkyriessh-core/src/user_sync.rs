@@ -338,7 +338,7 @@ fn merge_conflict_notices(conflicts: &[MergeConflict]) -> Vec<String> {
         .iter()
         .map(|c| {
             format!(
-                "sync conflict on entry {}: two devices edited it independently — the merge kept {}'s version (v{}) and dropped {}'s version (v{}); wall-clock ordering decided, so a skewed clock may have discarded the genuinely newer edit. Reconcile manually if the dropped version matters.",
+                "sync conflict on entry {}: two devices edited it independently — the merge kept {}'s version (v{}) and dropped {}'s version (v{}); wall-clock ordering decided, so a skewed clock may have picked the wrong winner. Both revisions are preserved in the sync conflict ledger until you resolve it there.",
                 c.id, c.kept_origin, c.kept_version_ms, c.dropped_origin, c.dropped_version_ms
             )
         })
@@ -363,9 +363,11 @@ async fn push_round(
     // for surfacing (issue #248 first finding): winner selection is unchanged, but
     // an edit dropped by wall-clock ordering becomes a visible warning instead of
     // vanishing without a trace.
+    // Issue #292: the same fetch-merge also records every divergence in the
+    // staging conflict ledger — both sides stay preserved (metadata plus a
+    // stashed blob copy where one survives) until the user resolves it.
     let mut conflicts: Vec<MergeConflict> = Vec::new();
-    if let Some(remote) = engine.fetch_remote_manifest(backend, master_key).await? {
-        let (_, recorded) = engine.merge_remote_report(&remote).await?;
+    if let Some((_, recorded)) = engine.fetch_merge_record(backend, master_key).await? {
         conflicts = recorded;
     }
     let mut pushed: Vec<String> = Vec::new();

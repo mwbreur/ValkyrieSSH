@@ -1191,6 +1191,34 @@ async syncHistoryApply(generationId: string, masterKey: string, confirmed: boole
 }
 },
 /**
+ * List every unresolved divergence recorded on this machine. Pure reads of the
+ * local ledger — no sync key needed, nothing decrypted, zero writes.
+ */
+async syncConflictsList() : Promise<Result<ConflictDto[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_conflicts_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resolve one recorded divergence explicitly. `restore_dropped` promotes the
+ * dropped side's revision metadata into the manifest (re-stamped strictly
+ * newer so every device converges on it at the next sync round; its payload
+ * returns when the origin device pushes that content). Returns whether a
+ * record existed for `entry_id`. Local-only: convergence rides the normal
+ * next-round mirror push — nothing here touches the network.
+ */
+async syncResolveConflict(entryId: string, restoreDropped: boolean) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_resolve_conflict", { entryId, restoreDropped }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Full connection health check for a saved host (#105). Runs DNS, TCP
  * (every candidate address), handshake and auth as far as it can without
  * prompting; records one RTT sample because the user explicitly asked.
@@ -1659,6 +1687,44 @@ export type CommandError = { message: string }
  * for the settings screen, inbound for `save_confirmations_config`.
  */
 export type ConfirmationsConfigDto = { confirmCloseTab: boolean }
+/**
+ * One preserved divergence for the settings list — provenance metadata only,
+ * never payload bytes or key material.
+ */
+export type ConflictDto = { 
+/**
+ * Synced entry id (e.g. `hosts`, `settings`).
+ */
+id: string; 
+/**
+ * Unix ms when the divergence was recorded (refreshed on re-observation).
+ */
+recordedAtMs: number; 
+/**
+ * Device stamp of the side the merge kept.
+ */
+keptOrigin: string; 
+/**
+ * `version_ms` of the kept side.
+ */
+keptVersionMs: number; 
+/**
+ * Device stamp of the preserved-but-losing side.
+ */
+droppedOrigin: string; 
+/**
+ * `version_ms` of the dropped side.
+ */
+droppedVersionMs: number; 
+/**
+ * Stashed ciphertext copy of the kept side, when one survived (filename
+ * under the staging `conflicts/` dir) — null when no copy was preserved.
+ */
+keptBlob: string | null; 
+/**
+ * Stashed ciphertext copy of the dropped side, when one survived.
+ */
+droppedBlob: string | null }
 /**
  * Live connection state for a host (tech-gui.md §4.1). Internally tagged so the
  * frontend consumes a discriminated union keyed on `kind`.
