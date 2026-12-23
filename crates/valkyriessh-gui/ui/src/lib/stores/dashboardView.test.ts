@@ -21,6 +21,7 @@ const DEFAULTS = {
   sort: 'custom',
   order: [],
   onlineOnly: false,
+  maintenanceOnly: false,
   hiddenHosts: []
 };
 
@@ -57,6 +58,14 @@ describe('dashboard view prefs', () => {
     expect(get(view).collapsed).toEqual(['']);
   });
 
+  it('toggles the maintenance-only filter (issue #304)', async () => {
+    const view = await fresh();
+    view.toggleMaintenanceOnly();
+    expect(get(view).maintenanceOnly).toBe(true);
+    view.toggleMaintenanceOnly();
+    expect(get(view).maintenanceOnly).toBe(false);
+  });
+
   it('a stored order switches the sort to custom', async () => {
     const view = await fresh();
     view.setSort('name');
@@ -79,6 +88,7 @@ describe('dashboard view prefs', () => {
       sort: 'status',
       order: ['web', 'db'],
       onlineOnly: false,
+      maintenanceOnly: false,
       hiddenHosts: []
     };
     expect(JSON.parse(localStorage.getItem(LOCAL_KEY) ?? '{}')).toEqual(saved);
@@ -109,6 +119,7 @@ describe('dashboard view prefs', () => {
       sort: 'name',
       order: ['b', 'a'],
       onlineOnly: false,
+      maintenanceOnly: false,
       hiddenHosts: []
     };
     backend.get.mockResolvedValue(saved);

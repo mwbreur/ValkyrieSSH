@@ -1242,6 +1242,24 @@ mod tests {
     }
 
     #[test]
+    fn maintenance_flags_propagate_to_dtos_and_replace_as_a_set() {
+        // Issue #304 slice 1: the sidecar set is injected into each HostDto; toggling
+        // replaces it, and unflagged hosts never carry `true`.
+        let (engine_tx, _engine_rx) = mpsc::channel(1);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+        let mk = |name: &str| Host { name: name.to_string(), ..Host::default() };
+        state.set_hosts(vec![mk("a"), mk("b"), mk("c")]);
+
+        state.toggle_maintenance("b", true);
+        let flagged: Vec<bool> = state.host_dtos().iter().map(|d| d.maintenance).collect();
+        assert_eq!(flagged, vec![false, true, false]);
+
+        // Toggle replaces rather than stacks.
+        state.toggle_maintenance("b", false);
+        assert!(!state.maintenance_names().contains("b"));
+    }
+
+    #[test]
     fn public_ids_are_unique_and_monotonic() {
         let mut reg = SessionRegistry::default();
         let a = reg.register_terminal(1);

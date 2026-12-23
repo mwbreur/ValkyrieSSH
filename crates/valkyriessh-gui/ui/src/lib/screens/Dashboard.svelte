@@ -161,6 +161,7 @@
       if ($dashboardView.onlineOnly && (c.offline || c.overall === 'off' || c.overall === 'unknown')) {
         return false;
       }
+      if ($dashboardView.maintenanceOnly && c.host.maintenance !== true) return false;
       return true;
     });
     return onScreen(base);
@@ -211,6 +212,7 @@
     $dashboardView.groupByTag ||
       $dashboardView.sort !== 'custom' ||
       $dashboardView.onlineOnly ||
+      $dashboardView.maintenanceOnly ||
       hiddenCount > 0
   );
 
@@ -659,6 +661,28 @@
                 ></span>
               </button>
             </div>
+            <div class="flex items-center justify-between gap-4 border-t border-default pt-4 max-[480px]:flex-wrap max-[480px]:gap-2 max-[480px]:pt-2">
+              <div class="min-w-0">
+                <p class="text-sm">Maintenance only</p>
+                <p class="text-xs text-muted">Hide hosts that are not under maintenance.</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={$dashboardView.maintenanceOnly}
+                aria-label="Maintenance only"
+                onclick={() => dashboardView.toggleMaintenanceOnly()}
+                class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {$dashboardView.maintenanceOnly
+                  ? 'bg-accent'
+                  : 'bg-surface-inset'}"
+              >
+                <span
+                  class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {$dashboardView.maintenanceOnly
+                    ? 'left-[1.375rem]'
+                    : 'left-0.5'}"
+                ></span>
+              </button>
+            </div>
             {#if hiddenCount > 0}
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4 text-xs max-[480px]:pt-2">
                 <span class="min-w-0 truncate text-muted">{hiddenCount} hidden host{hiddenCount === 1 ? '' : 's'}</span>
@@ -802,6 +826,8 @@
           No hosts match “{query}”.
         {:else if selectedTags.size > 0}
           No hosts carry the selected tags.
+        {:else if $dashboardView.maintenanceOnly}
+          No hosts are under maintenance.
         {:else}
           No hosts match the current filters.
         {/if}
