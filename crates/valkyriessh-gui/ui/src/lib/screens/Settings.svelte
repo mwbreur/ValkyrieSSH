@@ -4,6 +4,7 @@
   // and the update preferences (`check_on_startup`) + a manual update check. Update prefs
   // persist to the shared config via `save_update_config`; the rest are frontend prefs.
   import { onMount } from 'svelte';
+  import { syncConfigWarning } from '#lib/stores/syncWarning';
   import type {
     CloudSyncStatusDto,
     GenerationMetaDto,
@@ -1191,6 +1192,11 @@ async function saveGeneral() {
          session memory only — never written to disk (design doc §2). -->
     <Surface class="p-5 max-sm:p-3 max-[480px]:p-2 max-[320px]:p-1.5">
       <h2 class="mb-3 text-sm font-semibold">Cloud Sync</h2>
+      {#if $syncConfigWarning !== null}
+        <!-- Issue 291: background-loop config-read degradation — visible until the
+             backend reports recovery (warning cleared exactly once). -->
+        <p class="mb-3 text-xs" role="status" aria-live="polite">{$syncConfigWarning}</p>
+      {/if}
       {#if syncStatus === null}
         <p class="text-xs text-muted">Loading cloud-sync settings…</p>
       {:else}

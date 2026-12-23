@@ -1381,6 +1381,7 @@ async aiApplyApproved(path: string, proposedJson: string, expectedCurrent: strin
 
 
 export const events = __makeEvents__<{
+backgroundSyncConfigWarning: BackgroundSyncConfigWarning,
 backgroundSyncDone: BackgroundSyncDone,
 error: Error,
 fileContentReadFailed: FileContentReadFailed,
@@ -1412,6 +1413,7 @@ transferProgress: TransferProgress,
 tunnelStatusChanged: TunnelStatusChanged,
 updateAvailable: UpdateAvailable
 }>({
+backgroundSyncConfigWarning: "background-sync-config-warning",
 backgroundSyncDone: "background-sync-done",
 error: "error",
 fileContentReadFailed: "file-content-read-failed",
@@ -1595,6 +1597,12 @@ valid: boolean;
  * Typed rejection reason when `valid` is false.
  */
 rejection: string | null }
+/**
+ * Issue #291: app-config read degradation in the background loop. `warning` is
+ * a deduplicated, secret-free message; `null` clears an earlier warning once
+ * the config reads again. Emitted at most once per distinct message.
+ */
+export type BackgroundSyncConfigWarning = { warning: string | null }
 /**
  * An opt-in background periodic sync round finished (issue #99). `pushed` lists
  * the entry ids that were sealed and sent; `error` is set when the round could

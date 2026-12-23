@@ -311,3 +311,12 @@ pub struct BackgroundSyncDone {
     pub pushed: Vec<String>,
     pub error: Option<String>,
 }
+
+/// Issue #291: app-config read degradation in the background loop. `warning` is
+/// a deduplicated, secret-free message; `null` clears an earlier warning once
+/// the config reads again. Emitted at most once per distinct message.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundSyncConfigWarning {
+    pub warning: Option<String>,
+}

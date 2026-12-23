@@ -41,6 +41,7 @@ vi.mock('#lib/bindings', () => {
       kbdChallengeRequired: channel('kbdChallengeRequired'),
       hostKeyVerificationRequired: channel('hostKeyVerificationRequired'),
       backgroundSyncDone: channel('backgroundSyncDone'),
+      backgroundSyncConfigWarning: channel('backgroundSyncConfigWarning'),
       error: channel('error')
     }
   };
@@ -54,6 +55,7 @@ import { attachRunId, snippetRun, beginRun, clearRun } from '#lib/stores/snippet
 import { sessions } from '#lib/stores/sessions';
 import { sftp } from '#lib/stores/sftp';
 import { lastError } from '#lib/stores/notifications';
+import { syncConfigWarning } from '#lib/stores/syncWarning';
 import { passphrasePrompt, passphraseQueue } from '#lib/stores/passphrase';
 import { passwordPrompt, passwordQueue } from '#lib/stores/password';
 import { startEventBridge } from './subscribe';
@@ -109,6 +111,16 @@ describe('startEventBridge', () => {
 
     listeners.backgroundSyncDone({ payload: { pushed: [], error: 'backend unreachable' } });
     expect(get(lastError)).toContain('Background sync failed');
+  });
+
+  it('surfaces and clears config-read warnings from the background loop (#291)', async () => {
+    await startEventBridge();
+
+    listeners.backgroundSyncConfigWarning({ payload: { warning: 'config malformed' } });
+    expect(get(syncConfigWarning)).toBe('config malformed');
+
+    listeners.backgroundSyncConfigWarning({ payload: { warning: null } }); // recovery clear
+    expect(get(syncConfigWarning)).toBeNull();
   });
 
   it('streams snippet-output lines into the live run and closes it on the result (#153)', async () => {
