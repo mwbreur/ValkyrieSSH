@@ -159,7 +159,7 @@ pub fn journal_terminal(
         last_error: item.last_error.clone(),
         integrity,
     };
-    if let Err(e) = record(&path, &rec) {
+    if let Err(e) = record(path, &rec) {
         tracing::warn!(error = %e, "transfer-history journal write failed");
     }
 }
@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(outcome, TransferState::Failed);
         queue.activate_next(1); // re-dispatch the pending failed item so it is Active again
         let outcome = queue.report(id, Err("network lost".into()));
+        assert_eq!(outcome, TransferState::Failed); // second failure, budget left → stays Failed
         queue.activate_next(1);
         let outcome = queue.report(id, Err("gave up".into()));
         assert_eq!(outcome, TransferState::Cancelled); // budget exhausted
