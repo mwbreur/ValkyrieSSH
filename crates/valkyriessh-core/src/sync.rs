@@ -297,7 +297,10 @@ pub struct ConflictLedger {
 /// live here once: both-sides-present, non-tombstone, differing digests, and
 /// two distinct *known* origin stamps — legacy empty origins cannot prove
 /// concurrency and are never recorded.
-fn divergent_pairs(local: &[ManifestEntry], remote: &[ManifestEntry]) -> Vec<(ManifestEntry, ManifestEntry)> {
+fn divergent_pairs(
+    local: &[ManifestEntry],
+    remote: &[ManifestEntry],
+) -> Vec<(ManifestEntry, ManifestEntry)> {
     fn first_by_id(entries: &[ManifestEntry]) -> HashMap<&str, &ManifestEntry> {
         let mut map = HashMap::new();
         for e in entries {
@@ -309,7 +312,9 @@ fn divergent_pairs(local: &[ManifestEntry], remote: &[ManifestEntry]) -> Vec<(Ma
     let remote_ids = first_by_id(remote);
     let mut pairs = Vec::new();
     for (id, le) in &local_ids {
-        let Some(re) = remote_ids.get(*id) else { continue };
+        let Some(re) = remote_ids.get(*id) else {
+            continue;
+        };
         if le.deleted || re.deleted || le.sha256 == re.sha256 {
             continue;
         }
@@ -328,7 +333,11 @@ impl ConflictRecord {
     /// local side's timestamp is >= the remote's, matching [`Manifest::merge_report`].
     fn from_pair(local: &ManifestEntry, remote: &ManifestEntry) -> Self {
         let kept_local = local.version_ms >= remote.version_ms;
-        let (kept, dropped) = if kept_local { (local, remote) } else { (remote, local) };
+        let (kept, dropped) = if kept_local {
+            (local, remote)
+        } else {
+            (remote, local)
+        };
         Self {
             id: local.id.clone(),
             recorded_at_ms: chrono::Utc::now().timestamp_millis(),
@@ -3044,11 +3053,17 @@ mod tests {
         let backend = LocalDirBackend::new(root.path().join("remote"));
         let mirror = serde_json::to_string(remote).expect("mirror json");
         backend
-            .push(MANIFEST_ENTRY, &encrypt_blob(mirror.as_bytes(), LEDGER_MASTER).expect("seal"))
+            .push(
+                MANIFEST_ENTRY,
+                &encrypt_blob(mirror.as_bytes(), LEDGER_MASTER).expect("seal"),
+            )
             .await
             .expect("seed mirror");
         backend
-            .push("hosts", &encrypt_blob(remote_payload, LEDGER_MASTER).expect("seal"))
+            .push(
+                "hosts",
+                &encrypt_blob(remote_payload, LEDGER_MASTER).expect("seal"),
+            )
             .await
             .expect("seed blob");
         (engine, backend)
@@ -3101,7 +3116,11 @@ mod tests {
         )
         .expect("local manifest");
         let backend = LocalDirBackend::new(root.path().join("remote"));
-        assert!(engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("merge").is_none());
+        assert!(engine
+            .fetch_merge_record(&backend, LEDGER_MASTER)
+            .await
+            .expect("merge")
+            .is_none());
         assert!(engine.conflict_records().expect("ledger").is_empty());
     }
 
@@ -3119,7 +3138,10 @@ mod tests {
         };
         let (engine, backend) = seed_staging(&staging, &root, &local, &remote, b"remote-old").await;
         for _ in 0..3 {
-            engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("merge");
+            engine
+                .fetch_merge_record(&backend, LEDGER_MASTER)
+                .await
+                .expect("merge");
         }
         let records = engine.conflict_records().expect("ledger");
         assert_eq!(records.len(), 1);
@@ -3146,10 +3168,16 @@ mod tests {
         let backend = LocalDirBackend::new(root.path().join("remote"));
         let mirror = serde_json::to_string(&remote).expect("mirror json");
         backend
-            .push(MANIFEST_ENTRY, &encrypt_blob(mirror.as_bytes(), LEDGER_MASTER).expect("seal"))
+            .push(
+                MANIFEST_ENTRY,
+                &encrypt_blob(mirror.as_bytes(), LEDGER_MASTER).expect("seal"),
+            )
             .await
             .expect("seed mirror");
-        engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("round 1");
+        engine
+            .fetch_merge_record(&backend, LEDGER_MASTER)
+            .await
+            .expect("round 1");
         // Round 2 re-stages the same local manifest state and observes again.
         save_manifest(
             engine.staging_dir(),
@@ -3158,7 +3186,10 @@ mod tests {
             },
         )
         .expect("restage");
-        engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("round 2");
+        engine
+            .fetch_merge_record(&backend, LEDGER_MASTER)
+            .await
+            .expect("round 2");
         let records = engine.conflict_records().expect("ledger");
         assert_eq!(records.len(), 1);
         assert!(records[0].dropped_blob.is_none()); // blob never present: metadata only
@@ -3177,8 +3208,14 @@ mod tests {
             entries: vec![ManifestEntry::new("hosts", b"remote-old", 200).with_origin("dev-b")],
         };
         let (engine, backend) = seed_staging(&staging, &root, &local, &remote, b"remote-old").await;
-        engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("merge");
-        assert!(engine.resolve_conflict("hosts", false).await.expect("resolve"));
+        engine
+            .fetch_merge_record(&backend, LEDGER_MASTER)
+            .await
+            .expect("merge");
+        assert!(engine
+            .resolve_conflict("hosts", false)
+            .await
+            .expect("resolve"));
         assert!(engine.conflict_records().expect("ledger").is_empty());
         // Re-observe, then resolve by restoring the dropped side.
         save_manifest(
@@ -3188,15 +3225,28 @@ mod tests {
             },
         )
         .expect("restage");
-        engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("merge again");
-        assert!(engine.resolve_conflict("hosts", true).await.expect("restore"));
+        engine
+            .fetch_merge_record(&backend, LEDGER_MASTER)
+            .await
+            .expect("merge again");
+        assert!(engine
+            .resolve_conflict("hosts", true)
+            .await
+            .expect("restore"));
         let manifest = load_manifest(engine.staging_dir()).expect("manifest");
         let dropped_digest = hex_lower(&Sha256::digest(b"remote-old"));
-        let e = manifest.entries.iter().find(|e| e.id == "hosts").expect("entry");
+        let e = manifest
+            .entries
+            .iter()
+            .find(|e| e.id == "hosts")
+            .expect("entry");
         assert_eq!(e.sha256, dropped_digest);
         assert_eq!(e.origin, "dev-b");
         assert!(e.version_ms >= 400); // strictly newer than the previous winner stamp
-        assert!(!engine.resolve_conflict("hosts", false).await.expect("absent"));
+        assert!(!engine
+            .resolve_conflict("hosts", false)
+            .await
+            .expect("absent"));
     }
 
     /// Backward compatibility: a staging root written before issue #292 (no

@@ -22,9 +22,9 @@ pub mod snippets;
 /// Cloud sync (#66, phase 3): status/configure/preview/apply/push over the core
 /// `user_sync` orchestration. The session sync key is taken per call, never stored.
 pub mod sync;
+pub mod sync_conflicts;
 /// Sync restore history (issue 106): list/preview/apply sealed restore generations.
 pub mod sync_history;
-pub mod sync_conflicts;
 pub mod terminal;
 pub mod tray;
 pub mod tunnels;

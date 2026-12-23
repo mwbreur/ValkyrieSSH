@@ -52,8 +52,8 @@ use commands::sync::{
     sync_apply, sync_clear_local_data, sync_configure, sync_force_import, sync_key_persistence_set,
     sync_preview, sync_push, sync_push_apply, sync_push_preview, sync_status,
 };
-use commands::sync_history::{sync_history_apply, sync_history_list, sync_history_preview};
 use commands::sync_conflicts::{sync_conflicts_list, sync_resolve_conflict};
+use commands::sync_history::{sync_history_apply, sync_history_list, sync_history_preview};
 use commands::terminal::{
     terminal_close, terminal_copy, terminal_open, terminal_paste, terminal_resize, terminal_write,
 };

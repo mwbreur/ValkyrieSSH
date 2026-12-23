@@ -470,6 +470,34 @@
     }
   }
 
+  /// Issue 292: conflict ledger refresh — a failed read stays an error note, never hides the panel.
+  async function loadConflicts(): Promise<void> {
+    conflictsError = null;
+    try {
+      syncConflicts = await listSyncConflicts();
+    } catch (e) {
+      conflictsError = message(e);
+    }
+  }
+
+  /// Resolve explicitly: keep the winner, or promote the preserved other-device revision.
+  async function runResolveConflict(entryId: string, restoreDropped: boolean): Promise<void> {
+    syncBusy = true;
+    conflictsError = null;
+    conflictsNotice = null;
+    try {
+      await resolveSyncConflict(entryId, restoreDropped);
+      conflictsNotice = restoreDropped
+        ? "Restored the other device's revision — the next sync converges on it."
+        : "Kept the current winner — the divergence is cleared.";
+      await loadConflicts();
+    } catch (e) {
+      conflictsError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
   async function runHistoryPreview(generationId: string): Promise<void> {
     if (syncKey === '') {
       historyError = 'Enter the session sync key to preview a generation.';
