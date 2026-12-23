@@ -38,6 +38,7 @@ import type {
   SystemdListDto,
   ThresholdConfigDto,
   TerminalBytes,
+  TransferQueueItemDto,
   TraySupportDto,
   UpdateConfigDto,
   UpdateInfoDto,
@@ -322,6 +323,49 @@ export async function sftpCancelTransfer(
   if (result.status === "error") {
     throw new Error(result.error.message);
   }
+}
+
+/** The transfer queue snapshot (issue #12): every queued/running/finished transfer
+ *  across all sessions, active first. Returns directly — the backend command is not
+ *  a Result, so there is no error channel to unwrap here. */
+export async function sftpQueueList(): Promise<TransferQueueItemDto[]> {
+  // Off-runtime environments (the e2e fake invoke) answer unknown commands with
+  // null; coerce so callers never iterate a missing list.
+  const rows = await commands.sftpQueueList();
+  return Array.isArray(rows) ? rows : [];
+}
+
+/** Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
+ *  in its session's pending pool; dispatches at once when the slot is free. */
+export async function sftpQueueRetry(id: number): Promise<void> {
+  const res = await commands.sftpQueueRetry(id);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Remove finished transfers from the queue history (issue #12). */
+export async function sftpQueueClear(): Promise<void> {
+  const res = await commands.sftpQueueClear();
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Hold a session's pending pool (issue 293): an in-flight transfer keeps running,
+ *  but no further item dispatches until resume. */
+export async function sftpQueuePause(sessionId: number): Promise<void> {
+  const res = await commands.sftpQueuePause(sessionId);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Release a paused session and re-flow its pending pool when the slot is free —
+ *  the same activation path the manual retry uses (issue 293). */
+export async function sftpQueueResume(sessionId: number): Promise<void> {
+  const res = await commands.sftpQueueResume(sessionId);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Whether a session's pending pool is held (issue 293) — plain boolean for the UI
+ *  toggle state; no Result wrapper on the generated binding. */
+export async function sftpQueuePaused(sessionId: number): Promise<boolean> {
+  return Boolean(await commands.sftpQueuePaused(sessionId));
 }
 
 /** List a local directory (returns directly — no event). */

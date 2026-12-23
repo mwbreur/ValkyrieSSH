@@ -30,5 +30,7 @@ pub mod sftp_sync;
 /// and one-shot masked credential injection behind double opt-in.
 pub mod sudo_autofill;
 pub mod systemd;
+/// Persistent transfer history journal + integrity classification (#293 slice).
+pub mod transfer_history;
 pub mod transfer_queue;
 pub mod tunnel;

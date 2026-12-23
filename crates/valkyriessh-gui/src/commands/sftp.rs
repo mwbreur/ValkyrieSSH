@@ -18,6 +18,7 @@ use valkyriessh_core::ssh::sftp::{
     preview_local_file as core_preview_local_file, SftpCommand, SftpManager,
 };
 use valkyriessh_core::ssh::sftp_sync::{scan_local_dir, ScanLimits};
+use valkyriessh_core::ssh::transfer_history::{self, HistoryRecord, IntegrityState};
 use valkyriessh_core::ssh::transfer_queue::TransferDirection;
 
 use crate::bridge;
@@ -238,6 +239,72 @@ pub fn sftp_queue_list(state: State<'_, GuiState>) -> Vec<TransferQueueItemDto> 
         .collect()
 }
 
+/// One journaled terminal transfer (#293 slice): outcome, attempts and the
+/// integrity verdict — verified (local side present, byte count), unavailable
+/// (could not stat) or failed (with the carried error). Metadata only.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct SftpHistoryRecordDto {
+    pub ts_ms: i64,
+    pub session_id: u64,
+    pub item_id: u64,
+    pub label: String,
+    /// `download` | `upload`.
+    pub direction: String,
+    pub source: String,
+    pub target: String,
+    /// `done` | `cancelled`.
+    pub state: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    /// `verified` | `unavailable` | `failed`.
+    pub integrity: String,
+    /// Byte count when [`integrity`] is `verified`, else null.
+    pub verified_bytes: Option<u64>,
+}
+
+impl From<&HistoryRecord> for SftpHistoryRecordDto {
+    fn from(r: &HistoryRecord) -> Self {
+        let (integrity, verified_bytes) = match &r.integrity {
+            IntegrityState::Verified { bytes } => ("verified".to_string(), Some(*bytes)),
+            IntegrityState::Unavailable => ("unavailable".to_string(), None),
+            IntegrityState::Failed => ("failed".to_string(), None),
+        };
+        Self {
+            ts_ms: r.ts_ms,
+            session_id: r.session_id,
+            item_id: r.item_id,
+            label: r.label.clone(),
+            direction: match r.direction {
+                TransferDirection::Upload => "upload".to_string(),
+                TransferDirection::Download => "download".to_string(),
+            },
+            source: r.source.clone(),
+            target: r.target.clone(),
+            state: match r.state {
+                transfer_history::RecordedState::Done => "done".to_string(),
+                transfer_history::RecordedState::Cancelled => "cancelled".to_string(),
+            },
+            attempts: r.attempts,
+            last_error: r.last_error.clone(),
+            integrity,
+            verified_bytes,
+        }
+    }
+}
+
+/// Durable transfer history across restarts (#293 slice): newest first, capped
+/// journal. Read-only; never touches the network or a session.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_history_list() -> Result<Vec<SftpHistoryRecordDto>, String> {
+    let Some(file) = transfer_history::history_file() else {
+        return Ok(Vec::new());
+    };
+    let mut recs = transfer_history::read(&file).map_err(|e| e.to_string())?;
+    recs.reverse();
+    Ok(recs.iter().map(SftpHistoryRecordDto::from).collect())
+}
+
 /// Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
 /// in its session's pending pool, where `activate_next` picks it up again.
 #[tauri::command]
@@ -284,6 +351,49 @@ pub fn sftp_queue_retry(state: State<'_, GuiState>, id: u64) -> Result<(), Comma
 pub fn sftp_queue_clear(state: State<'_, GuiState>) -> Result<(), CommandError> {
     state.clear_finished_transfers();
     Ok(())
+}
+
+/// Hold a session's pending pool (issue 293 slice 2): an in-flight transfer keeps
+/// running, but no further item dispatches until resume.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_pause(state: State<'_, GuiState>, session_id: u64) -> Result<(), CommandError> {
+    state.pause_queue_session(session_id);
+    Ok(())
+}
+
+/// Release a paused session and re-flow its pending pool when the slot is free —
+/// the same activation path the manual retry uses.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_resume(state: State<'_, GuiState>, session_id: u64) -> Result<(), CommandError> {
+    state.resume_queue_session(session_id);
+    let active = {
+        let mut queue = state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        queue.activate_next(session_id)
+    };
+    if let Some(active_id) = active {
+        let active_item = state
+            .transfer_queue_items()
+            .into_iter()
+            .find(|entry| entry.id == active_id);
+        if let (Some(active_item), Some(transfer_id)) =
+            (active_item, state.transfer_for_queue_item(active_id))
+        {
+            state.dispatch_queue_item(active_item, transfer_id);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a session's pending pool is held (issue 293), for the UI toggle state.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_paused(state: State<'_, GuiState>, session_id: u64) -> bool {
+    state.is_queue_session_paused(session_id)
 }
 #[tauri::command]
 #[specta::specta]

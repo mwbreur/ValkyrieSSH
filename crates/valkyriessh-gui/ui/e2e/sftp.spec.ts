@@ -241,6 +241,10 @@ async function boot(
             case 'sftp_close':
               closes.push((args as { sessionId: number }).sessionId);
               return Promise.resolve(null);
+            case 'sftp_queue_list':
+              return Promise.resolve([]);
+            case 'sftp_queue_paused':
+              return Promise.resolve(false);
             case 'plugin:window|scale_factor':
               return Promise.resolve(windowScale ?? window.devicePixelRatio);
             case 'plugin:event|listen': {
