@@ -43,6 +43,7 @@ use commands::sftp::{
     sftp_download_dir, sftp_list, sftp_local_file_hash, sftp_mkdir, sftp_open,
     sftp_open_external_editor, sftp_prepare_external_edit, sftp_preview, sftp_queue_clear,
     sftp_queue_list, sftp_queue_retry, sftp_read_file, sftp_remove_temp_file, sftp_rename,
+    sftp_history_list,
     sftp_scan_dir, sftp_stat_temp_file, sftp_upload, sftp_upload_dir, sftp_write_file,
 };
 use commands::snippets::{
@@ -160,6 +161,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sftp_cancel_scan,
             sftp_cancel_transfer,
             sftp_queue_list,
+            sftp_history_list,
             sftp_queue_retry,
             sftp_queue_clear,
             sftp_upload_dir,

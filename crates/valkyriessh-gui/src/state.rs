@@ -999,11 +999,15 @@ impl GuiState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // Remember the session before reporting: after `report` the item may be Done or
         // Cancelled and no longer locatable by id alone.
-        let session_id = queue
+        // Snapshot before reporting so a terminal outcome can be journaled with
+        // the pre-report state (a late duplicate report must not journal twice, #293).
+        let snapshot = queue
             .items()
             .iter()
             .find(|i| i.id == item_id)
-            .map(|i| i.session_id);
+            .map(|i| (i.session_id, i.clone(), i.state));
+        let session_id = snapshot.as_ref().map(|(sid, _, _)| *sid);
+        let jresult = result.clone();
         let outcome = queue.report(item_id, result);
         // Keep the session's queue moving: dispatch its next pending item (a failed
         // item with retries left is pending again; a Done/Cancelled slot is free).
@@ -1024,6 +1028,20 @@ impl GuiState {
                 .copied()?;
             Some((item, transfer_id))
         })();
+        // Journal exactly the real transitions: an item that was Active and ended
+        // terminal. Phantom reports (unknown ids) journal nothing.
+        if let Some((_, pre_item, prev_state)) = snapshot {
+            if matches!(outcome, TransferState::Done | TransferState::Cancelled)
+                && prev_state == TransferState::Active
+            {
+                valkyriessh_core::ssh::transfer_history::journal_terminal(
+                    valkyriessh_core::ssh::transfer_history::history_file().as_deref(),
+                    &pre_item,
+                    outcome,
+                    jresult,
+                );
+            }
+        }
         // A Done item is never dispatched or retried again — once the next dispatch
         // decision has been computed, its routing entries are pruned (#36). Late
         // duplicates of its completion then route to a clean no-op.

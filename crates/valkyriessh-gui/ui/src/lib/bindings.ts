@@ -363,6 +363,18 @@ async sftpQueueList() : Promise<TransferQueueItemDto[]> {
     return await TAURI_INVOKE("sftp_queue_list");
 },
 /**
+ * Durable transfer history across restarts (#293 slice): newest first, capped
+ * journal. Read-only; never touches the network or a session.
+ */
+async sftpHistoryList() : Promise<Result<SftpHistoryRecordDto[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_history_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
  * in its session's pending pool, where `activate_next` picks it up again.
  */
@@ -2004,6 +2016,28 @@ export type SftpDirListed = { sessionId: number; path: string; entries: FileEntr
  * listing error with a human reason; it does not by itself tear the session down.
  */
 export type SftpDisconnected = { sessionId: number; reason: string }
+/**
+ * One journaled terminal transfer (#293 slice): outcome, attempts and the
+ * integrity verdict — verified (local side present, byte count), unavailable
+ * (could not stat) or failed (with the carried error). Metadata only.
+ */
+export type SftpHistoryRecordDto = { ts_ms: number; session_id: number; item_id: number; label: string; 
+/**
+ * `download` | `upload`.
+ */
+direction: string; source: string; target: string; 
+/**
+ * `done` | `cancelled`.
+ */
+state: string; attempts: number; last_error: string | null; 
+/**
+ * `verified` | `unavailable` | `failed`.
+ */
+integrity: string; 
+/**
+ * Byte count when [`integrity`] is `verified`, else null.
+ */
+verified_bytes: number | null }
 /**
  * A mutating SFTP op (upload/download/mkdir/rename/delete) finished (tech-gui.md
  * §4.3). The core's `Result<(), String>` is flattened to `ok` + an optional `error`;

@@ -19,6 +19,7 @@ use valkyriessh_core::ssh::sftp::{
 };
 use valkyriessh_core::ssh::sftp_sync::{scan_local_dir, ScanLimits};
 use valkyriessh_core::ssh::transfer_queue::TransferDirection;
+use valkyriessh_core::ssh::transfer_history::{self, HistoryRecord, IntegrityState};
 
 use crate::bridge;
 use crate::dto::TransferQueueItemDto;
@@ -236,6 +237,72 @@ pub fn sftp_queue_list(state: State<'_, GuiState>) -> Vec<TransferQueueItemDto> 
         .iter()
         .map(TransferQueueItemDto::from)
         .collect()
+}
+
+/// One journaled terminal transfer (#293 slice): outcome, attempts and the
+/// integrity verdict — verified (local side present, byte count), unavailable
+/// (could not stat) or failed (with the carried error). Metadata only.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct SftpHistoryRecordDto {
+    pub ts_ms: i64,
+    pub session_id: u64,
+    pub item_id: u64,
+    pub label: String,
+    /// `download` | `upload`.
+    pub direction: String,
+    pub source: String,
+    pub target: String,
+    /// `done` | `cancelled`.
+    pub state: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    /// `verified` | `unavailable` | `failed`.
+    pub integrity: String,
+    /// Byte count when [`integrity`] is `verified`, else null.
+    pub verified_bytes: Option<u64>,
+}
+
+impl From<&HistoryRecord> for SftpHistoryRecordDto {
+    fn from(r: &HistoryRecord) -> Self {
+        let (integrity, verified_bytes) = match &r.integrity {
+            IntegrityState::Verified { bytes } => ("verified".to_string(), Some(*bytes)),
+            IntegrityState::Unavailable => ("unavailable".to_string(), None),
+            IntegrityState::Failed => ("failed".to_string(), None),
+        };
+        Self {
+            ts_ms: r.ts_ms,
+            session_id: r.session_id,
+            item_id: r.item_id,
+            label: r.label.clone(),
+            direction: match r.direction {
+                TransferDirection::Upload => "upload".to_string(),
+                TransferDirection::Download => "download".to_string(),
+            },
+            source: r.source.clone(),
+            target: r.target.clone(),
+            state: match r.state {
+                transfer_history::RecordedState::Done => "done".to_string(),
+                transfer_history::RecordedState::Cancelled => "cancelled".to_string(),
+            },
+            attempts: r.attempts,
+            last_error: r.last_error.clone(),
+            integrity,
+            verified_bytes,
+        }
+    }
+}
+
+/// Durable transfer history across restarts (#293 slice): newest first, capped
+/// journal. Read-only; never touches the network or a session.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_history_list() -> Result<Vec<SftpHistoryRecordDto>, String> {
+    let Some(file) = transfer_history::history_file() else {
+        return Ok(Vec::new());
+    };
+    let mut recs = transfer_history::read(&file).map_err(|e| e.to_string())?;
+    recs.reverse();
+    Ok(recs.iter().map(SftpHistoryRecordDto::from).collect())
 }
 
 /// Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
