@@ -20,9 +20,9 @@ const HOST = {
   forwardAgent: false
 };
 
-async function bootDashboard(page: Page): Promise<void> {
+async function bootDashboard(page: Page, persist = false): Promise<void> {
   await page.addInitScript(
-    ({ host }) => {
+    ({ host, persist }) => {
       let cbid = 0;
       const win = window;
       const listeners = {};
@@ -34,6 +34,8 @@ async function bootDashboard(page: Page): Promise<void> {
         invoke: (cmd, args) => {
           if (cmd === 'list_hosts') return Promise.resolve([host]);
           if (cmd === 'reload_hosts') return Promise.resolve(null);
+          if (cmd === 'load_general_config') return Promise.resolve({ persistSessions: persist });
+          if (cmd === 'recent_sessions') return Promise.resolve(['web-1']);
           if (cmd === 'plugin:event|listen') {
             const { event, handler } = args;
             (listeners[event] ||= []).push(handler);
@@ -45,7 +47,7 @@ async function bootDashboard(page: Page): Promise<void> {
         unregisterCallback: (id) => { delete win['__cb' + id]; }
       };
     },
-    { host: HOST }
+    { host: HOST, persist }
   );
   await page.goto('/');
   await expect(page.getByText('web-1', { exact: true }).first()).toBeVisible();
@@ -198,6 +200,16 @@ test('dashboard: a fresh phone install opens auto-collapsed, nothing overflows',
   await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
+});
+
+test('restore strip (#305): offers recorded hosts on a phone width, dismissable, no overflow', async ({ page }) => {
+  await bootDashboard(page, true);
+  const strip = page.getByRole('group', { name: 'Recent sessions' });
+  await expect(strip).toBeVisible();
+  await expect(strip.getByRole('button', { name: 'Open terminal for web-1' })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await strip.getByRole('button', { name: 'Dismiss recent sessions list' }).click();
+  await expect(strip).toHaveCount(0);
 });
 
 test('settings: reachable from the collapsed rail; nothing overflows', async ({ page }) => {

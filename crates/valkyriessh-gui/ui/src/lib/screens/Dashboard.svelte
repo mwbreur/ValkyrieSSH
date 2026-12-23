@@ -26,6 +26,7 @@
   } from './serverCard';
   import { dashboardView, type CardSort } from '#lib/stores/dashboardView';
   import { spawnSession } from '#lib/stores/navigation';
+  import { recentHosts } from '#lib/stores/sessions';
   import { streamerMode, displayHostname } from '#lib/stores/streamer';
   import { hosts } from '#lib/stores/hosts';
   import { lastError } from '#lib/stores/notifications';
@@ -774,6 +775,35 @@
           Clear
         </button>
       {/if}
+    </div>
+  {/if}
+
+  {#if $recentHosts.length > 0}
+    <div
+      class="mb-4 flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-default bg-surface px-2 py-1.5 max-sm:mb-3"
+      role="group"
+      aria-label="Recent sessions"
+    >
+      <span class="text-xs text-muted">Recent sessions:</span>
+      {#each $recentHosts as host (host)}
+        <button
+          type="button"
+          class="inline-flex max-w-full items-center truncate rounded-full border border-default px-2.5 py-1 text-xs font-medium transition hover:border-strong hover:bg-surface-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          aria-label={`Open terminal for ${host}`}
+          title={`Open terminal for ${host}`}
+          onclick={() => spawnSession('terminal', host)}
+        >
+          {host}
+        </button>
+      {/each}
+      <button
+        type="button"
+        class="rounded-full px-2 py-1 text-xs text-muted transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        aria-label="Dismiss recent sessions list"
+        onclick={() => recentHosts.set([])}
+      >
+        Dismiss
+      </button>
     </div>
   {/if}
 

@@ -31,7 +31,10 @@ use commands::diagnostics::{
     diagnostics_centre, export_support_bundle, quick_check, test_connection,
 };
 use commands::fleet::{fleet_scan_cancel, fleet_scan_run};
-use commands::hosts::{delete_host, list_hosts, refresh_metrics, reload_hosts, save_host};
+use commands::hosts::{
+    delete_host, list_hosts, recent_sessions, record_session, refresh_metrics, reload_hosts,
+    save_host,
+};
 use commands::keysetup::start_key_setup;
 use commands::ops::{
     container_action, container_logs, fetch_systemd_journal, list_containers, list_systemd_units,
@@ -137,6 +140,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             list_hosts,
+            record_session,
+            recent_sessions,
             reload_hosts,
             save_host,
             delete_host,

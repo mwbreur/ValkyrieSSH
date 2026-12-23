@@ -749,3 +749,56 @@ mod tests {
         );
     }
 }
+
+/// Opt-in terminal bookkeeping (#305 slice 2): record which host a closed
+/// terminal belonged to when `[general] persist_sessions` is true. Silent no-op
+/// when the flag is off — the log stays empty until the user opts in, and no
+/// secret ever rides along (metadata only).
+#[tauri::command]
+#[specta::specta]
+pub async fn record_session(host_name: String) -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), CommandError> {
+        use valkyriessh_core::config::app_config::load_app_config;
+        use valkyriessh_core::config::{load_session_log, record_session_entry, save_session_log};
+        let config = load_app_config(None).map_err(|e| CommandError {
+            message: format!("Failed to load config: {e}"),
+        })?;
+        if !config.general.persist_sessions {
+            return Ok(()); // feature off: nothing is recorded
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut log = load_session_log().map_err(|e| CommandError {
+            message: format!("Failed to read session log: {e}"),
+        })?;
+        record_session_entry(&mut log, &host_name, &now);
+        save_session_log(&log).map_err(|e| CommandError {
+            message: format!("Failed to write session log: {e}"),
+        })?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| CommandError {
+        message: format!("record_session worker failed: {e}"),
+    })?
+}
+
+/// Host names with recorded terminal sessions, most recent first (#305 slice 2).
+/// Empty while the feature is off; powers the restore list.
+#[tauri::command]
+#[specta::specta]
+pub async fn recent_sessions() -> Result<Vec<String>, CommandError> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<Vec<String>, CommandError> {
+        use valkyriessh_core::config::load_session_log;
+        let log = load_session_log().map_err(|e| CommandError {
+            message: format!("Failed to read session log: {e}"),
+        })?;
+        let mut dated: Vec<(String, String)> =
+            log.into_iter().map(|s| (s.host, s.saved_at)).collect();
+        dated.sort_by(|a, b| b.1.cmp(&a.1));
+        Ok(dated.into_iter().map(|(host, _)| host).collect())
+    })
+    .await
+    .map_err(|e| CommandError {
+        message: format!("recent_sessions worker failed: {e}"),
+    })?
+}

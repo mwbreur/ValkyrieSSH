@@ -63,6 +63,11 @@ pub struct GeneralConfig {
     /// default via `default_fleet_history_enabled`.
     #[serde(default = "default_fleet_history_enabled")]
     pub fleet_history_enabled: bool,
+    /// Persist session metadata so terminals can be offered for restore after a
+    /// restart (issue #305). Opt-in, default OFF: older configs stay valid and
+    /// nothing is written to the session log until this is true.
+    #[serde(default)]
+    pub persist_sessions: bool,
 
     pub default_shell: String,
 
@@ -100,6 +105,7 @@ impl Default for GeneralConfig {
         Self {
             refresh_interval: 30,
             fleet_history_enabled: true,
+            persist_sessions: false,
             default_shell: String::from("/bin/bash"),
             ssh_command: String::from("ssh"),
             max_concurrent_connections: 10,
