@@ -1904,7 +1904,7 @@ osc52Enabled: boolean;
  * Redacted fleet-op history persistence (#222 — F3); mirrors the core default (ON).
  * Absent in older inbound payloads → treated as true.
  */
-fleetHistoryEnabled?: boolean | null }
+fleetHistoryEnabled?: boolean | null; persistSessions?: boolean | null }
 /**
  * One restore point for the settings list — the non-secret sidecar fields only.
  * `None` per category means that category was not part of the generation;

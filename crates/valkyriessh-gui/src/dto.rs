@@ -441,6 +441,10 @@ pub struct GeneralConfigDto {
     /// Absent in older inbound payloads → treated as true.
     #[serde(default)]
     pub fleet_history_enabled: Option<bool>,
+    /// Opt-in session persistence for restore after restart (issue #305). Default OFF;
+    /// absent in older inbound payloads → treated as false.
+    #[serde(default)]
+    pub persist_sessions: Option<bool>,
 }
 
 /// Update-checker preferences, mirrors core `UpdateConfig` (tech-gui.md §4.3). Crosses
@@ -897,6 +901,7 @@ impl From<&GeneralConfig> for GeneralConfigDto {
             auto_upload_external: config.auto_upload_external,
             osc52_enabled: config.osc52_enabled,
             fleet_history_enabled: Some(config.fleet_history_enabled),
+            persist_sessions: Some(config.persist_sessions),
         }
     }
 }
@@ -915,6 +920,7 @@ impl From<GeneralConfigDto> for GeneralConfig {
             auto_upload_external: dto.auto_upload_external,
             osc52_enabled: dto.osc52_enabled,
             fleet_history_enabled: dto.fleet_history_enabled.unwrap_or(true),
+            persist_sessions: dto.persist_sessions.unwrap_or(false),
         }
     }
 }
