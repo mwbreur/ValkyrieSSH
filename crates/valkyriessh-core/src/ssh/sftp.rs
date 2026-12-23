@@ -2097,7 +2097,7 @@ async fn upload_file(
         if copied
             .as_ref()
             .err()
-            .map_or(false, |e: &anyhow::Error| e.is::<Cancelled>())
+            .is_some_and(|e: &anyhow::Error| e.is::<Cancelled>())
         {
             // A cancel leaves the server as clean as before: the part goes away.
             let _ = time::timeout(Duration::from_secs(5), sftp.remove_file(remote)).await;
