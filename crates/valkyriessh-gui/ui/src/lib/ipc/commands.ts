@@ -17,6 +17,7 @@ import type {
   ConfirmationsConfigDto,
   CloudSyncStatusDto,
   DiagnosticsReportDto,
+  DiagnosticsCentreDto,
   ExternalEditorOutcomeDto,
   ExternalEditTempStatDto,
   FleetReportDto,
@@ -32,6 +33,7 @@ import type {
   SyncPlanDto,
   SyncPreviewDto,
   SyncPushPreviewDto,
+  SupportBundleDto,
   SystemdListDto,
   ThresholdConfigDto,
   TerminalBytes,
@@ -983,6 +985,22 @@ export async function testConnection(hostName: string): Promise<DiagnosticsRepor
 export async function quickCheck(hostName: string): Promise<AddressProbeDto[]> {
   const res = await commands.quickCheck(hostName);
   if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Application-wide health centre (#294): version, cloud-sync config validity,
+ *  background state, last recorded run, vault and key flags. Read-only metadata. */
+export async function diagnosticsCentre(): Promise<DiagnosticsCentreDto> {
+  const res = await commands.diagnosticsCentre();
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** Export a redacted support bundle beside the logs (#294). Metadata only —
+ *  no secrets; host names/addresses join only on explicit user choice. */
+export async function exportSupportBundle(includeHosts: boolean): Promise<SupportBundleDto> {
+  const res = await commands.exportSupportBundle(includeHosts);
+  if (res.status === "error") throw new Error(res.error);
   return res.data;
 }
 
