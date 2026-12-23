@@ -10,6 +10,8 @@ import {
   filterByTags,
   allTags,
   groupByTag,
+  groupByLabel,
+  withPinnedFirst,
   moveCard,
   orderKeys,
   sortCards,
@@ -528,3 +530,30 @@ describe('deriveTunnel — the card\'s tunnel block', () => {
   });
 });
 
+
+describe('group by label + pinned ordering (issue #307 slice 3)', () => {
+  const card = (o: Partial<HostDto>) => deriveCard({ ...host(), ...o }, CONNECTED, undefined, undefined);
+
+  it('sections sort case-insensitively with the unassigned section last', () => {
+    const cards = [card({ name: 'a', group: 'zebra' }), card({ name: 'b' }), card({ name: 'c', group: 'Alpha' })];
+    expect(groupByLabel(cards).map((s) => [s.label, s.cards.map((c) => c.host.name)])).toEqual([
+      ['Alpha', ['c']],
+      ['zebra', ['a']],
+      [null, ['b']]
+    ]);
+  });
+
+  it('blank labels count as unassigned', () => {
+    expect(groupByLabel([card({ name: 'a', group: '   ' })])[0]?.label).toBeNull();
+  });
+
+  it('an empty list groups to nothing', () => {
+    expect(groupByLabel([])).toEqual([]);
+  });
+
+  it('pinning puts favourites first; off keeps the list untouched', () => {
+    const cards = [card({ name: 'a' }), card({ name: 'b', favourite: true }), card({ name: 'c' })];
+    expect(withPinnedFirst(cards, true).map((c) => c.host.name)).toEqual(['b', 'a', 'c']);
+    expect(withPinnedFirst(cards, false)).toBe(cards);
+  });
+});

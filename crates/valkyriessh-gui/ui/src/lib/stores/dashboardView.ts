@@ -26,6 +26,10 @@ interface DashboardView {
   onlineOnly: boolean;
   /** Show only favourited hosts (issue #307). */
   favouritesOnly: boolean;
+  /** Split the grid into one section per host group label (#307); exclusive with groupByTag. */
+  groupByGroup: boolean;
+  /** Keep pinned favourites at the top of the grid regardless of sort (#307). */
+  pinFavourites: boolean;
   /** Individual host names hidden from the dashboard grid (upstream issue 147). */
   hiddenHosts: string[];
 }
@@ -46,6 +50,8 @@ function parseView(raw: unknown): DashboardView {
     order: strings(v.order),
     onlineOnly: typeof v.onlineOnly === 'boolean' ? v.onlineOnly : false,
     favouritesOnly: typeof v.favouritesOnly === 'boolean' ? v.favouritesOnly : false,
+    groupByGroup: typeof v.groupByGroup === 'boolean' ? v.groupByGroup : false,
+    pinFavourites: typeof v.pinFavourites === 'boolean' ? v.pinFavourites : false,
     hiddenHosts: strings(v.hiddenHosts)
   };
 }
@@ -98,7 +104,14 @@ function createDashboardView() {
 
   return {
     subscribe,
-    toggleGroupByTag: () => apply({ ...current, groupByTag: !current.groupByTag }, true),
+    // The two grouping modes are exclusive: turning one on turns the other off.
+    toggleGroupByTag: () =>
+      apply({ ...current, groupByTag: !current.groupByTag, groupByGroup: false }, true),
+    /** Toggle splitting the grid by host group label (#307). */
+    toggleGroupByGroup: () =>
+      apply({ ...current, groupByGroup: !current.groupByGroup, groupByTag: false }, true),
+    /** Toggle keeping pinned favourites at the top (#307). */
+    togglePinFavourites: () => apply({ ...current, pinFavourites: !current.pinFavourites }, true),
     /** Add the tag to the filter, or remove it when already selected. */
     toggleTag: (tag: string) =>
       apply(
