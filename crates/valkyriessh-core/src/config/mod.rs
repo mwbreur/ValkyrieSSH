@@ -644,3 +644,127 @@ mod tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Session restore log (issue #305, slice 1)
+// ---------------------------------------------------------------------------
+
+/// One persisted session record: which host a terminal belonged to and when it
+/// was last seen. Deliberately metadata-only — never secrets or credentials;
+/// scrollback text rides the same opt-in in a later slice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedSession {
+    host: String,
+    #[serde(default)]
+    saved_at: String,
+}
+
+/// Sidecar wrapping the log list; kept separate from `hosts.toml` so the host
+/// list itself is untouched by session bookkeeping.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SessionLogFile {
+    #[serde(default)]
+    sessions: Vec<SavedSession>,
+}
+
+/// Loads the session log from `path`. A missing file yields an empty list.
+pub fn load_session_log_from(path: &std::path::Path) -> anyhow::Result<Vec<SavedSession>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    let file: SessionLogFile =
+        toml::from_str(&content).with_context(|| format!("Failed to parse {}", path.display()))?;
+    Ok(file.sessions)
+}
+
+/// Persists the log to `path`: one entry per host (the last write wins), sorted
+/// by host for stable diffs. Written private like every other config write.
+pub fn save_session_log_to(path: &std::path::Path, entries: &[SavedSession]) -> anyhow::Result<()> {
+    let mut by_host: std::collections::HashMap<String, SavedSession> =
+        std::collections::HashMap::new();
+    for entry in entries {
+        by_host.insert(entry.host.clone(), entry.clone());
+    }
+    let mut list: Vec<SavedSession> = by_host.into_values().collect();
+    list.sort_by(|a, b| a.host.cmp(&b.host));
+    let file = SessionLogFile { sessions: list };
+    let content = toml::to_string_pretty(&file).context("Failed to serialise session log")?;
+    write_private_file(path, content.as_bytes())
+}
+
+/// Production wrappers beside `hosts.toml` in the app config dir.
+pub fn load_session_log() -> anyhow::Result<Vec<SavedSession>> {
+    let dir = platform::app_config_dir().context("Cannot determine app config directory")?;
+    load_session_log_from(&dir.join("session_log.toml"))
+}
+
+pub fn save_session_log(entries: &[SavedSession]) -> anyhow::Result<()> {
+    let dir = platform::app_config_dir().context("Cannot determine app config directory")?;
+    save_session_log_to(&dir.join("session_log.toml"), entries)
+}
+
+#[cfg(test)]
+mod session_log_tests {
+    use super::*;
+    use crate::config::app_config::AppConfig;
+
+    fn rec(host: &str, at: &str) -> SavedSession {
+        SavedSession {
+            host: host.to_string(),
+            saved_at: at.to_string(),
+        }
+    }
+
+    #[test]
+    fn missing_file_reads_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = load_session_log_from(&dir.path().join("session_log.toml")).expect("load");
+        assert!(log.is_empty());
+    }
+
+    #[test]
+    fn round_trip_preserves_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session_log.toml");
+        save_session_log_to(&path, &[rec("alpha", "2026-12-23T12:00:00Z")]).expect("save");
+        let log = load_session_log_from(&path).expect("load");
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].host, "alpha");
+        assert_eq!(log[0].saved_at, "2026-12-23T12:00:00Z");
+    }
+
+    #[test]
+    fn save_keeps_last_entry_per_host_sorted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session_log.toml");
+        save_session_log_to(
+            &path,
+            &[rec("beta", "old"), rec("alpha", "a1"), rec("beta", "new")],
+        )
+        .expect("save");
+        let log = load_session_log_from(&path).expect("load");
+        assert_eq!(
+            log.iter().map(|s| s.host.as_str()).collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+        assert_eq!(log[1].saved_at, "new", "the last write per host must win");
+    }
+
+    #[test]
+    fn old_file_without_saved_at_still_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session_log.toml");
+        std::fs::write(&path, "[[sessions]]\nhost = \"gamma\"\n").expect("write");
+        let log = load_session_log_from(&path).expect("load");
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].saved_at, "");
+    }
+
+    #[test]
+    fn persistence_defaults_off() {
+        // Issue #305 is opt-in: a fresh config must not write any session log.
+        assert!(!AppConfig::default().general.persist_sessions);
+    }
+}
