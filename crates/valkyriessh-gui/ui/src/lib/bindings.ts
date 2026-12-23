@@ -37,6 +37,12 @@ async recordSession(hostName: string) : Promise<Result<null, CommandError>> {
 async recentSessions() : Promise<Result<string[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("recent_sessions") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Toggle a host's maintenance flag (issue #304 slice 1): persists the sidecar beside
  * hosts.toml and echoes the refreshed list so badges/filters land without a reload.
  */
