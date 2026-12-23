@@ -3127,6 +3127,7 @@ mod tests {
         assert_eq!(std::fs::read(path("tree/obj")).expect("read"), b"src/obj");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_guarded_resume_appends_only_when_the_pair_matches() {
         let Some(sftp) = local_sftp(&[]).await else {
@@ -3185,6 +3186,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_stale_guard_restarts_fresh_instead_of_corrupting() {
         let Some(sftp) = local_sftp(&[]).await else {
