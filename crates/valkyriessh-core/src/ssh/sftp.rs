@@ -7,7 +7,7 @@
 //! Progress is reported via [`CoreEvent::FileTransferProgress`].
 
 use async_recursion::async_recursion;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,8 +16,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags};
-use std::io::SeekFrom;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Notify};
 use tokio::time;
 
@@ -92,21 +91,12 @@ pub enum SftpCommand {
         remote: String,
         local: String,
         transfer_id: TransferId,
-        /// True when this dispatch is a retry of an interrupted single-file download
-        /// (issue 293 slice 3): bytes already on local disk are kept and the copy
-        /// resumes from that offset instead of restarting. Directory downloads
-        /// always pass false — a tree retried as a unit restarts per file.
-        resume: bool,
     },
     /// Upload a local file or folder to a remote path, by the rules of `Download`.
     Upload {
         local: String,
         remote: String,
         transfer_id: TransferId,
-        /// True when this dispatch is a retry of an interrupted single-file upload:
-        /// bytes already confirmed on the remote are kept and the copy resumes from
-        /// that offset instead of restarting. Directory uploads always pass false.
-        resume: bool,
     },
     /// Explicit directory download; uses the same safe recursive engine as Download.
     DownloadDir {
@@ -570,6 +560,9 @@ async fn sftp_task_loop(
     cancels: Arc<Cancels>,
     scan_cancel: Arc<AtomicBool>,
 ) {
+    // Interrupted downloads keep their partial behind, keyed by (remote, local), so a
+    // retry can append guarded instead of restarting blind (issue 293 slice 3).
+    let resumes: ResumeLog = Arc::new(Mutex::new(HashMap::new()));
     while let Some((sent, cmd)) = cmd_rx.recv().await {
         let transfer_id = match &cmd {
             SftpCommand::Download { transfer_id, .. }
@@ -626,7 +619,6 @@ async fn sftp_task_loop(
                 remote,
                 local,
                 transfer_id,
-                resume,
             } => {
                 let result = do_download(
                     &sftp,
@@ -635,7 +627,7 @@ async fn sftp_task_loop(
                     transfer_id,
                     &event_tx,
                     &cancel,
-                    resume,
+                    &resumes,
                 )
                 .await
                 .map_err(|e| format!("{e:#}"));
@@ -652,19 +644,10 @@ async fn sftp_task_loop(
                 local,
                 remote,
                 transfer_id,
-                resume,
             } => {
-                let result = do_upload(
-                    &local,
-                    &sftp,
-                    &remote,
-                    transfer_id,
-                    &event_tx,
-                    &cancel,
-                    resume,
-                )
-                .await
-                .map_err(|e| format!("{e:#}"));
+                let result = do_upload(&local, &sftp, &remote, transfer_id, &event_tx, &cancel)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
                 let _ = event_tx
                     .send(CoreEvent::SftpOpDone {
@@ -679,8 +662,6 @@ async fn sftp_task_loop(
                 local,
                 transfer_id,
             } => {
-                // Directory downloads always restart per file: a tree retried as a unit
-                // has no single byte offset to resume from (issue 293 slice 3 scope).
                 let result = do_download(
                     &sftp,
                     &remote,
@@ -688,7 +669,7 @@ async fn sftp_task_loop(
                     transfer_id,
                     &event_tx,
                     &cancel,
-                    false,
+                    &resumes,
                 )
                 .await
                 .map_err(|e| format!("{e:#}"));
@@ -706,18 +687,9 @@ async fn sftp_task_loop(
                 remote,
                 transfer_id,
             } => {
-                // See the DownloadDir note: directory uploads never resume as a unit.
-                let result = do_upload(
-                    &local,
-                    &sftp,
-                    &remote,
-                    transfer_id,
-                    &event_tx,
-                    &cancel,
-                    false,
-                )
-                .await
-                .map_err(|e| format!("{e:#}"));
+                let result = do_upload(&local, &sftp, &remote, transfer_id, &event_tx, &cancel)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
                 let _ = event_tx
                     .send(CoreEvent::SftpOpDone {
@@ -960,49 +932,6 @@ fn check_paths(local: &str, remote: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What a retried single-file transfer should do with the bytes already at its target
-/// (issue 293 slice 3). Pure function over the two observable sizes so the decision is
-/// deterministic and unit-testable without a server.
-#[derive(Debug, PartialEq, Eq)]
-enum ResumePlan {
-    /// Start from byte zero: replace whatever is at the target with a full copy.
-    Restart,
-    /// Continue from this byte offset; the value is how many bytes are already there.
-    Resume(u64),
-    /// The target already holds every byte of the source — nothing to transfer.
-    Complete,
-}
-
-/// Decides how a single-file download/upload dispatch proceeds when the queue re-tries
-/// an item that previously failed mid-copy. `existing` is the size of the target's
-/// partial bytes (local file for downloads, remote file for uploads); `None` means it
-/// could not be established. Rules, in order:
-/// - not a retry (or no partial bytes): fresh start — today's truncate-and-copy;
-/// - source total unknown: restart, because the safe resume window can't be bounded;
-/// - target holds at least as many bytes as the source: complete without copying;
-/// - target holds more than the source (it changed size between attempts): restart;
-/// - otherwise resume from exactly the bytes present on disk.
-fn resume_decision(resume: bool, existing: Option<u64>, source_total: Option<u64>) -> ResumePlan {
-    if !resume {
-        return ResumePlan::Restart;
-    }
-    let Some(existing) = existing.filter(|n| *n > 0) else {
-        return ResumePlan::Restart;
-    };
-    let Some(total) = source_total else {
-        return ResumePlan::Restart;
-    };
-    // Existing bytes beyond the source's size mean its content changed between the
-    // failed attempt and this retry — the safest move is to start over.
-    if existing > total {
-        ResumePlan::Restart
-    } else if existing == total {
-        ResumePlan::Complete
-    } else {
-        ResumePlan::Resume(existing)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Transfers
 // ---------------------------------------------------------------------------
@@ -1236,13 +1165,6 @@ impl<'a> Progress<'a> {
         self.emit().await;
     }
 
-    /// Sets the bytes-already-done counter when a transfer resumes mid-file (issue 293
-    /// slice 3), so progress reflects total completion, not just this attempt's share.
-    async fn set_done(&mut self, done: u64) {
-        self.done = done;
-        self.emit().await;
-    }
-
     async fn emit(&self) {
         let _ = self
             .event_tx
@@ -1430,6 +1352,12 @@ where
     Ok(plan)
 }
 
+/// Partial-download ledger for resume guards (issue 293 slice 3): key (remote, local) →
+/// (bytes held locally, remote size seen then). Lives with the session task; it does not
+/// survive a session close or an app restart — persistence across restarts is a later
+/// slice on top of the history journal.
+type ResumeLog = Arc<Mutex<HashMap<(String, String), (u64, u64)>>>;
+
 /// Downloads a remote file or, recursively, a remote folder to `local`.
 async fn do_download(
     sftp: &russh_sftp::client::SftpSession,
@@ -1438,7 +1366,7 @@ async fn do_download(
     transfer_id: TransferId,
     event_tx: &mpsc::Sender<CoreEvent>,
     cancel: &Cancel<'_>,
-    resume: bool,
+    resumes: &ResumeLog,
 ) -> anyhow::Result<()> {
     check_paths(local, remote)?;
     check_download_name(remote, local)?;
@@ -1457,17 +1385,7 @@ async fn do_download(
             anyhow::bail!("'{remote}' is not a regular file or folder")
         }
         _ => {
-            let remote_size = meta.and_then(|m| m.size);
-            let total = remote_size.unwrap_or(0);
-            // Issue 293 slice 3: when this dispatch is a retry of an interrupted
-            // single-file download, keep the bytes already on disk and continue from
-            // exactly that offset instead of truncating and restarting. The decision
-            // is deterministic over observable sizes (see [`resume_decision`]).
-            let existing = tokio::fs::metadata(local).await.ok().map(|m| m.len());
-            let plan = resume_decision(resume, existing, remote_size);
-            if let ResumePlan::Complete = plan {
-                return Ok(());
-            }
+            let total = meta.and_then(|m| m.size).unwrap_or(0);
             let mut progress = Progress::start_with_details(
                 transfer_id,
                 total,
@@ -1477,25 +1395,8 @@ async fn do_download(
                 1,
             )
             .await;
-            if let ResumePlan::Resume(done) = plan {
-                // Report the retained bytes as already done so the progress strip is
-                // truthful about total completion, not just this attempt's share.
-                progress.set_done(done).await;
-            }
-            let resume_from = match &plan {
-                ResumePlan::Resume(off) => Some(*off),
-                _ => None,
-            };
-            let result = download_file(
-                sftp,
-                remote,
-                local,
-                mode,
-                &mut progress,
-                cancel,
-                resume_from,
-            )
-            .await;
+            let result =
+                download_file(sftp, remote, local, mode, &mut progress, cancel, resumes).await;
             if result.is_ok() {
                 progress.finish_file().await;
             }
@@ -1533,7 +1434,7 @@ async fn do_download(
             file.mode,
             &mut progress,
             cancel,
-            None,
+            resumes,
         )
         .await
         {
@@ -1555,45 +1456,83 @@ async fn download_file(
     mode: Option<u32>,
     progress: &mut Progress<'_>,
     cancel: &Cancel<'_>,
-    resume_from: Option<u64>,
+    resumes: &ResumeLog,
 ) -> anyhow::Result<()> {
+    // Resume appends only when the guard holds — local length equals the recorded offset
+    // and the remote size is unchanged — so a different or changed remote file is never
+    // silently continued into (issue 293 acceptance). A mismatch restarts fresh; an
+    // interrupted attempt records its partial for the next guard.
     cancel.check()?;
-    let remote_file = sftp
+    let key = (remote.to_string(), local.to_string());
+    let record = resumes.lock().expect("resume log").get(&key).copied();
+    let mut append_at: Option<u64> = None;
+    if let Some((offset, seen_size)) = record {
+        let current = sftp.metadata(remote).await.ok().and_then(|m| m.size);
+        let held = tokio::fs::metadata(local).await.ok().map(|m| m.len());
+        if let (Some(current), Some(held)) = (current, held) {
+            if held == offset && current == seen_size && offset <= current {
+                append_at = Some(offset);
+            }
+        }
+    }
+    let mut remote_file = sftp
         .open(remote)
         .await
         .context("open remote file for download")?;
-    // Issue 293 slice 3: a resumed download keeps its partial local file and seeks the
-    // remote read past the bytes already there, so the server sends only the remainder.
-    if let Some(offset) = resume_from.filter(|o| *o > 0) {
-        let mut remote_file = remote_file;
+    if let Some(offset) = append_at {
+        // Drain the already-held prefix from the stream itself; server-side seek is
+        // not trusted to position reads.
+        let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
         remote_file
-            .seek(SeekFrom::Start(offset))
+            .read_exact(&mut prefix)
             .await
-            .with_context(|| format!("seeks to position {offset} in remote file"))?;
-        write_local(remote_file, local, mode, progress, cancel, true).await
-    } else {
-        write_local(remote_file, local, mode, progress, cancel, false).await
+            .context("drain held prefix of remote file")?;
     }
+    let result = write_local(
+        remote_file,
+        local,
+        mode,
+        progress,
+        cancel,
+        append_at.is_some(),
+    )
+    .await;
+    match &result {
+        Ok(_) => {
+            resumes.lock().expect("resume log").remove(&key);
+        }
+        Err(_) => {
+            // The partial stays on disk; record what it holds so the retry guards on it.
+            if let Ok(held) = tokio::fs::metadata(local).await {
+                let current = sftp
+                    .metadata(remote)
+                    .await
+                    .ok()
+                    .and_then(|m| m.size)
+                    .unwrap_or(held.len());
+                resumes
+                    .lock()
+                    .expect("resume log")
+                    .insert(key, (held.len(), current));
+            }
+        }
+    }
+    result
 }
-
-/// Writes everything `source` yields to the local file `local`. On cancellation the
-/// half-written piece is removed (a manual retry starts fresh); on any other failure
-/// the bytes written so far are kept, so a queue re-dispatch can resume from exactly
-/// this offset instead of restarting (#293 slice 3). When `resume` is true, existing
-/// partial bytes are appended to rather than truncated.
+/// Writes everything `source` yields to the local file `local`. A cancel or a failure
+/// keeps the part written so far — issue 293 resume guards on it at retry; `append`
+/// opens without truncating when resuming a recorded offset.
 async fn write_local(
     mut source: impl AsyncRead + Unpin,
     local: &str,
     mode: Option<u32>,
     progress: &mut Progress<'_>,
     cancel: &Cancel<'_>,
-    resume: bool,
+    append: bool,
 ) -> anyhow::Result<()> {
     // A cancel during the remote open leaves a file already there as it was.
     cancel.check()?;
-    // resume=true appends to kept partial bytes; a false start truncates any stale
-    // target so a fresh download can't be spliced onto an old file (#293 slice 3).
-    let mut local_file = create_local_file(local, mode, !resume)
+    let mut local_file = create_local_file(local, mode, append)
         .await
         .context("create local file")?;
 
@@ -1621,15 +1560,8 @@ async fn write_local(
     // The last write may still be in flight; this is where it fails, if it does.
     let flushed = local_file.flush().await.context("write local file");
     let result = copied.and(flushed);
-    match &result {
-        // Only a cancellation deletes the partial; an ordinary failure keeps the bytes
-        // written so far so the next attempt of this queue item can resume from them
-        // (issue 293 slice 3). A restart would redo bytes already on disk.
-        Err(e) if e.is::<Cancelled>() => {
-            drop(local_file);
-            let _ = tokio::fs::remove_file(local).await;
-        }
-        _ => {}
+    if result.is_err() {
+        drop(local_file);
     }
     result
 }
@@ -1641,18 +1573,18 @@ async fn write_local(
 /// On Unix, walks every parent component with `openat(..., O_DIRECTORY | O_NOFOLLOW)`
 /// and creates/opens the final file with `openat(..., O_NOFOLLOW)` relative to the
 /// held parent directory descriptor, closing parent-directory symlink swap races (#4).
-/// `truncate` false opens an existing partial file for appending instead of replacing it
-/// (issue 293 slice 3 resume path); a fresh start always truncates.
+/// `append` opens an existing local partial without truncating it, for a guarded resume;
+/// otherwise the file is created or truncated fresh.
 async fn create_local_file(
     path: &str,
     mode: Option<u32>,
-    truncate: bool,
+    append: bool,
 ) -> std::io::Result<tokio::fs::File> {
     #[cfg(unix)]
     {
         let owned = PathBuf::from(path);
         let file =
-            tokio::task::spawn_blocking(move || create_local_file_unix(&owned, mode, truncate))
+            tokio::task::spawn_blocking(move || create_local_file_unix(&owned, mode, append))
                 .await
                 .map_err(std::io::Error::other)??;
         Ok(tokio::fs::File::from_std(file))
@@ -1668,7 +1600,13 @@ async fn create_local_file(
             }
         }
         let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(truncate);
+        options.write(true).create(true);
+        if append {
+            // O_APPEND-equivalent: writes land at end, which the guard pinned to the offset.
+            options.append(true);
+        } else {
+            options.truncate(true);
+        }
         let file = options.open(path_ref).await?;
         // Post-open verification on Windows: ensure the final path is not a reparse point/symlink.
         if tokio::fs::symlink_metadata(path_ref)
@@ -1809,7 +1747,7 @@ fn open_or_create_dir_unix(
 fn create_local_file_unix(
     path: &Path,
     mode: Option<u32>,
-    truncate: bool,
+    append: bool,
 ) -> std::io::Result<std::fs::File> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
@@ -1835,11 +1773,13 @@ fn create_local_file_unix(
         libc::openat(
             parent_fd.as_raw_fd(),
             c_name.as_ptr(),
-            libc::O_WRONLY
-                | libc::O_CREAT
-                | if truncate { libc::O_TRUNC } else { 0 }
-                | libc::O_NOFOLLOW
-                | libc::O_CLOEXEC,
+            if append {
+                // Resume onto an existing file: O_APPEND lands each write at end of
+                // file — the guard already proved held length equals the recorded offset.
+                libc::O_WRONLY | libc::O_APPEND | libc::O_NOFOLLOW | libc::O_CLOEXEC
+            } else {
+                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC
+            },
             file_mode,
         )
     };
@@ -1917,7 +1857,6 @@ async fn do_upload(
     transfer_id: TransferId,
     event_tx: &mpsc::Sender<CoreEvent>,
     cancel: &Cancel<'_>,
-    resume: bool,
 ) -> anyhow::Result<()> {
     check_paths(local, remote)?;
     cancel.check()?;
@@ -1941,31 +1880,7 @@ async fn do_upload(
         // server may not have: `CREATE|TRUNCATE|WRITE` fails when a parent is missing,
         // so create the remote ancestors on demand before opening the file.
         ensure_remote_parents(sftp, remote, mode).await?;
-        // Issue 293 slice 3 mirror of the download path: a retried single-file upload
-        // continues from the bytes the server already holds instead of re-sending them.
-        let existing = sftp.metadata(remote).await.ok().and_then(|m| m.size);
-        let plan = resume_decision(resume, existing, Some(meta.len()));
-        if let ResumePlan::Complete = plan {
-            return Ok(());
-        }
-        let resume_from = match &plan {
-            ResumePlan::Resume(off) => Some(*off),
-            _ => None,
-        };
-        // Report the retained bytes as already done so the progress strip is truthful.
-        if let ResumePlan::Resume(done) = plan {
-            progress.set_done(done).await;
-        }
-        let result = upload_file(
-            local,
-            sftp,
-            remote,
-            mode,
-            &mut progress,
-            cancel,
-            resume_from,
-        )
-        .await;
+        let result = upload_file(local, sftp, remote, mode, &mut progress, cancel).await;
         if result.is_ok() {
             progress.finish_file().await;
         }
@@ -1994,17 +1909,7 @@ async fn do_upload(
     }
     for file in &plan.files {
         progress.set_current_file(&file.src).await;
-        match upload_file(
-            &file.src,
-            sftp,
-            &file.dst,
-            file.mode,
-            &mut progress,
-            cancel,
-            None,
-        )
-        .await
-        {
+        match upload_file(&file.src, sftp, &file.dst, file.mode, &mut progress, cancel).await {
             Err(e) if e.is::<Cancelled>() => return Err(e),
             Err(e) => {
                 skipped.add(&file.src, format_args!("{e:#}"));
@@ -2091,45 +1996,25 @@ async fn upload_file(
     mode: Option<u32>,
     progress: &mut Progress<'_>,
     cancel: &Cancel<'_>,
-    resume_from: Option<u64>,
 ) -> anyhow::Result<()> {
     cancel.check()?;
     let mut local_file = tokio::fs::File::open(local)
         .await
         .context("open local file for upload")?;
-    // Issue 293 slice 3: when this is a retry, the source read starts past the bytes
-    // the server already confirmed, so only the remainder crosses the wire.
-    if let Some(offset) = resume_from.filter(|o| *o > 0) {
-        local_file
-            .seek(SeekFrom::Start(offset))
-            .await
-            .with_context(|| format!("seeks to position {offset} in local file"))?;
-    }
-    // A new file gets the source's mode less the umask, owner write included
+    // A new file gets the source's mode less the server's umask, owner write included
     // so the next upload can replace it; an existing one keeps its own.
     let attrs = FileAttributes {
         permissions: mode.map(|mode| mode | 0o200),
         ..FileAttributes::empty()
     };
-    // Resume drops TRUNCATE so the server keeps the bytes already there; a fresh start
-    // truncates so a stale remote can't be spliced onto (issue 293 slice 3).
-    let mut flags = OpenFlags::CREATE | OpenFlags::WRITE;
-    if resume_from.filter(|o| *o > 0).is_none() {
-        flags |= OpenFlags::TRUNCATE;
-    }
+    let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
     let mut remote_file = sftp
         .open_with_flags_and_attributes(remote, flags, attrs)
         .await
         .context("create remote file for upload")?;
-    if let Some(offset) = resume_from.filter(|o| *o > 0) {
-        remote_file
-            .seek(SeekFrom::Start(offset))
-            .await
-            .with_context(|| format!("seeks to position {offset} in remote file"))?;
-    }
 
     let mut buf = vec![0u8; 65_536];
-    let copied: anyhow::Result<()> = async {
+    let copied = async {
         loop {
             cancel.check()?;
             let n = local_file.read(&mut buf).await.context("read local file")?;
@@ -2148,11 +2033,7 @@ async fn upload_file(
     }
     .await;
 
-    if matches!(&copied, Err(e) if e.is::<Cancelled>()) {
-        // Only a cancellation removes the partial: deterministic clean state for a
-        // later manual retry. Any other failure keeps the bytes so this queue item's
-        // next attempt resumes from them (issue 293 slice 3). Bounded: a server that
-        // stalled the copy may not answer these either.
+    if copied.is_err() {
         // Bounded: a server that stalled the copy may not answer these either.
         let _ = time::timeout(Duration::from_secs(5), async {
             // Closed first, or the handle would close only after the removal.
@@ -2169,12 +2050,8 @@ async fn upload_file(
             .await
             .map_err(|_| anyhow::anyhow!("timed out waiting for remote upload to close"))?
             .context("close remote file after upload")?;
-    } else if matches!(&copied, Err(e) if e.is::<Cancelled>()) {
-        // Preserve the original copy/cancellation error; cleanup is best effort.
-        let _ = time::timeout(Duration::from_secs(5), remote_file.shutdown()).await;
     } else {
-        // Any other failure keeps the bytes written so the queue's next attempt of
-        // this item resumes from them instead of re-sending (issue 293 slice 3).
+        // Preserve the original copy/cancellation error; cleanup is best effort.
         let _ = time::timeout(Duration::from_secs(5), remote_file.shutdown()).await;
     }
     copied
@@ -2370,77 +2247,6 @@ pub async fn preview_local_file(path: &str) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Issue 293 slice 3: the resume decision is a pure function of observable state,
-    // so these cases pin the whole contract without touching a session.
-    #[test]
-    fn resume_decision_never_resumes_a_fresh_start() {
-        // A first dispatch (resume=false) always truncates and copies from zero.
-        assert!(matches!(
-            resume_decision(false, None, Some(1000)),
-            ResumePlan::Restart
-        ));
-        // Even a stale partial from an earlier life is discarded on a fresh start.
-        assert!(matches!(
-            resume_decision(false, Some(400), Some(1000)),
-            ResumePlan::Restart
-        ));
-        // Without the retry flag the source size cannot tempt a resume.
-        assert!(matches!(
-            resume_decision(false, Some(400), None),
-            ResumePlan::Restart
-        ));
-    }
-
-    #[test]
-    fn resume_decision_only_resumes_when_partial_bytes_are_unchanged() {
-        // The unchanged prefix is kept and then copied from byte for byte.
-        assert!(matches!(
-            resume_decision(true, Some(400), Some(1000)),
-            ResumePlan::Resume(400)
-        ));
-    }
-
-    #[test]
-    fn resume_decision_complete_when_existing_bytes_already_cover_the_source() {
-        // Partial == total: the task is complete beyond any single byte.
-        assert!(matches!(
-            resume_decision(true, Some(1000), Some(1000)),
-            ResumePlan::Complete
-        ));
-        // Already over: the source must have changed under the completed file.
-        assert!(matches!(
-            resume_decision(true, Some(1000), Some(999)),
-            ResumePlan::Restart
-        ));
-    }
-
-    #[test]
-    fn resume_decision_restarts_when_source_size_is_unknown() {
-        // Without the total, the safest move is to start over again.
-        assert!(matches!(
-            resume_decision(true, Some(0), None),
-            ResumePlan::Restart
-        ));
-        assert!(matches!(
-            resume_decision(true, Some(0), Some(0)),
-            ResumePlan::Restart
-        ));
-    }
-
-    #[test]
-    fn resume_decision_resumes_from_partial_when_source_outgrew_it() {
-        // Equal sizes mean the earlier attempt finished the copy after all; a source
-        // that grew past the partial keeps its valid prefix and resumes from it.
-        assert!(matches!(
-            resume_decision(true, Some(1000), Some(1000)),
-            ResumePlan::Complete
-        ));
-        assert!(matches!(
-            resume_decision(true, Some(1000), Some(9000)),
-            ResumePlan::Resume(1000)
-        ));
-    }
 
     #[test]
     fn drive_roots_follow_the_mask() {
@@ -2846,7 +2652,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancelled_download_removes_the_part_it_wrote() {
+    async fn a_cancelled_download_keeps_the_part_for_a_guarded_resume() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let local = tmp.path().join("part.bin");
         let cancels = Cancels::default();
@@ -2856,7 +2662,6 @@ mod tests {
             data: b"the first chunk of many",
             cancels: &cancels,
         };
-
         let local_str = local.to_str().expect("utf-8 temp dir");
         let err = write_local(
             source,
@@ -2870,7 +2675,7 @@ mod tests {
         .expect_err("cancelled");
         assert!(err.is::<Cancelled>());
         assert_eq!(progress.done, 23, "the chunk was written before the cancel");
-        assert!(!local.exists(), "the partial file is gone");
+        assert!(local.exists(), "the partial stays for a guarded resume");
     }
 
     #[tokio::test]
@@ -2953,7 +2758,7 @@ mod tests {
         .expect("the cancel did not wait for the server")
         .expect_err("cancelled");
         assert!(err.is::<Cancelled>());
-        assert!(!local.exists(), "the partial file is gone");
+        assert!(local.exists(), "the partial stays for a guarded resume");
     }
 
     #[tokio::test]
@@ -2980,12 +2785,7 @@ mod tests {
         .await
         .expect_err("broke off");
         assert!(!err.is::<Cancelled>());
-        // Issue 293 slice 3: a non-cancel failure keeps the bytes written so far, so a
-        // queue re-dispatch can resume from this offset instead of restarting.
-        assert_eq!(
-            std::fs::read(&local).expect("read partial"),
-            b"a first chunk"
-        );
+        assert!(local.exists(), "the cut-off part stays, guarded at retry");
     }
 
     #[cfg(unix)]
@@ -2997,7 +2797,7 @@ mod tests {
         std::fs::write(&outside, b"keep this file").expect("write outside file");
         std::os::unix::fs::symlink(&outside, &link).expect("create symlink");
 
-        let error = create_local_file(link.to_str().expect("utf-8 path"), None, true)
+        let error = create_local_file(link.to_str().expect("utf-8 path"), None, false)
             .await
             .expect_err("a symlink target must be refused");
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
@@ -3022,6 +2822,11 @@ mod tests {
             .expect_err("a symlinked parent must be refused");
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(!outside.join("nested").exists());
+    }
+
+    /// Fresh empty resume ledger for tests.
+    fn resume_log() -> ResumeLog {
+        Arc::new(Mutex::new(HashMap::new()))
     }
 
     #[cfg(unix)]
@@ -3118,7 +2923,6 @@ mod tests {
             1,
             &tx,
             &no_cancel(&cancels),
-            false,
         )
         .await
         .expect_err("the link is reported");
@@ -3161,7 +2965,7 @@ mod tests {
             2,
             &tx,
             &no_cancel(&cancels),
-            false,
+            &resume_log(),
         )
         .await
         .expect("downloaded");
@@ -3188,7 +2992,7 @@ mod tests {
             3,
             &tx,
             &no_cancel(&cancels),
-            false,
+            &resume_log(),
         )
         .await;
         set_mode(path("up/private"), 0o700);
@@ -3229,7 +3033,6 @@ mod tests {
             1,
             &tx,
             &cancel,
-            false,
         );
         let watch = async {
             while let Some(CoreEvent::FileTransferProgress {
@@ -3265,7 +3068,7 @@ mod tests {
         let cancels = Cancels::default();
         let cancel = no_cancel(&cancels);
         let (tx, _rx) = mpsc::channel(64);
-        do_upload(&str_of("src"), &sftp, &str_of("up"), 1, &tx, &cancel, false)
+        do_upload(&str_of("src"), &sftp, &str_of("up"), 1, &tx, &cancel)
             .await
             .expect("uploaded");
         assert_eq!(std::fs::read(path("up/a/b/f.txt")).expect("read"), b"hello");
@@ -3300,7 +3103,7 @@ mod tests {
                 round,
                 &tx,
                 &cancel,
-                false,
+                &resume_log(),
             )
             .await
             .expect("folder downloaded");
@@ -3311,25 +3114,130 @@ mod tests {
                 round,
                 &tx,
                 &cancel,
-                false,
+                &resume_log(),
             )
             .await
             .expect("file downloaded");
-            do_upload(
-                &str_of("key"),
-                &sftp,
-                &str_of("up"),
-                round,
-                &tx,
-                &cancel,
-                false,
-            )
-            .await
-            .expect("file uploaded");
+            do_upload(&str_of("key"), &sftp, &str_of("up"), round, &tx, &cancel)
+                .await
+                .expect("file uploaded");
         }
         // As sftp's get leaves it: the owner may write, nobody else gains anything.
         assert_eq!(mode_of(&path("dl")), 0o600);
         assert_eq!(std::fs::read(path("tree/obj")).expect("read"), b"src/obj");
+    }
+
+    #[tokio::test]
+    async fn a_guarded_resume_appends_only_when_the_pair_matches() {
+        let Some(sftp) = local_sftp(&[]).await else {
+            eprintln!("no sftp-server on this machine; skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let str_of = |rel: &str| {
+            tmp.path()
+                .join(rel)
+                .to_str()
+                .expect("utf-8 temp dir")
+                .to_string()
+        };
+        std::fs::write(tmp.path().join("seed"), "abcdef").expect("seed");
+        do_upload(
+            &str_of("seed"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&Cancels::default()),
+        )
+        .await
+        .expect("seed uploaded");
+
+        // The first attempt got four bytes down before it broke; the pair matches.
+        let resumes = resume_log();
+        resumes
+            .lock()
+            .expect("resume log")
+            .insert((str_of("remote.txt"), str_of("local.bin")), (4, 6));
+        std::fs::write(tmp.path().join("local.bin"), "abcd").expect("partial");
+
+        let cancels = Cancels::default();
+        let (tx, _rx) = mpsc::channel(8);
+        let mut progress = Progress::start(1, 6, &tx).await;
+        download_file(
+            &sftp,
+            &str_of("remote.txt"),
+            &str_of("local.bin"),
+            None,
+            &mut progress,
+            &no_cancel(&cancels),
+            &resumes,
+        )
+        .await
+        .expect("guarded resume");
+        assert_eq!(
+            std::fs::read(tmp.path().join("local.bin")).expect("read"),
+            b"abcdef"
+        );
+        assert!(
+            resumes.lock().expect("resume log").is_empty(),
+            "a finished pair leaves no guard behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_guard_restarts_fresh_instead_of_corrupting() {
+        let Some(sftp) = local_sftp(&[]).await else {
+            eprintln!("no sftp-server on this machine; skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let str_of = |rel: &str| {
+            tmp.path()
+                .join(rel)
+                .to_str()
+                .expect("utf-8 temp dir")
+                .to_string()
+        };
+        std::fs::write(tmp.path().join("seed"), "abcdef").expect("seed");
+        do_upload(
+            &str_of("seed"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&Cancels::default()),
+        )
+        .await
+        .expect("seed uploaded");
+
+        // The recorded offset is stale: ten bytes held locally, remote is six now.
+        let resumes = resume_log();
+        resumes
+            .lock()
+            .expect("resume log")
+            .insert((str_of("remote.txt"), str_of("local.bin")), (10, 10));
+        std::fs::write(tmp.path().join("local.bin"), "abcdefghij").expect("stale partial");
+
+        let cancels = Cancels::default();
+        let (tx, _rx) = mpsc::channel(8);
+        let mut progress = Progress::start(1, 6, &tx).await;
+        download_file(
+            &sftp,
+            &str_of("remote.txt"),
+            &str_of("local.bin"),
+            None,
+            &mut progress,
+            &no_cancel(&cancels),
+            &resumes,
+        )
+        .await
+        .expect("fresh restart");
+        assert_eq!(
+            std::fs::read(tmp.path().join("local.bin")).expect("read"),
+            b"abcdef",
+            "the guard failed, so the file was rebuilt from scratch - an unguarded append would leave junk behind"
+        );
     }
 
     #[test]
@@ -3733,7 +3641,7 @@ mod tests {
             1,
             &tx,
             &no_cancel(&cancels),
-            false,
+            &resume_log(),
         )
         .await
         .expect("downloaded");

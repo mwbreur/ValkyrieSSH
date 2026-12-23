@@ -832,9 +832,6 @@ impl GuiState {
                     local: item.source.clone(),
                     remote: item.target.clone(),
                     transfer_id,
-                    // A re-dispatch after a failed attempt keeps the bytes already
-                    // on disk; core resumes from them instead of restarting (#293 slice 3).
-                    resume: item.attempt > 0,
                 },
                 (TransferDirection::Download, true) => SftpCommand::DownloadDir {
                     remote: item.source.clone(),
@@ -845,8 +842,6 @@ impl GuiState {
                     remote: item.source.clone(),
                     local: item.target.clone(),
                     transfer_id,
-                    // Same as upload: only a retry of an existing partial may resume.
-                    resume: item.attempt > 0,
                 },
             };
             if self.send_sftp(item.session_id, command) {
