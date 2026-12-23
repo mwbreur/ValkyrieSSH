@@ -8,6 +8,7 @@ This folder contains maintained project documentation and implementation notes. 
 - [Changelog](../CHANGELOG.md) — version-by-version changes. Check the GitHub Releases page separately for what has actually been published.
 - [Contributing](../CONTRIBUTING.md) — development setup, tests, conventions and pull-request checklist.
 - [Android release signing](android-signing.md) — release keystore handling, CI signing and safe password rotation. Never put signing secrets in source control or issues.
+- [Android device qualification](android-device-qualification.md) — the physical-device checklist that gates claims of durable background sync and Keystore key recovery (#289); separates CI-proven gates from manual matrix rows.
 
 ## Design and implementation notes
 
@@ -24,7 +25,7 @@ Design documents are engineering records, not promises that every proposed or pa
 ## Android support status (2026-12-19)
 
 - **Distribution:** the tag workflow builds a V2-signed `arm64-v8a` release APK named `Valkyriessh(<version>).apk`. It is a sideload build, not a Play Store release.
-- **Validation:** CI proves the Android core cross-compile and builds the APK. Physical-device acceptance remains tracked under [#96](https://github.com/mwbreur/ValkyrieSSH/issues/96).
+- **Validation:** CI proves the Android core cross-compile and builds the APK. Physical-device acceptance remains tracked under [#96](https://github.com/mwbreur/ValkyrieSSH/issues/96); the release-gating checklist for background sync and Keystore claims is [android-device-qualification.md](android-device-qualification.md) (#289).
 - **Cloud sync:** manual preview, push and apply remain available. On Android, sync rounds are now scheduled by the OS (WorkManager, network-gated) with a headless one-round worker, so background sync survives app kill and reboot once this ships in a release; physical-device proof is outstanding. See [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169) and tracking issue [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182).
 - **Vault:** the password-based encrypted file vault remains the source of truth/recovery path. The `DeviceVaultLayer` implementation exists, but app-shell JNI initialization, Keystore invalidation propagation and physical-device proof are still outstanding. Do not claim complete hardware-backed or biometric vault protection yet. See [#172](https://github.com/mwbreur/ValkyrieSSH/issues/172) and [the mobile roadmap](design/mobile-companion.md).
 
