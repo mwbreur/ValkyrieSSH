@@ -29,16 +29,7 @@
   import { streamerMode, displayHostname } from '#lib/stores/streamer';
   import { hosts } from '#lib/stores/hosts';
   import { lastError } from '#lib/stores/notifications';
-  import {
-    saveHost,
-    deleteHost,
-    reloadHosts,
-    startKeySetup,
-    refreshMetrics,
-    vaultState,
-    tunnelStart,
-    tunnelStop
-  } from '#lib/ipc/commands';
+  import {saveHost, deleteHost, reloadHosts, startKeySetup, refreshMetrics, vaultState, tunnelStart, tunnelStop, setMaintenance} from '#lib/ipc/commands';
   import { isGroupHotkey, isRefreshHotkey } from '#lib/stores/ui';
   import { beginKeySetup, dismissKeySetup } from '#lib/stores/keySetup';
   import { emptyForm, formFromHost } from './hostForm';
@@ -154,6 +145,16 @@
   const keyOf = $derived(orderKeys($hosts));
   const hiddenSet = $derived(new Set($dashboardView.hiddenHosts));
   const hiddenCount = $derived($serverCards.filter((c) => hiddenSet.has(c.host.name)).length);
+  const maintenanceCount = $derived($serverCards.filter((c) => c.host.maintenance === true).length);
+
+  /** Flip one host's maintenance flag; the backend echo refreshes every card. */
+  async function toggleMaintenance(name: string, on: boolean): Promise<void> {
+    try {
+      await setMaintenance(name, on);
+    } catch (e) {
+      announcement = `Maintenance toggle failed for ${name}: ${e}`;
+    }
+  }
   const visibleCards = $derived.by(() => {
     const base = filterByTags(filterHosts($serverCards, query), selectedTags).filter((c) => {
       if (!showHidden && hiddenSet.has(c.host.name)) return false;
@@ -747,6 +748,14 @@
     </div>
   </div>
 
+  {#if maintenanceCount > 0}
+    <div
+      class="mb-3 inline-flex max-w-full items-center gap-1.5 rounded-full border border-status-warn/40 bg-status-warn/10 px-2.5 py-1 text-xs font-medium text-status-warn max-sm:mb-2"
+      role="status"
+    >
+      {maintenanceCount} host{maintenanceCount === 1 ? '' : 's'} under maintenance — kept out of fleet-wide auto-actions
+    </div>
+  {/if}
   {#if tags.length > 0}
     <div class="mb-4 flex min-w-0 flex-wrap items-center gap-1.5 max-sm:mb-3" role="group" aria-label="Filter hosts by tag">
       {#each tags as tag (tag)}
@@ -976,12 +985,36 @@
                 RO
               </span>
             {/if}
+            {#if card.host.maintenance === true}
+              <span
+                class="shrink-0 rounded-full border border-status-warn/40 bg-status-warn/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-warn"
+                title="Under maintenance — kept out of fleet-wide auto actions"
+              >
+                MAINT
+              </span>
+            {/if}
             {#if card.uptime}
               <span class="text-xs tabular-nums text-muted">· up {card.uptime}</span>
             {/if}
           </div>
 
           <div class="flex min-w-0 max-w-full flex-wrap items-center gap-0.5 max-sm:gap-0">
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100 {card.host.maintenance === true
+                ? 'text-status-warn'
+                : ''}"
+              title={card.host.maintenance === true
+                ? `End maintenance for ${card.host.name}`
+                : `Mark ${card.host.name} under maintenance`}
+              aria-label={card.host.maintenance === true
+                ? `End maintenance for ${card.host.name}`
+                : `Mark ${card.host.name} under maintenance`}
+              aria-pressed={card.host.maintenance === true}
+              onclick={() => toggleMaintenance(card.host.name, card.host.maintenance !== true)}
+            >
+              <Icon name="shield" size={13} />
+            </button>
             {#if card.host.source === 'manual' && !card.host.hasKey}
               <button
                 type="button"

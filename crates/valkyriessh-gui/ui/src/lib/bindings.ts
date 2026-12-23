@@ -17,6 +17,19 @@ async listHosts() : Promise<Result<HostDto[], CommandError>> {
 }
 },
 /**
+ * Toggle a host's maintenance flag (issue #304 slice 1): persists the sidecar beside
+ * hosts.toml and echoes the refreshed list so badges/filters land without a reload.
+ */
+async setMaintenance(name: string, on: boolean) : Promise<Result<void, CommandError>> {
+    try {
+    await TAURI_INVOKE("set_maintenance", { name, on });
+    return { status: "ok", data: undefined as any };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Reload hosts from the shared config, refresh the cache, restart the pollers,
  * bring running tunnels in line with the edit, and broadcast the new list via
  * `hosts-loaded` followed by every live tunnel's status (tech-gui.md §4.2). Also
@@ -1982,7 +1995,7 @@ forceTty?: boolean; environment?: HostEnvironmentDto; readOnly?: boolean; defaul
 /**
  * Optional connection-default terminal background (color + opacity).
  */
-terminalBackground?: TerminalBackgroundDto | null }
+terminalBackground?: TerminalBackgroundDto | null ; maintenance?: boolean}
 /**
  * Host environment tier for production safeguards (issue 16).
  */
