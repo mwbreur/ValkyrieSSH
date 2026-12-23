@@ -1,17 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { sessions, sessionLabel, sessionTitle, sessionStatusDot, setPersistEnabled } from './sessions';
+import { get as getStore } from 'svelte/store';
+import { recentHosts, sessions, sessionLabel, sessionTitle, sessionStatusDot, setPersistEnabled } from './sessions';
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 // #305 slice 2: opt-in gating - recording and restore only when the flag is on.
+const cfg = { persistSessions: false };
 vi.mock('#lib/ipc/commands', () => ({
   recordSession: vi.fn(async (_hostName: string) => {}),
+  recentSessions: vi.fn(async () => ['web-1', 'db-2']),
 }));
 vi.mock('#lib/stores/generalConfig', () => ({
-  generalConfigStore: { load: vi.fn(async () => ({ persistSessions: false })) },
+  generalConfigStore: { load: vi.fn(async () => cfg) },
 }));
 
 describe('opt-in gating (#305)', () => {
@@ -35,6 +38,21 @@ describe('opt-in gating (#305)', () => {
     });
     await sessions.hydrateSavedTabs();
     expect(get(sessions)).toHaveLength(0);
+    const { recentSessions } = await import('#lib/ipc/commands');
+    expect(vi.mocked(recentSessions)).not.toHaveBeenCalled();
+    expect(getStore(recentHosts)).toEqual([]);
+  });
+
+  it('offers the recorded hosts as a restore list when the flag is on', async () => {
+    cfg.persistSessions = true;
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    });
+    await sessions.hydrateSavedTabs();
+    expect(getStore(recentHosts)).toEqual(['web-1', 'db-2']);
+    cfg.persistSessions = false;
   });
 });
 

@@ -7,7 +7,7 @@ import {
   serializeSavedTabs,
   type SavedTerminalTab
 } from '#lib/screens/terminalReconnect';
-import { recordSession } from '#lib/ipc/commands';
+import { recentSessions, recordSession } from '#lib/ipc/commands';
 import { generalConfigStore } from '#lib/stores/generalConfig';
 
 const SAVED_TABS_LOCAL_KEY = 'valkyriessh-saved-tabs';
@@ -206,6 +206,11 @@ function createSessions() {
         return;
       }
       if (!enabled) return;
+      // Explicit restore list: ask the sidecar for recorded hosts. A failure here only
+      // means no suggestions - saved tabs still hydrate below.
+      void recentSessions()
+        .then((hosts) => recentHosts.set(hosts))
+        .catch(() => {});
       const localTabs = readLocalSavedTabs();
       try {
         const { load } = await import('@tauri-apps/plugin-store');
@@ -219,5 +224,10 @@ function createSessions() {
     }
   };
 }
+
+// Issue #305: hosts recorded through the opt-in sidecar, newest first. Populated by
+// `hydrateSavedTabs` only when persist_sessions is on; the dashboard offers them as an
+// explicit restore list instead of silently reattaching.
+export const recentHosts = writable<string[]>([]);
 
 export const sessions = createSessions();
