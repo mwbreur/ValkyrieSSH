@@ -100,6 +100,12 @@ pub struct HostDto {
     pub user: String,
     pub port: u16,
     pub tags: Vec<String>,
+    /// User-defined group label (issue #307); `None` = ungrouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Favourite pin (issue #307).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favourite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     pub source: HostSourceDto,
@@ -517,6 +523,8 @@ impl From<&Host> for HostDto {
             user: host.user.clone(),
             port: host.port,
             tags: host.tags.clone(),
+            group: host.group.clone(),
+            favourite: host.favourite,
             notes: host.notes.clone(),
             source: (&host.source).into(),
             has_key: host.identity_file.is_some(),
@@ -623,6 +631,8 @@ impl From<HostInputDto> for Host {
             // The GUI form has no address field (#60 GUI surface deferred); the
             // edit path carries the stored list over, so editing never drops it.
             addresses: Vec::new(),
+            group: None,
+            favourite: false,
             user: dto.user,
             port: dto.port,
             identity_file: non_empty(dto.identity_file),

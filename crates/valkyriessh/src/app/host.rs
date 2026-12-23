@@ -375,6 +375,10 @@ impl HostForm {
             dynamic_forwards,
             key_setup_date: None,
             password_auth_disabled: None,
+            // Issue #307: the edit form exposes neither field yet; defaults
+            // keep existing config intact (the GUI DTO path carries real values).
+            favourite: false,
+            group: None,
         })
     }
 

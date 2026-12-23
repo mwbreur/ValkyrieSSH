@@ -21,6 +21,9 @@ const DEFAULTS = {
   sort: 'custom',
   order: [],
   onlineOnly: false,
+  favouritesOnly: false,
+  groupByGroup: false,
+  pinFavourites: false,
   hiddenHosts: []
 };
 
@@ -35,6 +38,41 @@ describe('dashboard view prefs', () => {
   it('starts ungrouped, unfolded, in the custom order', async () => {
     const view = await fresh();
     expect(get(view)).toEqual(DEFAULTS);
+  });
+
+  it('toggles favourites-only on and off (issue #307)', async () => {
+    const view = await fresh();
+    view.toggleFavouritesOnly();
+    expect(get(view).favouritesOnly).toBe(true);
+    view.toggleFavouritesOnly();
+    expect(get(view).favouritesOnly).toBe(false);
+  });
+
+  it('the two grouping modes are mutually exclusive (#307)', async () => {
+    const view = await fresh();
+    view.toggleGroupByTag();
+    expect(get(view).groupByTag).toBe(true);
+    view.toggleGroupByGroup();
+    expect(get(view).groupByGroup).toBe(true);
+    expect(get(view).groupByTag).toBe(false);
+    view.toggleGroupByTag();
+    expect(get(view).groupByTag).toBe(true);
+    expect(get(view).groupByGroup).toBe(false);
+  });
+
+  it('pin favourites toggles independently (#307)', async () => {
+    const view = await fresh();
+    view.togglePinFavourites();
+    expect(get(view).pinFavourites).toBe(true);
+    view.togglePinFavourites();
+    expect(get(view).pinFavourites).toBe(false);
+  });
+
+  it('a stored view without the #307 fields falls back to off (migration-safe)', async () => {
+    localStorage.setItem(LOCAL_KEY, JSON.stringify({ groupByTag: true }));
+    const view = await fresh();
+    expect(get(view).favouritesOnly).toBe(false);
+    expect(get(view).groupByTag).toBe(true);
   });
 
   it('toggles tag chips on and off, and clears them all', async () => {
@@ -79,6 +117,9 @@ describe('dashboard view prefs', () => {
       sort: 'status',
       order: ['web', 'db'],
       onlineOnly: false,
+      favouritesOnly: false,
+      groupByGroup: false,
+      pinFavourites: false,
       hiddenHosts: []
     };
     expect(JSON.parse(localStorage.getItem(LOCAL_KEY) ?? '{}')).toEqual(saved);
@@ -109,6 +150,9 @@ describe('dashboard view prefs', () => {
       sort: 'name',
       order: ['b', 'a'],
       onlineOnly: false,
+      favouritesOnly: false,
+      groupByGroup: false,
+      pinFavourites: false,
       hiddenHosts: []
     };
     backend.get.mockResolvedValue(saved);

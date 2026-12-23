@@ -14,8 +14,11 @@
     serverCards,
     filterHosts,
     filterByTags,
+    filterFavourites,
     allTags,
     groupByTag,
+    groupByLabel,
+    withPinnedFirst,
     sortCards,
     moveCard,
     orderKeys,
@@ -155,17 +158,46 @@
   const keyOf = $derived(orderKeys($hosts));
   const hiddenSet = $derived(new Set($dashboardView.hiddenHosts));
   const hiddenCount = $derived($serverCards.filter((c) => hiddenSet.has(c.host.name)).length);
+  // The favourites switch only earns its place once a host is pinned (upstream issue 307).
+  const hasFavourites = $derived($serverCards.some((c) => c.host.favourite));
+  // The group-label split only earns its place once a host carries a label (issue 307).
+  const hasGroups = $derived($serverCards.some((c) => Boolean(c.host.group?.trim())));
   const visibleCards = $derived.by(() => {
-    const base = filterByTags(filterHosts($serverCards, query), selectedTags).filter((c) => {
+    const withFavs = filterFavourites(
+        filterByTags(filterHosts($serverCards, query), selectedTags),
+        $dashboardView.favouritesOnly
+      ).filter((c) => {
       if (!showHidden && hiddenSet.has(c.host.name)) return false;
       if ($dashboardView.onlineOnly && (c.offline || c.overall === 'off' || c.overall === 'unknown')) {
         return false;
       }
       return true;
     });
-    return onScreen(base);
+    // Pinned ordering runs last so favourites stay on top whatever the sort does.
+    return withPinnedFirst(onScreen(withFavs), $dashboardView.pinFavourites);
   });
-  const groups = $derived($dashboardView.groupByTag ? groupByTag(visibleCards) : []);
+  // One unified section list for either grouping mode (issue 307 makes tag- and
+  // group-label splits exclusive in the store). Keys keep collapsed sections from
+  // colliding across modes: tags use '', labels a `grp:` prefix.
+  const sections = $derived.by(() => {
+    if ($dashboardView.groupByTag) {
+      return groupByTag(visibleCards).map((g) => ({
+        key: g.tag ?? '',
+        title: g.tag ?? 'Untagged',
+        unassigned: g.tag === null,
+        cards: g.cards
+      }));
+    }
+    if ($dashboardView.groupByGroup) {
+      return groupByLabel(visibleCards).map((s) => ({
+        key: `grp:${s.label ?? ''}`,
+        title: s.label ?? 'Unassigned',
+        unassigned: s.label === null,
+        cards: s.cards
+      }));
+    }
+    return [];
+  });
 
   function onScreen(cards: ServerCard[]): ServerCard[] {
     if (!frozen) return sortCards(cards, $dashboardView.sort, $dashboardView.order, keyOf);
@@ -211,6 +243,9 @@
     $dashboardView.groupByTag ||
       $dashboardView.sort !== 'custom' ||
       $dashboardView.onlineOnly ||
+      $dashboardView.favouritesOnly ||
+      $dashboardView.groupByGroup ||
+      $dashboardView.pinFavourites ||
       hiddenCount > 0
   );
 
@@ -444,7 +479,7 @@
   // Regrouping rebuilds every card, so put focus back on the same control of the same
   // host. Cards sit in the DOM in screen order, folded sections included.
   async function toggleGrouping(): Promise<void> {
-    const shown = (): ServerCard[] => ($dashboardView.groupByTag ? groups.flatMap((g) => g.cards) : visibleCards);
+    const shown = (): ServerCard[] => (sections.length ? sections.flatMap((s) => s.cards) : visibleCards);
     const cardEls = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[data-card]')];
     const focused = document.activeElement;
     const cardEl = focused?.closest<HTMLElement>('[data-card]');
@@ -637,6 +672,30 @@
                 ></span>
               </button>
             </div>
+            {#if hasGroups}
+              <div class="flex items-center justify-between gap-4 border-t border-default pt-4 max-[480px]:flex-wrap max-[480px]:gap-2 max-[480px]:pt-2">
+                <div class="min-w-0">
+                  <p class="text-sm">Group by group</p>
+                  <p class="text-xs text-muted">Each host goes under its group label.</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={$dashboardView.groupByGroup}
+                  aria-label="Group by group"
+                  onclick={() => dashboardView.toggleGroupByGroup()}
+                  class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {$dashboardView.groupByGroup
+                    ? 'bg-accent'
+                    : 'bg-surface-inset'}"
+                >
+                  <span
+                    class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {$dashboardView.groupByGroup
+                      ? 'left-[1.375rem]'
+                      : 'left-0.5'}"
+                  ></span>
+                </button>
+              </div>
+            {/if}
             <div class="flex items-center justify-between gap-4 border-t border-default pt-4 max-[480px]:flex-wrap max-[480px]:gap-2 max-[480px]:pt-2">
               <div class="min-w-0">
                 <p class="text-sm">Online only</p>
@@ -659,6 +718,54 @@
                 ></span>
               </button>
             </div>
+            {#if hasFavourites}
+              <div class="flex items-center justify-between gap-4 border-t border-default pt-4 max-[480px]:flex-wrap max-[480px]:gap-2 max-[480px]:pt-2">
+                <div class="min-w-0">
+                  <p class="text-sm">Favourites only</p>
+                  <p class="text-xs text-muted">Show pinned hosts, hide the rest.</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={$dashboardView.favouritesOnly}
+                  aria-label="Favourites only"
+                  onclick={() => dashboardView.toggleFavouritesOnly()}
+                  class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {$dashboardView.favouritesOnly
+                    ? 'bg-accent'
+                    : 'bg-surface-inset'}"
+                >
+                  <span
+                    class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {$dashboardView.favouritesOnly
+                      ? 'left-[1.375rem]'
+                      : 'left-0.5'}"
+                  ></span>
+                </button>
+              </div>
+            {/if}
+            {#if hasFavourites}
+              <div class="flex items-center justify-between gap-4 border-t border-default pt-4 max-[480px]:flex-wrap max-[480px]:gap-2 max-[480px]:pt-2">
+                <div class="min-w-0">
+                  <p class="text-sm">Pin favourites</p>
+                  <p class="text-xs text-muted">Keep pinned hosts at the top.</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={$dashboardView.pinFavourites}
+                  aria-label="Pin favourites"
+                  onclick={() => dashboardView.togglePinFavourites()}
+                  class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {$dashboardView.pinFavourites
+                    ? 'bg-accent'
+                    : 'bg-surface-inset'}"
+                >
+                  <span
+                    class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {$dashboardView.pinFavourites
+                      ? 'left-[1.375rem]'
+                      : 'left-0.5'}"
+                  ></span>
+                </button>
+              </div>
+            {/if}
             {#if hiddenCount > 0}
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4 text-xs max-[480px]:pt-2">
                 <span class="min-w-0 truncate text-muted">{hiddenCount} hidden host{hiddenCount === 1 ? '' : 's'}</span>
@@ -828,12 +935,11 @@
         {/if}
       </p>
     </div>
-  {:else if $dashboardView.groupByTag}
+  {:else if sections.length > 0}
     <div class="flex flex-col gap-6">
-      {#each groups as group, g (group.tag ?? '')}
-        {@const key = group.tag ?? ''}
-        {@const open = searching || !$dashboardView.collapsed.includes(key)}
-        <section aria-label="{group.tag ?? 'Untagged'} hosts">
+      {#each sections as section, g (section.key)}
+        {@const open = searching || !$dashboardView.collapsed.includes(section.key)}
+        <section aria-label="{section.title} hosts">
           <h2 class="mb-3">
             <button
               type="button"
@@ -841,15 +947,15 @@
               aria-expanded={open}
               aria-controls="dashboard-section-{g}"
               disabled={searching}
-              onclick={() => dashboardView.toggleCollapsed(key)}
+              onclick={() => dashboardView.toggleCollapsed(section.key)}
             >
               <span class="inline-flex text-faint transition-transform {open ? '' : '-rotate-90'}">
                 <Icon name="chevron" size={14} />
               </span>
-              <span class="truncate text-sm font-semibold {group.tag === null ? 'italic text-muted' : ''}">
-                {group.tag ?? 'Untagged'}
+              <span class="truncate text-sm font-semibold {section.unassigned ? 'italic text-muted' : ''}">
+                {section.title}
               </span>
-              <span class="text-xs tabular-nums text-faint">{group.cards.length}</span>
+              <span class="text-xs tabular-nums text-faint">{section.cards.length}</span>
               <span class="flex-1 border-t border-default"></span>
             </button>
           </h2>
@@ -858,8 +964,8 @@
             data-cards
             class="{open ? 'grid' : 'hidden'} gap-4 max-[480px]:gap-2 [grid-template-columns:repeat(auto-fill,minmax(min(24rem,100%),1fr))]"
           >
-            {#each group.cards as card, i (card.host)}
-              {@render serverCard(card, group.cards, i, key)}
+            {#each section.cards as card, i (card.host)}
+              {@render serverCard(card, section.cards, i, section.key)}
             {/each}
           </div>
         </section>

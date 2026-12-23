@@ -233,6 +233,13 @@ pub struct Host {
     /// Organisational tags (e.g. `["production", "web"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// User-defined dashboard group label (issue #307). `None` = ungrouped;
+    /// hosts.toml files written before this field keep deserialising.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Pinned as a favourite (issue #307). Default false; ordering rides the GUI.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favourite: bool,
     /// Environment tier for production safeguards (defaults to `standard`).
     #[serde(default, skip_serializing_if = "HostEnvironment::is_standard")]
     pub environment: HostEnvironment,
@@ -385,6 +392,8 @@ impl Default for Host {
             password: None,
             proxy_jump: None,
             tags: Vec::new(),
+            group: None,
+            favourite: false,
             environment: HostEnvironment::default(),
             read_only: false,
             default_tmux_session: None,
@@ -455,6 +464,32 @@ pub enum ConnectionStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_and_favourite_default_and_round_trip() {
+        // Issue #307: hosts.toml written before the fields still parses, and a
+        // host without them serialises clean (no new keys appear).
+        let bare: Host =
+            toml::from_str("name = \"web\"\nhostname = \"10.0.0.1\"\n").expect("old-format host");
+        assert_eq!(bare.group, None);
+        assert!(!bare.favourite);
+        let written = toml::to_string(&bare).expect("serialize");
+        assert!(
+            !written.contains("group") && !written.contains("favourite"),
+            "{written}"
+        );
+
+        let full: Host = toml::from_str(
+            "name = \"web\"\nhostname = \"10.0.0.1\"\ngroup = \"eu\"\nfavourite = true\n",
+        )
+        .expect("host with the new fields");
+        assert_eq!(full.group.as_deref(), Some("eu"));
+        assert!(full.favourite);
+        let serialized = toml::to_string(&full).expect("serialize full host");
+        let again: Host = toml::from_str(&serialized).expect("round trip");
+        assert_eq!(again.group, full.group);
+        assert_eq!(again.favourite, full.favourite);
+    }
 
     /// An existing `hosts.toml` predates the monitoring fields, and writing one
     /// back must not add them — the file has to stay byte-identical for a host

@@ -244,7 +244,8 @@ export const serverCards = derived(
     )
 );
 
-// Case-insensitive substring filter over a card's name / hostname / tags / notes,
+// Case-insensitive substring filter over a card's name / hostname / tags / group label (issue
+// #307) / notes,
 // mirroring the TUI host search (crates/valkyriessh/src/app/host.rs `filter_hosts`). An
 // empty query keeps every card.
 export function filterHosts(cards: ServerCard[], query: string): ServerCard[] {
@@ -255,6 +256,7 @@ export function filterHosts(cards: ServerCard[], query: string): ServerCard[] {
       host.name.toLowerCase().includes(q) ||
       host.hostname.toLowerCase().includes(q) ||
       host.tags.some((t) => t.toLowerCase().includes(q)) ||
+      (host.group?.toLowerCase().includes(q) ?? false) ||
       (host.notes?.toLowerCase().includes(q) ?? false)
   );
 }
@@ -264,6 +266,12 @@ export function filterHosts(cards: ServerCard[], query: string): ServerCard[] {
 export function filterByTags(cards: ServerCard[], selected: ReadonlySet<string>): ServerCard[] {
   if (selected.size === 0) return cards;
   return cards.filter(({ host }) => host.tags.some((t) => selected.has(t.trim())));
+}
+
+// Favourites filter (issue #307): when on, only pinned favourites stay; off keeps all.
+export function filterFavourites(cards: ServerCard[], favouritesOnly: boolean): ServerCard[] {
+  if (!favouritesOnly) return cards;
+  return cards.filter(({ host }) => host.favourite === true);
 }
 
 // The TUI's status sort on card state: connected first, failed last. The card can't
@@ -378,6 +386,33 @@ export function groupByTag(cards: ServerCard[]): CardGroup[] {
   return [...sections]
     .map(([tag, cards]) => ({ tag, cards }))
     .sort((a, b) => (a.tag === null ? 1 : b.tag === null ? -1 : byTagName(a.tag, b.tag)));
+}
+
+// Grouping by a user-defined group label (#307 slice 3): each card goes under its
+// host's trimmed group label; hosts without one land in the trailing "Unassigned"
+// section. Sections sort case-insensitively, unassigned last; input order is kept
+// inside a section (mirrors groupByTag).
+export function groupByLabel(cards: ServerCard[]): { label: string | null; cards: ServerCard[] }[] {
+  const sections = new Map<string | null, ServerCard[]>();
+  for (const card of cards) {
+    const label = card.host.group?.trim() || null;
+    const section = sections.get(label);
+    if (section) section.push(card);
+    else sections.set(label, [card]);
+  }
+  return [...sections]
+    .map(([label, cards]) => ({ label, cards }))
+    .sort((a, b) => (a.label === null ? 1 : b.label === null ? -1 : byTagName(a.label, b.label)));
+}
+
+// Pinned ordering (#307): favourites come first when pinning is on; the rest keep
+// input order. Off returns the list untouched.
+export function withPinnedFirst(cards: ServerCard[], pin: boolean): ServerCard[] {
+  if (!pin) return cards;
+  return [
+    ...cards.filter((c) => c.host.favourite === true),
+    ...cards.filter((c) => c.host.favourite !== true)
+  ];
 }
 
 // Host-first quick actions (tech-gui.md §2): `sh` opens a terminal, `files` opens
