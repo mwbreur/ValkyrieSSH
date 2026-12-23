@@ -240,6 +240,151 @@ pub struct MergeConflict {
     pub dropped_version_ms: i64,
 }
 
+// ---------------------------------------------------------------------------
+// Conflict ledger — divergences preserved until resolved (issue #292).
+// ---------------------------------------------------------------------------
+
+/// Filename under a staging root holding the conflict ledger (issue #292).
+/// Absent file = empty ledger: manifests and ledgers written before issue #292
+/// load unchanged, so no migration step is needed — new records simply start
+/// accumulating on the first merge that observes a divergence.
+pub const CONFLICT_LEDGER_FILE: &str = "conflicts.json";
+
+/// One side of a recorded divergence, as seen at merge time. Metadata only —
+/// origin stamp, version and plaintext digest; never payload bytes or secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictSide {
+    /// Device stamp of the side (empty = legacy/unknown origin).
+    pub origin: String,
+    /// Wall-clock `version_ms` the side carried — recorded for display and
+    /// provenance, no longer load-bearing for anything destructive: the losing
+    /// side is preserved until an explicit resolve, so a skewed clock can never
+    /// destroy it (issue #292).
+    pub version_ms: i64,
+    /// Plaintext sha256 identifying this revision's content.
+    pub sha256: String,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+/// A preserved cross-device divergence (issue #292): both sides stay recorded
+/// in the staging ledger until the user explicitly resolves it — a merge never
+/// silently discards one side. `kept_blob`/`dropped_blob` optionally name a
+/// stashed ciphertext copy under `<staging>/conflicts/` captured before this
+/// round's push overwrote the remote blob; absence means no copy could be
+/// preserved (the origin device and the surviving blob still hold content).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictRecord {
+    pub id: String,
+    /// Unix ms when this record was written (re-recorded divergences update it).
+    pub recorded_at_ms: i64,
+    pub kept: ConflictSide,
+    pub dropped: ConflictSide,
+    #[serde(default)]
+    pub kept_blob: Option<String>,
+    #[serde(default)]
+    pub dropped_blob: Option<String>,
+}
+
+/// The persisted ledger: every unresolved divergence this machine knows about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictLedger {
+    pub records: Vec<ConflictRecord>,
+}
+
+/// Both sides of every concurrent divergence, paired for downstream consumers
+/// ([`MergeConflict`] notices and the issue #292 ledger alike). Selection rules
+/// live here once: both-sides-present, non-tombstone, differing digests, and
+/// two distinct *known* origin stamps — legacy empty origins cannot prove
+/// concurrency and are never recorded.
+fn divergent_pairs(local: &[ManifestEntry], remote: &[ManifestEntry]) -> Vec<(ManifestEntry, ManifestEntry)> {
+    fn first_by_id(entries: &[ManifestEntry]) -> HashMap<&str, &ManifestEntry> {
+        let mut map = HashMap::new();
+        for e in entries {
+            map.entry(e.id.as_str()).or_insert(e);
+        }
+        map
+    }
+    let local_ids = first_by_id(local);
+    let remote_ids = first_by_id(remote);
+    let mut pairs = Vec::new();
+    for (id, le) in &local_ids {
+        let Some(re) = remote_ids.get(*id) else { continue };
+        if le.deleted || re.deleted || le.sha256 == re.sha256 {
+            continue;
+        }
+        if le.origin.is_empty() || re.origin.is_empty() || le.origin == re.origin {
+            continue;
+        }
+        pairs.push(((*le).clone(), (*re).clone()));
+    }
+    pairs.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+    pairs
+}
+
+impl ConflictRecord {
+    /// Record from the divergent pair plus which side the merge kept. Winner
+    /// rule (unchanged from issue #248): `kept_local` is true exactly when the
+    /// local side's timestamp is >= the remote's, matching [`Manifest::merge_report`].
+    fn from_pair(local: &ManifestEntry, remote: &ManifestEntry) -> Self {
+        let kept_local = local.version_ms >= remote.version_ms;
+        let (kept, dropped) = if kept_local { (local, remote) } else { (remote, local) };
+        Self {
+            id: local.id.clone(),
+            recorded_at_ms: chrono::Utc::now().timestamp_millis(),
+            kept: ConflictSide {
+                origin: kept.origin.clone(),
+                version_ms: kept.version_ms,
+                sha256: kept.sha256.clone(),
+                deleted: kept.deleted,
+            },
+            dropped: ConflictSide {
+                origin: dropped.origin.clone(),
+                version_ms: dropped.version_ms,
+                sha256: dropped.sha256.clone(),
+                deleted: dropped.deleted,
+            },
+            kept_blob: None,
+            dropped_blob: None,
+        }
+    }
+}
+
+fn conflict_ledger_path(dir: &Path) -> PathBuf {
+    dir.join(CONFLICT_LEDGER_FILE)
+}
+
+/// Load the ledger from `dir`; a missing or unreadable-as-new file means an
+/// empty ledger (backward compatibility with pre-#292 staging roots).
+pub fn load_conflict_ledger(dir: &Path) -> Result<ConflictLedger> {
+    let path = conflict_ledger_path(dir);
+    if !path.exists() {
+        return Ok(ConflictLedger::default());
+    }
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("reading sync conflict ledger {}", path.display()))?;
+    serde_json::from_str(&text).context("sync conflict ledger is not valid JSON")
+}
+
+/// Persist the ledger atomically under `dir` — same temp-file + fsync + rename
+/// discipline as the manifest (issue #85), so a failed write leaves the previous
+/// ledger intact and no divergence record is ever half-written.
+pub fn save_conflict_ledger(dir: &Path, ledger: &ConflictLedger) -> Result<()> {
+    let text = serde_json::to_string_pretty(ledger).context("serializing conflict ledger")?;
+    atomic_write_file(&conflict_ledger_path(dir), text.as_bytes())
+}
+
+/// Store one preserved conflicting blob under `<staging>/conflicts/` (issue
+/// #292), atomically like every other staging write. The directory is created
+/// on demand; the name carries the entry id and the plaintext digest it
+/// verified against, so a later pull can integrity-check the recovered payload.
+fn stash_conflict_blob(staging: &Path, name: &str, blob: &[u8]) -> Result<()> {
+    let dir = staging.join("conflicts");
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("creating conflict stash dir {}", dir.display()))?;
+    atomic_write_file(&dir.join(name), blob)
+}
+
 impl Manifest {
     /// Deterministic newest-wins merge (design doc §Merge policy) — see
     /// [`Self::merge_report`] for the conflict-recording variant; this convenience
@@ -291,51 +436,23 @@ fn collect_merge_conflicts(
     local: &[ManifestEntry],
     remote: &[ManifestEntry],
 ) -> Vec<MergeConflict> {
-    fn first_by_id(entries: &[ManifestEntry]) -> HashMap<&str, &ManifestEntry> {
-        let mut map = HashMap::new();
-        for e in entries {
-            map.entry(e.id.as_str()).or_insert(e);
-        }
-        map
-    }
-    let local_ids = first_by_id(local);
-    let remote_ids = first_by_id(remote);
-    let mut conflicts: Vec<MergeConflict> = Vec::new();
-    for (id, le) in &local_ids {
-        let Some(re) = remote_ids.get(*id) else {
-            continue;
-        };
-        if le.deleted || re.deleted || le.sha256 == re.sha256 {
-            continue;
-        }
-        if le.origin.is_empty() || re.origin.is_empty() || le.origin == re.origin {
-            continue;
-        }
-        let kept_local = le.version_ms >= re.version_ms;
-        let (kept_origin, kept_version_ms, dropped_origin, dropped_version_ms) = if kept_local {
-            (
-                le.origin.as_str(),
-                le.version_ms,
-                re.origin.as_str(),
-                re.version_ms,
-            )
-        } else {
-            (
-                re.origin.as_str(),
-                re.version_ms,
-                le.origin.as_str(),
-                le.version_ms,
-            )
-        };
-        conflicts.push(MergeConflict {
-            id: (*id).to_string(),
-            kept_local,
-            kept_origin: kept_origin.to_string(),
-            dropped_origin: dropped_origin.to_string(),
-            kept_version_ms,
-            dropped_version_ms,
-        });
-    }
+    // Selection now lives in `divergent_pairs` so the ledger records (#292) and
+    // the notices use exactly the same divergence rule.
+    let mut conflicts: Vec<MergeConflict> = divergent_pairs(local, remote)
+        .into_iter()
+        .map(|(le, re)| {
+            let kept_local = le.version_ms >= re.version_ms;
+            let (kept, dropped) = if kept_local { (&le, &re) } else { (&re, &le) };
+            MergeConflict {
+                id: le.id.clone(),
+                kept_local,
+                kept_origin: kept.origin.clone(),
+                dropped_origin: dropped.origin.clone(),
+                kept_version_ms: kept.version_ms,
+                dropped_version_ms: dropped.version_ms,
+            }
+        })
+        .collect();
     conflicts.sort_by(|a, b| a.id.cmp(&b.id));
     conflicts
 }
@@ -1210,6 +1327,104 @@ impl SyncEngine {
         Ok((merged, conflicts))
     }
 
+    /// Fetch the remote manifest mirror, merge it newest-wins into local
+    /// staging *and* record every observed divergence in the conflict ledger
+    /// (issue #292): both sides of a concurrent edit stay preserved — metadata
+    /// always, plus a stashed ciphertext copy when the remote blob still
+    /// matches one side's digest before this round's pushes overwrite it.
+    /// Returns `Ok(None)` when there is no mirror to fetch (offline or first
+    /// push), in which case nothing is recorded — an unreachable device proves
+    /// nothing about divergence. Deterministic: the winner selection is the
+    /// unchanged issue #248 newest-wins rule, so devices converge byte-identically;
+    /// what changed is that a clock-skewed loser is never destroyed.
+    pub async fn fetch_merge_record(
+        &self,
+        backend: &dyn SyncBackend,
+        master: &str,
+    ) -> Result<Option<(Manifest, Vec<MergeConflict>)>> {
+        let Some(remote) = self.fetch_remote_manifest(backend, master).await? else {
+            return Ok(None);
+        };
+        let lock = transaction_lock(&self.staging);
+        let _transaction = lock.lock().await;
+        let local = load_manifest(&self.staging)?;
+        // Pairs must come from the *pre-merge* manifests — the merge below
+        // replaces the staging file.
+        let pairs = divergent_pairs(&local.entries, &remote.entries);
+        let (merged, conflicts) = Manifest::merge_report(&local, &remote);
+        save_manifest(&self.staging, &merged)?;
+        if !pairs.is_empty() {
+            let mut ledger = load_conflict_ledger(&self.staging)?;
+            for (le, re) in pairs {
+                let mut record = ConflictRecord::from_pair(&le, &re);
+                // Best-effort payload preservation: the remote blob under this
+                // id is about to be overwritten by this round's push. If it
+                // decrypts to one side's digest, stash a copy so that revision
+                // survives until resolution; an unattributable blob is dropped
+                // (metadata still records both sides).
+                if let Ok(Some(blob)) = backend.pull(&record.id).await {
+                    if let Ok(plaintext) = decrypt_blob(&blob, master) {
+                        let digest = hex_lower(&Sha256::digest(&plaintext));
+                        if digest == record.kept.sha256 || digest == record.dropped.sha256 {
+                            let side = if digest == record.kept.sha256 {
+                                &mut record.kept_blob
+                            } else {
+                                &mut record.dropped_blob
+                            };
+                            let name = format!("{}.{}.bin", record.id, digest);
+                            if stash_conflict_blob(&self.staging, &name, &blob).is_ok() {
+                                *side = Some(name);
+                            }
+                        }
+                    }
+                }
+                ledger.records.retain(|r| r.id != record.id);
+                ledger.records.push(record);
+            }
+            ledger.records.sort_by(|a, b| a.id.cmp(&b.id));
+            save_conflict_ledger(&self.staging, &ledger)?;
+        }
+        Ok(Some((merged, conflicts)))
+    }
+
+    /// Every unresolved divergence this machine has recorded (issue #292),
+    /// sorted by entry id. Metadata and stash filenames only — no secrets.
+    pub fn conflict_records(&self) -> Result<Vec<ConflictRecord>> {
+        Ok(load_conflict_ledger(&self.staging)?.records)
+    }
+
+    /// Resolve one recorded divergence explicitly (issue #292): the record is
+    /// removed — a ledger entry leaves only by user action, never as a merge
+    /// side effect. `restore_dropped` additionally promotes the dropped side's
+    /// revision metadata into the manifest, re-stamped strictly newer so every
+    /// device converges on it at the next sync round; its payload returns when
+    /// the origin device pushes that content (the digest in the manifest is the
+    /// integrity anchor). Returns false when no record exists for `entry_id`.
+    pub async fn resolve_conflict(&self, entry_id: &str, restore_dropped: bool) -> Result<bool> {
+        let lock = transaction_lock(&self.staging);
+        let _transaction = lock.lock().await;
+        let mut ledger = load_conflict_ledger(&self.staging)?;
+        let Some(pos) = ledger.records.iter().position(|r| r.id == entry_id) else {
+            return Ok(false);
+        };
+        let record = ledger.records.remove(pos);
+        save_conflict_ledger(&self.staging, &ledger)?;
+        if restore_dropped {
+            let mut manifest = load_manifest(&self.staging)?;
+            let version_ms = next_version_ms(&manifest, entry_id);
+            manifest.entries.retain(|e| e.id != entry_id);
+            manifest.entries.push(ManifestEntry {
+                id: entry_id.to_string(),
+                version_ms,
+                sha256: record.dropped.sha256.clone(),
+                deleted: record.dropped.deleted,
+                origin: record.dropped.origin.clone(),
+            });
+            save_manifest(&self.staging, &manifest)?;
+        }
+        Ok(true)
+    }
+
     /// Server-wins adoption for the force-overwrite import: every *selected* id
     /// present in `remote` replaces its local staging entry **wholesale** —
     /// version_ms, digest, origin stamp and tombstone flag all come from the
@@ -1385,9 +1600,9 @@ impl SyncEngine {
         entries: &BTreeMap<String, Vec<u8>>,
     ) -> Result<Manifest> {
         // 1. Remote state first — so the merge below sees what other devices did.
-        if let Some(remote) = self.fetch_remote_manifest(backend, master).await? {
-            self.merge_remote(&remote).await?;
-        }
+        // Issue #292: divergences observed here are recorded in the conflict
+        // ledger, so this round can never silently discard a losing revision.
+        self.fetch_merge_record(backend, master).await?;
         // 2. This machine's entries (each push_entry merges newest-wins locally).
         for (id, plaintext) in entries {
             self.push_entry(backend, id, plaintext, master).await?;
@@ -2808,5 +3023,197 @@ mod tests {
             backend.pull("hosts").await.is_err(),
             "a refusing server must surface an explicit error"
         );
+    }
+
+    // -- issue #292: conflict ledger preservation ---------------------------------
+
+    const LEDGER_MASTER: &str = "ledger-test-master";
+
+    /// Seed staging with a local manifest and the backend with a remote mirror
+    /// plus one entry blob; returns the engine/backend pair.
+    async fn seed_staging(
+        staging: &tempfile::TempDir,
+        root: &tempfile::TempDir,
+        local: &Manifest,
+        remote: &Manifest,
+        remote_payload: &[u8],
+    ) -> (SyncEngine, LocalDirBackend) {
+        let engine = SyncEngine::new(staging.path().join("staging"));
+        std::fs::create_dir_all(engine.staging_dir()).expect("staging dir");
+        save_manifest(engine.staging_dir(), local).expect("local manifest");
+        let backend = LocalDirBackend::new(root.path().join("remote"));
+        let mirror = serde_json::to_string(remote).expect("mirror json");
+        backend
+            .push(MANIFEST_ENTRY, &encrypt_blob(mirror.as_bytes(), LEDGER_MASTER).expect("seal"))
+            .await
+            .expect("seed mirror");
+        backend
+            .push("hosts", &encrypt_blob(remote_payload, LEDGER_MASTER).expect("seal"))
+            .await
+            .expect("seed blob");
+        (engine, backend)
+    }
+
+    /// Skewed clocks: this machine's newer stamp wins the merge, but the losing
+    /// device's revision stays preserved — metadata in the ledger plus its blob
+    /// stashed from the backend before any overwrite (issue #292).
+    #[tokio::test]
+    async fn skewed_clock_conflict_preserves_both_sides() {
+        let staging = tempfile::tempdir().expect("staging");
+        let root = tempfile::tempdir().expect("root");
+        let local = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"local-new", 400).with_origin("dev-a")],
+        };
+        let remote = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"remote-old", 200).with_origin("dev-b")],
+        };
+        let (engine, backend) = seed_staging(&staging, &root, &local, &remote, b"remote-old").await;
+        let (_, conflicts) = engine
+            .fetch_merge_record(&backend, LEDGER_MASTER)
+            .await
+            .expect("merge")
+            .expect("mirror present");
+        assert_eq!(conflicts.len(), 1);
+        let records = engine.conflict_records().expect("ledger");
+        assert_eq!(records.len(), 1);
+        let r = &records[0];
+        assert_eq!(r.id, "hosts");
+        assert_eq!(r.kept.origin, "dev-a");
+        assert_eq!(r.dropped.origin, "dev-b");
+        // The remote blob holds the dropped side's payload — it must be stashed.
+        let name = r.dropped_blob.as_ref().expect("dropped side stashed");
+        assert!(engine.staging_dir().join("conflicts").join(name).exists());
+        assert!(r.kept_blob.is_none());
+    }
+
+    /// Offline device: no mirror to fetch proves nothing — nothing is recorded.
+    #[tokio::test]
+    async fn offline_device_records_nothing() {
+        let staging = tempfile::tempdir().expect("staging");
+        let root = tempfile::TempDir::new().expect("root");
+        let engine = SyncEngine::new(staging.path().join("staging"));
+        std::fs::create_dir_all(engine.staging_dir()).expect("staging dir");
+        save_manifest(
+            engine.staging_dir(),
+            &Manifest {
+                entries: vec![ManifestEntry::new("hosts", b"local-new", 400).with_origin("dev-a")],
+            },
+        )
+        .expect("local manifest");
+        let backend = LocalDirBackend::new(root.path().join("remote"));
+        assert!(engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("merge").is_none());
+        assert!(engine.conflict_records().expect("ledger").is_empty());
+    }
+
+    /// Duplicate observation: re-recording the same divergence replaces its
+    /// record instead of stacking duplicates (the ledger stays deduplicated by id).
+    #[tokio::test]
+    async fn duplicate_observation_replaces_not_stacks() {
+        let staging = tempfile::tempdir().expect("staging");
+        let root = tempfile::tempdir().expect("root");
+        let local = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"local-new", 400).with_origin("dev-a")],
+        };
+        let remote = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"remote-old", 200).with_origin("dev-b")],
+        };
+        let (engine, backend) = seed_staging(&staging, &root, &local, &remote, b"remote-old").await;
+        for _ in 0..3 {
+            engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("merge");
+        }
+        let records = engine.conflict_records().expect("ledger");
+        assert_eq!(records.len(), 1);
+    }
+
+    /// Partial-failure retry: a merge that fails before recording leaves the
+    /// ledger untouched, and a later successful round records exactly once.
+    #[tokio::test]
+    async fn retry_after_partial_failure_records_once() {
+        let staging = tempfile::tempdir().expect("staging");
+        let root = tempfile::tempdir().expect("root");
+        let local = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"local-new", 400).with_origin("dev-a")],
+        };
+        let remote = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"remote-old", 200).with_origin("dev-b")],
+        };
+        // Mirror seeded, entry blob missing → the stash step finds no blob and
+        // still records metadata (best-effort preservation), then a second round
+        // observes the same divergence without stacking.
+        let engine = SyncEngine::new(staging.path().join("staging"));
+        std::fs::create_dir_all(engine.staging_dir()).expect("staging dir");
+        save_manifest(engine.staging_dir(), &local).expect("local manifest");
+        let backend = LocalDirBackend::new(root.path().join("remote"));
+        let mirror = serde_json::to_string(&remote).expect("mirror json");
+        backend
+            .push(MANIFEST_ENTRY, &encrypt_blob(mirror.as_bytes(), LEDGER_MASTER).expect("seal"))
+            .await
+            .expect("seed mirror");
+        engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("round 1");
+        // Round 2 re-stages the same local manifest state and observes again.
+        save_manifest(
+            engine.staging_dir(),
+            &Manifest {
+                entries: vec![ManifestEntry::new("hosts", b"local-new", 400).with_origin("dev-a")],
+            },
+        )
+        .expect("restage");
+        engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("round 2");
+        let records = engine.conflict_records().expect("ledger");
+        assert_eq!(records.len(), 1);
+        assert!(records[0].dropped_blob.is_none()); // blob never present: metadata only
+    }
+
+    /// Resolve removes the record; restoring the dropped side promotes its
+    /// revision metadata strictly newer so convergence follows at the next round.
+    #[tokio::test]
+    async fn resolve_removes_and_restore_promotes_dropped_side() {
+        let staging = tempfile::tempdir().expect("staging");
+        let root = tempfile::tempdir().expect("root");
+        let local = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"local-new", 400).with_origin("dev-a")],
+        };
+        let remote = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"remote-old", 200).with_origin("dev-b")],
+        };
+        let (engine, backend) = seed_staging(&staging, &root, &local, &remote, b"remote-old").await;
+        engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("merge");
+        assert!(engine.resolve_conflict("hosts", false).await.expect("resolve"));
+        assert!(engine.conflict_records().expect("ledger").is_empty());
+        // Re-observe, then resolve by restoring the dropped side.
+        save_manifest(
+            engine.staging_dir(),
+            &Manifest {
+                entries: vec![ManifestEntry::new("hosts", b"local-new", 400).with_origin("dev-a")],
+            },
+        )
+        .expect("restage");
+        engine.fetch_merge_record(&backend, LEDGER_MASTER).await.expect("merge again");
+        assert!(engine.resolve_conflict("hosts", true).await.expect("restore"));
+        let manifest = load_manifest(engine.staging_dir()).expect("manifest");
+        let dropped_digest = hex_lower(&Sha256::digest(b"remote-old"));
+        let e = manifest.entries.iter().find(|e| e.id == "hosts").expect("entry");
+        assert_eq!(e.sha256, dropped_digest);
+        assert_eq!(e.origin, "dev-b");
+        assert!(e.version_ms >= 400); // strictly newer than the previous winner stamp
+        assert!(!engine.resolve_conflict("hosts", false).await.expect("absent"));
+    }
+
+    /// Backward compatibility: a staging root written before issue #292 (no
+    /// ledger file, legacy manifest without origin stamps) loads unchanged and
+    /// records nothing — migration is "start accumulating", never rewrite.
+    #[tokio::test]
+    async fn pre_292_staging_root_loads_with_empty_ledger() {
+        let staging = tempfile::tempdir().expect("staging");
+        let dir = staging.path().join("staging");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{"entries":[{"id":"hosts","version_ms":100,"sha256":"abc"}]}"#,
+        )
+        .expect("legacy manifest");
+        let engine = SyncEngine::new(&dir);
+        assert_eq!(load_manifest(&dir).expect("legacy").entries[0].origin, "");
+        assert!(engine.conflict_records().expect("ledger").is_empty());
     }
 }

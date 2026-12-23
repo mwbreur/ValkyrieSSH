@@ -16,6 +16,7 @@ import type {
   AiProposalDto,
   ConfirmationsConfigDto,
   CloudSyncStatusDto,
+  ConflictDto,
   DiagnosticsReportDto,
   ExternalEditorOutcomeDto,
   ExternalEditTempStatDto,
@@ -937,6 +938,21 @@ export async function applyPushSync(
 /** List sealed restore generations — metadata only, no sync key needed. */
 export async function listSyncHistory(): Promise<GenerationMetaDto[]> {
   const res = await commands.syncHistoryList();
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** List preserved cross-device sync divergences (issue 292) — metadata only, no key needed. */
+export async function listSyncConflicts(): Promise<ConflictDto[]> {
+  const res = await commands.syncConflictsList();
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** Resolve one preserved divergence explicitly; restoring the dropped side
+ * promotes its revision so the next sync round converges on it. */
+export async function resolveSyncConflict(entryId: string, restoreDropped: boolean): Promise<boolean> {
+  const res = await commands.syncResolveConflict(entryId, restoreDropped);
   if (res.status === "error") throw new Error(res.error);
   return res.data;
 }

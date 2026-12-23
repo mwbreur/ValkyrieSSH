@@ -24,6 +24,7 @@ pub mod snippets;
 pub mod sync;
 /// Sync restore history (issue 106): list/preview/apply sealed restore generations.
 pub mod sync_history;
+pub mod sync_conflicts;
 pub mod terminal;
 pub mod tray;
 pub mod tunnels;
