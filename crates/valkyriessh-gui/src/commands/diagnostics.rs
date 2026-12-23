@@ -287,9 +287,7 @@ fn centre_checks(config: &CloudSyncConfig, vault: (bool, bool)) -> Vec<HealthChe
     });
 
     // Last recorded run — the newest sealed generation's timestamp.
-    let last = sync_history_dir()
-        .map(|dir| latest_generation(list_history(&dir)))
-        .flatten();
+    let last = sync_history_dir().and_then(|dir| latest_generation(list_history(&dir)));
     match last {
         Some(ms) => checks.push(HealthCheckDto {
             name: "last-sync-run".into(),
@@ -351,7 +349,7 @@ fn centre_checks(config: &CloudSyncConfig, vault: (bool, bool)) -> Vec<HealthChe
 fn latest_generation(
     mut metas: Vec<valkyriessh_core::sync_history::GenerationMeta>,
 ) -> Option<i64> {
-    metas.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+    metas.sort_by_key(|m| std::cmp::Reverse(m.created_at_ms));
     metas.first().map(|m| m.created_at_ms)
 }
 
