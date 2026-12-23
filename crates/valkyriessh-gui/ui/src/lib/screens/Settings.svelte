@@ -1717,7 +1717,7 @@ async function saveGeneral() {
       </div>
     </Surface>
 
-    <!-- Application-wide health + redacted support bundle (#294) -->
+    <!-- Application-wide health + redacted support bundle, issue 294 -->
     <DiagnosticsCentre />
 
     <!-- About: selectable, so the version can be pasted into a bug report -->

@@ -245,10 +245,15 @@ fn centre_checks(config: &CloudSyncConfig, vault: (bool, bool)) -> Vec<HealthChe
             name: "cloud-sync-config".into(),
             ok: false,
             detail: "WebDAV backend selected but no URL is set".into(),
-            cause_hint: Some("Set the WebDAV base URL in Settings > Cloud sync; every round fails without it.".into()),
+            cause_hint: Some(
+                "Set the WebDAV base URL in Settings > Cloud sync; every round fails without it."
+                    .into(),
+            ),
         });
-    } else if config.backend == "webdav" && !config.username.is_empty()
-        && valkyriessh_core::sync::webdav_password_from_env().is_none() {
+    } else if config.backend == "webdav"
+        && !config.username.is_empty()
+        && valkyriessh_core::sync::webdav_password_from_env().is_none()
+    {
         checks.push(HealthCheckDto {
             name: "cloud-sync-config".into(),
             ok: false,
@@ -296,7 +301,9 @@ fn centre_checks(config: &CloudSyncConfig, vault: (bool, bool)) -> Vec<HealthChe
             name: "last-sync-run".into(),
             ok: config.enabled,
             detail: "No restore generation recorded yet".into(),
-            cause_hint: (!config.enabled).then(|| "Push once from Settings > Cloud sync to record the first restore point.".into()),
+            cause_hint: (!config.enabled).then(|| {
+                "Push once from Settings > Cloud sync to record the first restore point.".into()
+            }),
         }),
     }
 
@@ -307,13 +314,20 @@ fn centre_checks(config: &CloudSyncConfig, vault: (bool, bool)) -> Vec<HealthChe
             name: "vault".into(),
             ok: false,
             detail: "Vault file exists but is locked this session".into(),
-            cause_hint: Some("Unlock it from the vault prompt; references stay local until then.".into()),
+            cause_hint: Some(
+                "Unlock it from the vault prompt; references stay local until then.".into(),
+            ),
         }
     } else {
         HealthCheckDto {
             name: "vault".into(),
             ok: true,
-            detail: if exists { "Vault unlocked" } else { "No vault file yet (created on first unlock)" }.into(),
+            detail: if exists {
+                "Vault unlocked"
+            } else {
+                "No vault file yet (created on first unlock)"
+            }
+            .into(),
             cause_hint: None,
         }
     });
@@ -334,7 +348,9 @@ fn centre_checks(config: &CloudSyncConfig, vault: (bool, bool)) -> Vec<HealthChe
 
 /// Newest generation by creation time; the list is already newest-first, so the
 /// head suffices — kept explicit so ordering drift stays visible here.
-fn latest_generation(mut metas: Vec<valkyriessh_core::sync_history::GenerationMeta>) -> Option<i64> {
+fn latest_generation(
+    mut metas: Vec<valkyriessh_core::sync_history::GenerationMeta>,
+) -> Option<i64> {
     metas.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
     metas.first().map(|m| m.created_at_ms)
 }
@@ -366,7 +382,11 @@ pub fn export_support_bundle(
     let app = load_app_config(None).map_err(|e| e.to_string())?;
     let checks = centre_checks(&app.cloud_sync, state.vault_status());
     let hosts: Vec<(String, String)> = if include_hosts {
-        state.all_hosts().iter().map(|h| (h.name.clone(), h.hostname.clone())).collect()
+        state
+            .all_hosts()
+            .iter()
+            .map(|h| (h.name.clone(), h.hostname.clone()))
+            .collect()
     } else {
         Vec::new()
     };
@@ -413,7 +433,6 @@ mod tests {
         assert_eq!(stage_name(&Stage::HostKey), "host-key");
         assert_eq!(stage_name(&Stage::Dns), "dns");
     }
-
 
     #[test]
     fn centre_webdav_without_url_flags_with_hint() {

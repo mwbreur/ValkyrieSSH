@@ -27,7 +27,9 @@ use commands::ai::{
 };
 use commands::auth::{answer_host_key, answer_kbd_challenge, answer_password, unlock_identity};
 use commands::clipboard::{clipboard_read_text, clipboard_write_text};
-use commands::diagnostics::{diagnostics_centre, export_support_bundle, quick_check, test_connection};
+use commands::diagnostics::{
+    diagnostics_centre, export_support_bundle, quick_check, test_connection,
+};
 use commands::fleet::{fleet_scan_cancel, fleet_scan_run};
 use commands::hosts::{delete_host, list_hosts, refresh_metrics, reload_hosts, save_host};
 use commands::keysetup::start_key_setup;

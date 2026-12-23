@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Issue #294: application-wide health centre on the Settings screen. Every
+  // Issue 294: application-wide health centre on the Settings screen. Every
   // check is read-only metadata assembled in Rust (version, cloud-sync config
   // validity, background state, last recorded run, vault and key flags); the UI
   // renders verdict + hint verbatim and never re-derives remediation text. The
