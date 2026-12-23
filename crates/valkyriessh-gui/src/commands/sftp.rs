@@ -18,8 +18,8 @@ use valkyriessh_core::ssh::sftp::{
     preview_local_file as core_preview_local_file, SftpCommand, SftpManager,
 };
 use valkyriessh_core::ssh::sftp_sync::{scan_local_dir, ScanLimits};
-use valkyriessh_core::ssh::transfer_queue::TransferDirection;
 use valkyriessh_core::ssh::transfer_history::{self, HistoryRecord, IntegrityState};
+use valkyriessh_core::ssh::transfer_queue::TransferDirection;
 
 use crate::bridge;
 use crate::dto::TransferQueueItemDto;
