@@ -326,7 +326,10 @@ export async function sftpCancelTransfer(
  *  across all sessions, active first. Returns directly — the backend command is not
  *  a Result, so there is no error channel to unwrap here. */
 export async function sftpQueueList(): Promise<TransferQueueItemDto[]> {
-  return commands.sftpQueueList();
+  // Off-runtime environments (the e2e fake invoke) answer unknown commands with
+  // null; coerce so callers never iterate a missing list.
+  const rows = await commands.sftpQueueList();
+  return Array.isArray(rows) ? rows : [];
 }
 
 /** Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
@@ -359,7 +362,7 @@ export async function sftpQueueResume(sessionId: number): Promise<void> {
 /** Whether a session's pending pool is held (issue 293) — plain boolean for the UI
  *  toggle state; no Result wrapper on the generated binding. */
 export async function sftpQueuePaused(sessionId: number): Promise<boolean> {
-  return commands.sftpQueuePaused(sessionId);
+  return Boolean(await commands.sftpQueuePaused(sessionId));
 }
 
 /** List a local directory (returns directly — no event). */
