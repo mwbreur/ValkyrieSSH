@@ -30,6 +30,8 @@ interface DashboardView {
   groupByGroup: boolean;
   /** Keep pinned favourites at the top of the grid regardless of sort (#307). */
   pinFavourites: boolean;
+  /** Show only hosts under maintenance (issue #304); mirrors the online-only chip. */
+  maintenanceOnly: boolean;
   /** Individual host names hidden from the dashboard grid (upstream issue 147). */
   hiddenHosts: string[];
 }
@@ -52,6 +54,7 @@ function parseView(raw: unknown): DashboardView {
     favouritesOnly: typeof v.favouritesOnly === 'boolean' ? v.favouritesOnly : false,
     groupByGroup: typeof v.groupByGroup === 'boolean' ? v.groupByGroup : false,
     pinFavourites: typeof v.pinFavourites === 'boolean' ? v.pinFavourites : false,
+    maintenanceOnly: typeof v.maintenanceOnly === 'boolean' ? v.maintenanceOnly : false,
     hiddenHosts: strings(v.hiddenHosts)
   };
 }
@@ -143,6 +146,8 @@ function createDashboardView() {
     toggleOnlineOnly: () => apply({ ...current, onlineOnly: !current.onlineOnly }, true),
     /** Toggle filtering the dashboard to only favourited hosts. */
     toggleFavouritesOnly: () => apply({ ...current, favouritesOnly: !current.favouritesOnly }, true),
+    /** Toggle filtering the dashboard to only hosts under maintenance (issue #304). */
+    toggleMaintenanceOnly: () => apply({ ...current, maintenanceOnly: !current.maintenanceOnly }, true),
     /** Hide or unhide an individual host on the dashboard. */
     toggleHiddenHost: (hostName: string) =>
       apply(

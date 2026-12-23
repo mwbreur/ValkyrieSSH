@@ -32,8 +32,8 @@ use commands::diagnostics::{
 };
 use commands::fleet::{fleet_scan_cancel, fleet_scan_run};
 use commands::hosts::{
-    delete_host, list_hosts, recent_sessions, record_session, refresh_metrics, reload_hosts,
-    save_host,
+    delete_host, list_hosts, record_session, recent_sessions, refresh_metrics, reload_hosts,
+    save_host, set_maintenance,
 };
 use commands::keysetup::start_key_setup;
 use commands::ops::{
@@ -142,6 +142,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_hosts,
             record_session,
             recent_sessions,
+            set_maintenance,
             reload_hosts,
             save_host,
             delete_host,

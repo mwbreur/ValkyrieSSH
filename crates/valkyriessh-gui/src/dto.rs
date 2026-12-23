@@ -133,6 +133,10 @@ pub struct HostDto {
     /// Optional connection-default terminal background (color + opacity).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_background: Option<TerminalBackgroundDto>,
+    /// Under maintenance (issue #304 slice 1): a presentation-level suppression marker
+    /// carried beside hosts.toml. `serde(default)` keeps old configs and clients whole.
+    #[serde(default)]
+    pub maintenance: bool,
 }
 
 /// Connection-default terminal background, mirrors `valkyriessh_core::ssh::client::TerminalBackground`.
@@ -540,6 +544,7 @@ impl From<&Host> for HostDto {
             read_only: host.read_only,
             default_tmux_session: host.default_tmux_session.clone(),
             terminal_background: host.terminal_background.as_ref().map(Into::into),
+            maintenance: false,
         }
     }
 }

@@ -33,16 +33,7 @@
   import { streamerMode, displayHostname } from '#lib/stores/streamer';
   import { hosts } from '#lib/stores/hosts';
   import { lastError } from '#lib/stores/notifications';
-  import {
-    saveHost,
-    deleteHost,
-    reloadHosts,
-    startKeySetup,
-    refreshMetrics,
-    vaultState,
-    tunnelStart,
-    tunnelStop
-  } from '#lib/ipc/commands';
+  import {saveHost, deleteHost, reloadHosts, startKeySetup, refreshMetrics, vaultState, tunnelStart, tunnelStop, setMaintenance} from '#lib/ipc/commands';
   import { isGroupHotkey, isRefreshHotkey } from '#lib/stores/ui';
   import { beginKeySetup, dismissKeySetup } from '#lib/stores/keySetup';
   import { emptyForm, formFromHost } from './hostForm';
@@ -162,6 +153,16 @@
   const hasFavourites = $derived($serverCards.some((c) => c.host.favourite));
   // The group-label split only earns its place once a host carries a label (issue 307).
   const hasGroups = $derived($serverCards.some((c) => Boolean(c.host.group?.trim())));
+  const maintenanceCount = $derived($serverCards.filter((c) => c.host.maintenance === true).length);
+
+  /** Flip one host's maintenance flag; the backend echo refreshes every card. */
+  async function toggleMaintenance(name: string, on: boolean): Promise<void> {
+    try {
+      await setMaintenance(name, on);
+    } catch (e) {
+      announcement = `Maintenance toggle failed for ${name}: ${e}`;
+    }
+  }
   const visibleCards = $derived.by(() => {
     const withFavs = filterFavourites(
         filterByTags(filterHosts($serverCards, query), selectedTags),
@@ -171,6 +172,7 @@
       if ($dashboardView.onlineOnly && (c.offline || c.overall === 'off' || c.overall === 'unknown')) {
         return false;
       }
+      if ($dashboardView.maintenanceOnly && c.host.maintenance !== true) return false;
       return true;
     });
     // Pinned ordering runs last so favourites stay on top whatever the sort does.
@@ -246,6 +248,7 @@
       $dashboardView.favouritesOnly ||
       $dashboardView.groupByGroup ||
       $dashboardView.pinFavourites ||
+      $dashboardView.maintenanceOnly ||
       hiddenCount > 0
   );
 
@@ -766,6 +769,28 @@
                 </button>
               </div>
             {/if}
+            <div class="flex items-center justify-between gap-4 border-t border-default pt-4 max-[480px]:flex-wrap max-[480px]:gap-2 max-[480px]:pt-2">
+              <div class="min-w-0">
+                <p class="text-sm">Maintenance only</p>
+                <p class="text-xs text-muted">Hide hosts that are not under maintenance.</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={$dashboardView.maintenanceOnly}
+                aria-label="Maintenance only"
+                onclick={() => dashboardView.toggleMaintenanceOnly()}
+                class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {$dashboardView.maintenanceOnly
+                  ? 'bg-accent'
+                  : 'bg-surface-inset'}"
+              >
+                <span
+                  class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {$dashboardView.maintenanceOnly
+                    ? 'left-[1.375rem]'
+                    : 'left-0.5'}"
+                ></span>
+              </button>
+            </div>
             {#if hiddenCount > 0}
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4 text-xs max-[480px]:pt-2">
                 <span class="min-w-0 truncate text-muted">{hiddenCount} hidden host{hiddenCount === 1 ? '' : 's'}</span>
@@ -855,6 +880,14 @@
     </div>
   </div>
 
+  {#if maintenanceCount > 0}
+    <div
+      class="mb-3 inline-flex max-w-full items-center gap-1.5 rounded-full border border-status-warn/40 bg-status-warn/10 px-2.5 py-1 text-xs font-medium text-status-warn max-sm:mb-2"
+      role="status"
+    >
+      {maintenanceCount} host{maintenanceCount === 1 ? '' : 's'} under maintenance — kept out of fleet-wide auto-actions
+    </div>
+  {/if}
   {#if tags.length > 0}
     <div class="mb-4 flex min-w-0 flex-wrap items-center gap-1.5 max-sm:mb-3" role="group" aria-label="Filter hosts by tag">
       {#each tags as tag (tag)}
@@ -930,6 +963,8 @@
           No hosts match “{query}”.
         {:else if selectedTags.size > 0}
           No hosts carry the selected tags.
+        {:else if $dashboardView.maintenanceOnly}
+          No hosts are under maintenance.
         {:else}
           No hosts match the current filters.
         {/if}
@@ -1112,12 +1147,36 @@
                 RO
               </span>
             {/if}
+            {#if card.host.maintenance === true}
+              <span
+                class="shrink-0 rounded-full border border-status-warn/40 bg-status-warn/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-warn"
+                title="Under maintenance — kept out of fleet-wide auto actions"
+              >
+                MAINT
+              </span>
+            {/if}
             {#if card.uptime}
               <span class="text-xs tabular-nums text-muted">· up {card.uptime}</span>
             {/if}
           </div>
 
           <div class="flex min-w-0 max-w-full flex-wrap items-center gap-0.5 max-sm:gap-0">
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100 {card.host.maintenance === true
+                ? 'text-status-warn'
+                : ''}"
+              title={card.host.maintenance === true
+                ? `End maintenance for ${card.host.name}`
+                : `Mark ${card.host.name} under maintenance`}
+              aria-label={card.host.maintenance === true
+                ? `End maintenance for ${card.host.name}`
+                : `Mark ${card.host.name} under maintenance`}
+              aria-pressed={card.host.maintenance === true}
+              onclick={() => toggleMaintenance(card.host.name, card.host.maintenance !== true)}
+            >
+              <Icon name="shield" size={13} />
+            </button>
             {#if card.host.source === 'manual' && !card.host.hasKey}
               <button
                 type="button"

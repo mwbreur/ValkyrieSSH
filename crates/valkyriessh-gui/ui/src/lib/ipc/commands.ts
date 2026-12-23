@@ -80,6 +80,12 @@ export async function deleteHost(name: string): Promise<void> {
   if (res.status === "error") throw new Error(res.error.message);
 }
 
+/** Toggle a host's maintenance flag; the backend echoes the refreshed list. */
+export async function setMaintenance(name: string, on: boolean): Promise<void> {
+  const res = await commands.setMaintenance(name, on);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
 /** Parse a PuTTY saved-session registry export (`*.reg`) for preview (issue #88). */
 export async function importPuttyPreview(path: string): Promise<PuttySessionDto[]> {
   const res = await commands.importPuttyPreview(path);

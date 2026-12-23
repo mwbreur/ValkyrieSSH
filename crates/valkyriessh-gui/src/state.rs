@@ -89,6 +89,9 @@ pub struct SnippetRunHandle {
 pub struct GuiState {
     /// Cached host list, mapped to `HostDto` on demand for `list_hosts`.
     hosts: RwLock<Vec<Host>>,
+    /// Host names under maintenance (issue #304 slice 1), loaded from the sidecar on
+    /// reload and injected into every HostDto so badges/filters need no core change.
+    maintenance: Mutex<std::collections::HashSet<String>>,
     /// Metrics/status/discovery poller; replaced on reload, dropped on exit.
     poll: Mutex<Option<PollManager>>,
     /// All terminal sessions; constructed with the raw-byte tap (§3.6).
@@ -173,6 +176,7 @@ impl GuiState {
     pub fn new(engine_tx: mpsc::Sender<CoreEvent>, pty: PtyManager) -> Self {
         Self {
             hosts: RwLock::new(Vec::new()),
+            maintenance: Mutex::new(std::collections::HashSet::new()),
             poll: Mutex::new(None),
             pty: Mutex::new(pty),
             term_channels: Mutex::new(HashMap::new()),
@@ -289,12 +293,47 @@ impl GuiState {
 
     /// Snapshot the cached hosts as wire DTOs (secret fields dropped by the map).
     pub fn host_dtos(&self) -> Vec<HostDto> {
+        let maintenance = self.maintenance_names();
         self.hosts
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .map(HostDto::from)
+            .map(|host| {
+                let mut dto = HostDto::from(host);
+                dto.maintenance = maintenance.contains(&dto.name);
+                dto
+            })
             .collect()
+    }
+
+    /// Snapshot of the maintenance set for DTO injection and command echo.
+    pub fn maintenance_names(&self) -> std::collections::HashSet<String> {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Toggle one host's flag; returns the updated snapshot.
+    pub fn toggle_maintenance(&self, name: &str, on: bool) -> std::collections::HashSet<String> {
+        let mut set = self
+            .maintenance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if on {
+            set.insert(name.to_string());
+        } else {
+            set.remove(name);
+        }
+        set.clone()
+    }
+
+    /// Replace the whole set — the reload hook loads the sidecar before hosts are used.
+    pub fn set_maintenance(&self, set: std::collections::HashSet<String>) {
+        *self
+            .maintenance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = set;
     }
 
     /// Snapshot of every cached host record, secret material included — backend-only,
@@ -1200,6 +1239,27 @@ mod tests {
         let state = GuiState::new(engine_tx, PtyManager::new());
         assert!(state.write_terminal(999, b"x").is_ok());
         assert!(state.resize_terminal(999, 80, 24).is_ok());
+    }
+
+    #[test]
+    fn maintenance_flags_propagate_to_dtos_and_replace_as_a_set() {
+        // Issue #304 slice 1: the sidecar set is injected into each HostDto; toggling
+        // replaces it, and unflagged hosts never carry `true`.
+        let (engine_tx, _engine_rx) = mpsc::channel(1);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+        let mk = |name: &str| Host {
+            name: name.to_string(),
+            ..Host::default()
+        };
+        state.set_hosts(vec![mk("a"), mk("b"), mk("c")]);
+
+        state.toggle_maintenance("b", true);
+        let flagged: Vec<bool> = state.host_dtos().iter().map(|d| d.maintenance).collect();
+        assert_eq!(flagged, vec![false, true, false]);
+
+        // Toggle replaces rather than stacks.
+        state.toggle_maintenance("b", false);
+        assert!(!state.maintenance_names().contains("b"));
     }
 
     #[test]

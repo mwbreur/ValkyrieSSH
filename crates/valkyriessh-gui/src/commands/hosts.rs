@@ -1,7 +1,7 @@
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
-use valkyriessh_core::config::{load_hosts, save_hosts};
+use valkyriessh_core::config::{load_hosts, load_maintenance, save_hosts, save_maintenance};
 use valkyriessh_core::ssh::client::{Host, HostSource};
 
 use crate::dto::{check_forwards, HostDto, HostInputDto};
@@ -14,6 +14,35 @@ use crate::state::GuiState;
 #[specta::specta]
 pub fn list_hosts(state: State<'_, GuiState>) -> Result<Vec<HostDto>, CommandError> {
     Ok(state.host_dtos())
+}
+
+/// Toggle a host's maintenance flag (issue #304 slice 1): persists the sidecar beside
+/// hosts.toml and echoes the refreshed list so badges/filters land without a reload.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_maintenance(
+    app: AppHandle,
+    state: State<'_, GuiState>,
+    name: String,
+    on: bool,
+) -> Result<(), CommandError> {
+    if state.host_by_name(&name).is_none() {
+        return Err(CommandError {
+            message: format!("unknown host \"{name}\""),
+        });
+    }
+    let set = state.toggle_maintenance(&name, on);
+    // A config-dir write is blocking I/O — keep it off the async worker.
+    tauri::async_runtime::spawn_blocking(move || save_maintenance(&set))
+        .await
+        .map_err(|e| CommandError {
+            message: format!("maintenance save task failed: {e}"),
+        })?
+        .map_err(|e| CommandError {
+            message: e.to_string(),
+        })?;
+    let _ = events::HostsLoaded(state.host_dtos()).emit(&app);
+    Ok(())
 }
 
 /// Trigger an immediate metric poll of every host (tech-gui.md §4.2). Used by the
@@ -54,6 +83,14 @@ pub async fn reload_hosts(app: AppHandle, state: State<'_, GuiState>) -> Result<
         })?;
     // Vault re-hydration (issues #100/#149): while unlocked, a stored secret wins
     // over any legacy plaintext still on disk. No-op when the vault is absent or locked.
+    // Maintenance flags ride a sidecar (issue #304 slice 1); a broken sidecar must not
+    // block the host list — any failure reads as "nothing under maintenance".
+    let maintenance = tauri::async_runtime::spawn_blocking(load_maintenance)
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
+    state.set_maintenance(maintenance);
     state.hydrate_vault_secrets(&mut hosts);
     state.set_hosts(hosts);
     state.restart_pollers();

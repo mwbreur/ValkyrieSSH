@@ -694,6 +694,44 @@ pub fn save_session_log_to(path: &std::path::Path, entries: &[SavedSession]) -> 
     write_private_file(path, content.as_bytes())
 }
 
+// Maintenance flags (issue #304, slice 1)
+// ---------------------------------------------------------------------------
+
+/// Sidecar listing hosts currently under maintenance. Kept separate from
+/// `hosts.toml` so the host list itself stays untouched by a presentation-level
+/// flag; written private like every other config write.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct MaintenanceFile {
+    #[serde(default)]
+    hosts: Vec<String>,
+}
+
+/// Loads the maintenance set from `path`. A missing file yields an empty set.
+pub fn load_maintenance_from(
+    path: &std::path::Path,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    if !path.exists() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    let file: MaintenanceFile =
+        toml::from_str(&content).with_context(|| format!("Failed to parse {}", path.display()))?;
+    Ok(file.hosts.into_iter().collect())
+}
+
+/// Persists the maintenance set to `path`, sorted for stable diffs.
+pub fn save_maintenance_to(
+    path: &std::path::Path,
+    hosts: &std::collections::HashSet<String>,
+) -> anyhow::Result<()> {
+    let mut names: Vec<String> = hosts.iter().cloned().collect();
+    names.sort();
+    let file = MaintenanceFile { hosts: names };
+    let content = toml::to_string_pretty(&file).context("Failed to serialise maintenance flags")?;
+    write_private_file(path, content.as_bytes())
+}
+
 /// Production wrappers beside `hosts.toml` in the app config dir.
 pub fn load_session_log() -> anyhow::Result<Vec<SavedSession>> {
     let dir = platform::app_config_dir().context("Cannot determine app config directory")?;
@@ -817,5 +855,36 @@ mod session_log_tests {
     fn persistence_defaults_off() {
         // Issue #305 is opt-in: a fresh config must not write any session log.
         assert!(!AppConfig::default().general.persist_sessions);
+    }
+}
+pub fn load_maintenance() -> anyhow::Result<std::collections::HashSet<String>> {
+    let dir = platform::app_config_dir().context("Cannot determine app config directory")?;
+    load_maintenance_from(&dir.join("maintenance.toml"))
+}
+
+pub fn save_maintenance(hosts: &std::collections::HashSet<String>) -> anyhow::Result<()> {
+    let dir = platform::app_config_dir().context("Cannot determine app config directory")?;
+    save_maintenance_to(&dir.join("maintenance.toml"), hosts)
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+
+    #[test]
+    fn a_maintenance_roundtrip_survives_save_and_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("maintenance.toml");
+        let set: std::collections::HashSet<String> = ["web-1".into(), "db-2".into()].into();
+        save_maintenance_to(&path, &set).expect("save");
+        assert_eq!(load_maintenance_from(&path).expect("load"), set);
+    }
+
+    #[test]
+    fn a_missing_sidecar_reads_as_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(load_maintenance_from(&dir.path().join("maintenance.toml"))
+            .expect("load")
+            .is_empty());
     }
 }
