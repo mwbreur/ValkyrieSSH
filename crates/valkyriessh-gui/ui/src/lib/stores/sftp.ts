@@ -65,6 +65,9 @@ export interface SftpSession {
   /** Pane(s) to re-list once `pending` drains (a mutation changed the FS); the
    *  component performs the listing and clears this. */
   refresh?: PaneSide | "both";
+  /** Bumped when a transfer op completes, so the tab's queue panel re-reads the
+   *  backend snapshot (issue 293): event-driven refresh instead of polling. */
+  queueTick?: number;
 }
 
 function emptyPane(): Pane {
@@ -342,13 +345,19 @@ export function applyOpDone(
         ? session.error
         : (error ?? "Operation failed");
 
-  return {
+  const next: SftpSession = {
     ...session,
     pending: rest,
     refresh: mergeRefresh(session.refresh, front.refresh),
     error: displayError,
     transfer: wasTransfer ? undefined : session.transfer,
   };
+  // A finished upload/download changed the queue's record (done/cancelled/failed) —
+  // signal the tab so its bounded queue panel re-reads. No timer involved.
+  if (front.kind === "upload" || front.kind === "download") {
+    next.queueTick = (session.queueTick ?? 0) + 1;
+  }
+  return next;
 }
 
 function createSftp() {

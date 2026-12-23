@@ -352,6 +352,49 @@ pub fn sftp_queue_clear(state: State<'_, GuiState>) -> Result<(), CommandError> 
     state.clear_finished_transfers();
     Ok(())
 }
+
+/// Hold a session's pending pool (issue 293 slice 2): an in-flight transfer keeps
+/// running, but no further item dispatches until resume.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_pause(state: State<'_, GuiState>, session_id: u64) -> Result<(), CommandError> {
+    state.pause_queue_session(session_id);
+    Ok(())
+}
+
+/// Release a paused session and re-flow its pending pool when the slot is free —
+/// the same activation path the manual retry uses.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_resume(state: State<'_, GuiState>, session_id: u64) -> Result<(), CommandError> {
+    state.resume_queue_session(session_id);
+    let active = {
+        let mut queue = state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        queue.activate_next(session_id)
+    };
+    if let Some(active_id) = active {
+        let active_item = state
+            .transfer_queue_items()
+            .into_iter()
+            .find(|entry| entry.id == active_id);
+        if let (Some(active_item), Some(transfer_id)) =
+            (active_item, state.transfer_for_queue_item(active_id))
+        {
+            state.dispatch_queue_item(active_item, transfer_id);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a session's pending pool is held (issue 293), for the UI toggle state.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_paused(state: State<'_, GuiState>, session_id: u64) -> bool {
+    state.is_queue_session_paused(session_id)
+}
 #[tauri::command]
 #[specta::specta]
 pub fn sftp_upload_dir(

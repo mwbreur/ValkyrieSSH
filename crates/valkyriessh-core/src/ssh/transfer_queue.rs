@@ -16,6 +16,7 @@
 //! `SftpCommand`s, and forwards progress/done events for the active item only.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Lifecycle of a queued transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +116,9 @@ impl QueueItem {
 pub struct TransferQueue {
     items: Vec<QueueItem>,
     next_id: u64,
+    /// Sessions whose pending pool is held (issue 293 pause control). An active
+    /// item keeps running while its session is paused; only new dispatches stop.
+    paused_sessions: HashSet<u64>,
 }
 
 impl TransferQueue {
@@ -164,6 +168,9 @@ impl TransferQueue {
     /// has nothing pending. The manager runs one transfer per session at a time, so
     /// activation is scoped to the session.
     pub fn activate_next(&mut self, session_id: u64) -> Option<u64> {
+        if self.paused_sessions.contains(&session_id) {
+            return None;
+        }
         if self
             .items
             .iter()
@@ -280,6 +287,24 @@ impl TransferQueue {
     /// Number of items still needing dispatch.
     pub fn pending_count(&self) -> usize {
         self.items.iter().filter(|i| i.is_pending()).count()
+    }
+
+    /// Hold the pending pool of `session_id`: no further item dispatches until
+    /// [`Self::resume_session`]. Returns true when the pause is new. An already
+    /// dispatched item keeps running — pausing never interrupts mid-stream.
+    pub fn pause_session(&mut self, session_id: u64) -> bool {
+        self.paused_sessions.insert(session_id)
+    }
+
+    /// Release a paused session so [`Self::activate_next`] can dispatch its pending
+    /// pool again. Returns true when the session was actually paused.
+    pub fn resume_session(&mut self, session_id: u64) -> bool {
+        self.paused_sessions.remove(&session_id)
+    }
+
+    /// Whether `session_id` currently holds its pending pool.
+    pub fn is_paused(&self, session_id: u64) -> bool {
+        self.paused_sessions.contains(&session_id)
     }
 }
 
@@ -556,5 +581,84 @@ mod tests {
         let for_two = q.items_for_session(2);
         assert_eq!(for_two.len(), 1);
         assert_eq!(for_two[0].id, 1);
+    }
+
+    #[test]
+    fn pause_blocks_activation_and_resume_reflows() {
+        let mut q = TransferQueue::new();
+        q.enqueue(
+            1,
+            "t".into(),
+            TransferDirection::Download,
+            "r".into(),
+            "l".into(),
+        );
+        let id = q.activate_next(1).expect("unpaused session dispatches");
+        assert_eq!(q.report(id, Ok(())), TransferState::Done);
+
+        q.enqueue(
+            1,
+            "t2".into(),
+            TransferDirection::Upload,
+            "l".into(),
+            "r".into(),
+        );
+        assert!(q.pause_session(1));
+        assert!(q.is_paused(1));
+        assert!(
+            q.activate_next(1).is_none(),
+            "paused session must not dispatch"
+        );
+        assert!(!q.pause_session(1), "second pause is not new");
+
+        assert!(q.resume_session(1));
+        assert!(!q.is_paused(1));
+        assert!(!q.resume_session(1), "resume of unpaused session is false");
+        let id2 = q
+            .activate_next(1)
+            .expect("resumed session dispatches again");
+        assert_ne!(id2, id);
+    }
+
+    #[test]
+    fn pause_does_not_interrupt_an_active_transfer() {
+        let mut q = TransferQueue::new();
+        q.enqueue(
+            1,
+            "big".into(),
+            TransferDirection::Download,
+            "r".into(),
+            "l".into(),
+        );
+        q.enqueue(
+            1,
+            "next".into(),
+            TransferDirection::Download,
+            "r2".into(),
+            "l2".into(),
+        );
+        let id = q.activate_next(1).expect("first dispatches");
+        assert!(q.pause_session(1));
+        // The active item keeps running and still reports normally.
+        assert_eq!(q.report(id, Ok(())), TransferState::Done);
+        assert!(q.activate_next(1).is_none(), "pause holds the next item");
+        q.resume_session(1);
+        assert!(q.activate_next(1).is_some());
+    }
+
+    #[test]
+    fn cancel_while_paused_stays_deterministic() {
+        let mut q = TransferQueue::new();
+        q.enqueue(
+            1,
+            "a".into(),
+            TransferDirection::Upload,
+            "l".into(),
+            "r".into(),
+        );
+        assert!(q.pause_session(1));
+        assert!(q.cancel(q.items()[0].id), "pending cancel drops the item");
+        assert_eq!(q.pending_count(), 0);
+        assert!(q.activate_next(1).is_none());
     }
 }

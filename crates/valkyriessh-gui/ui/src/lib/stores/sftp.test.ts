@@ -314,7 +314,7 @@ describe('sftp reducers', () => {
     expect(s.pending).toEqual([]);
   });
 
-  it('applyOpDone keeps a prior op error when the rest of the batch is cancelled', () => {
+  it("applyOpDone keeps a prior op error when the rest of the batch is cancelled", () => {
     const upload = (name: string) => ({ kind: 'upload' as const, name, refresh: 'remote' as const });
     let s: SftpSession = { ...newSession('web-1'), pending: [upload('a.txt'), upload('b.txt')] };
     s = applyOpDone(s, false, "open 'a.txt': Permission denied");
@@ -324,6 +324,23 @@ describe('sftp reducers', () => {
     // A cancel on its own still says so.
     s = applyOpDone({ ...newSession('web-1'), pending: [upload('c.txt')] }, false, CANCELLED);
     expect(s.error).toBe(CANCELLED);
+  });
+
+  it("applyOpDone bumps queueTick for transfer ops only (issue 293 refresh hook)", () => {
+    const up: SftpSession = {
+      ...newSession("web-1"),
+      pending: [{ kind: "upload", name: "a.txt", refresh: "remote" }],
+    };
+    expect(applyOpDone(up, true).queueTick).toBe(1);
+
+    const down = applyOpDone({ ...up, queueTick: 3 }, false, CANCELLED);
+    expect(down.queueTick).toBe(4);
+
+    const mkdir: SftpSession = {
+      ...newSession("web-1"),
+      pending: [{ kind: "mkdir", refresh: "remote" }],
+    };
+    expect(applyOpDone(mkdir, true).queueTick).toBeUndefined();
   });
 
   it('correlates a two-file batch by FIFO order across progress + op-done', () => {

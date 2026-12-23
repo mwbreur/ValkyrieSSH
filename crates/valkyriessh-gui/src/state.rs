@@ -876,6 +876,31 @@ impl GuiState {
             .retry(id)
     }
 
+    /// Hold a session's pending pool (issue 293 pause control). An already
+    /// dispatched transfer keeps running; returns true when the pause is new.
+    pub fn pause_queue_session(&self, session_id: u64) -> bool {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pause_session(session_id)
+    }
+
+    /// Release a paused session so its pending pool can dispatch again.
+    pub fn resume_queue_session(&self, session_id: u64) -> bool {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .resume_session(session_id)
+    }
+
+    /// Whether a session's pending pool is currently held.
+    pub fn is_queue_session_paused(&self, session_id: u64) -> bool {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_paused(session_id)
+    }
+
     /// Remove finished transfers from the queue history (issue #12).
     pub fn clear_finished_transfers(&self) {
         // The core drops exactly the terminal, non-in-flight items (#35 retain rule);

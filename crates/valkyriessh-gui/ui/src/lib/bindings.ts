@@ -397,6 +397,36 @@ async sftpQueueClear() : Promise<Result<null, CommandError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Hold a session's pending pool (issue 293 slice 2): an in-flight transfer keeps
+ * running, but no further item dispatches until resume.
+ */
+async sftpQueuePause(sessionId: number) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_queue_pause", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Release a paused session and re-flow its pending pool when the slot is free —
+ * the same activation path the manual retry uses.
+ */
+async sftpQueueResume(sessionId: number) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_queue_resume", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether a session's pending pool is held (issue 293), for the UI toggle state.
+ */
+async sftpQueuePaused(sessionId: number) : Promise<boolean> {
+    return await TAURI_INVOKE("sftp_queue_paused", { sessionId });
+},
 async sftpUploadDir(sessionId: number, local: string, remote: string) : Promise<Result<null, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sftp_upload_dir", { sessionId, local, remote }) };

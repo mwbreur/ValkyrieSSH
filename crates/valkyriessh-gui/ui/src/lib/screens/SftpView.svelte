@@ -12,7 +12,7 @@
   import Modal from '#lib/components/Modal.svelte';
   import Select from '#lib/components/Select.svelte';
   import SftpPane from './SftpPane.svelte';
-  import type { FileEntryDto } from '#lib/bindings';
+  import type { FileEntryDto, TransferQueueItemDto } from '#lib/bindings';
   import { sessions, type Session } from '#lib/stores/sessions';
   import {
     sftp,
@@ -44,6 +44,12 @@
     sftpPreview,
     sftpCancel,
     sftpCancelTransfer,
+    sftpQueueList,
+    sftpQueueRetry,
+    sftpQueueClear,
+    sftpQueuePause,
+    sftpQueueResume,
+    sftpQueuePaused,
     listLocalDir,
     localDelete,
     localMkdir,
@@ -474,6 +480,7 @@
       void loadRoots();
       void refreshLocal(home);
       refreshRemote('/');
+      void refreshQueue();
     })();
   });
 
@@ -646,6 +653,79 @@ async function preview(side: PaneSide, entry: FileEntryDto): Promise<void> {
     if (id == null) return;
     outbox = outbox.filter((op) => !op.transfer);
     void sftpCancel(id).catch((err) => lastError.set(errMsg(err)));
+  }
+
+  // --- Transfer queue panel (issue 293) ----------------------------------------
+  // Bounded so a long journal never floods the tab; the first slice shows, the rest
+  // is counted. Read on open, after every action below, and on transfer completion.
+  const QUEUE_LIMIT = 12;
+  let queueItems = $state<TransferQueueItemDto[]>([]);
+  let queuePaused = $state(false);
+  let seenQueueTick = -1;
+
+  async function refreshQueue(): Promise<void> {
+    const id = backendId;
+    if (id == null) return;
+    try {
+      const [items, paused] = await Promise.all([sftpQueueList(), sftpQueuePaused(id)]);
+      queueItems = items;
+      queuePaused = paused;
+    } catch (err) {
+      lastError.set(errMsg(err));
+    }
+  }
+
+  // Re-read when this session's transfers finish: the store bumps queueTick on every
+  // transfer op-done — one snapshot per completion, no polling involved.
+  $effect(() => {
+    const tick = view?.queueTick ?? -1;
+    if (tick === seenQueueTick) return;
+    seenQueueTick = tick;
+    if (tick >= 0) void refreshQueue();
+  });
+
+  const queueShown = $derived(queueItems.slice(0, QUEUE_LIMIT));
+  const queueHidden = $derived(Math.max(0, queueItems.length - QUEUE_LIMIT));
+  const queueFinishedCount = $derived(
+    queueItems.filter((item) => item.state === 'done' || item.state === 'failed' || item.state === 'cancelled').length
+  );
+  const queueWaitingForSession = $derived(
+    queueItems.filter((item) => item.session_id === backendId && item.state === 'queued').length
+  );
+
+  function queueStateLabel(state: string): string {
+    if (state === 'active') return 'Running';
+    return state.charAt(0).toUpperCase() + state.slice(1);
+  }
+
+  async function retryQueueItem(id: number): Promise<void> {
+    try {
+      await sftpQueueRetry(id);
+      await refreshQueue();
+    } catch (err) {
+      lastError.set(errMsg(err));
+    }
+  }
+
+  async function toggleQueuePause(): Promise<void> {
+    const sid = backendId;
+    if (sid == null) return;
+    try {
+      if (queuePaused) await sftpQueueResume(sid);
+      else await sftpQueuePause(sid);
+      await refreshQueue();
+    } catch (err) {
+      lastError.set(errMsg(err));
+    }
+  }
+
+  async function clearFinishedTransfers(): Promise<void> {
+    try {
+      await sftpQueueClear();
+      await refreshQueue();
+    } catch (err) {
+      lastError.set(errMsg(err));
+    }
   }
 
   // A transfer held back until the user agrees to replace what is there.
@@ -1794,6 +1874,77 @@ async function uploadExternalEdit(): Promise<void> {
           {view.error === CANCELLED ? 'text-muted' : 'text-status-crit'}"
       >
         {$maskText(view.error)}
+      </div>
+    {/if}
+
+    <!-- Transfer queue panel (issue 293): bounded list of queued/running/finished items. -->
+    {#if queueItems.length > 0}
+      <div class="shrink-0 border-t border-default px-4 py-2 max-sm:px-2 max-[320px]:px-1" aria-label="transfer queue">
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0 truncate text-xs font-medium text-muted">
+            Transfer queue
+            {#if queuePaused}
+              <span class="ml-1 text-faint">pending pool held</span>
+            {/if}
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              class={toolBtn}
+              title={queuePaused ? "Resume this session's pending queue" : "Hold this session's pending queue — the running transfer keeps going"}
+              aria-label={queuePaused ? 'Resume transfer queue' : 'Pause transfer queue'}
+              onclick={() => void toggleQueuePause()}
+            >
+              {queuePaused ? 'Resume queue' : 'Pause queue'}
+              {#if !queuePaused && queueWaitingForSession > 0}
+                <span class="ml-1 tabular-nums text-faint">({queueWaitingForSession})</span>
+              {/if}
+            </button>
+            {#if queueFinishedCount > 0}
+              <button
+                type="button"
+                class={toolBtn}
+                title="Remove finished transfers from the list"
+                aria-label="Clear finished transfers"
+                onclick={() => void clearFinishedTransfers()}
+              >
+                Clear finished
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        <ul class="mt-1.5 space-y-1">
+          {#each queueShown as item (item.id)}
+            <li class="flex min-w-0 items-center gap-2 text-xs">
+              <span class="min-w-0 flex-1 truncate font-mono text-fg" title={item.label}>
+                {item.direction === 'upload' ? 'up' : 'down'} · {item.label}
+              </span>
+              <span class="shrink-0 tabular-nums {item.state === 'failed' || item.state === 'cancelled' ? 'text-status-crit' : 'text-muted'}">
+                {queueStateLabel(item.state)} {item.attempt}/{item.max_attempts}
+              </span>
+              {#if item.last_error}
+                <span class="min-w-0 flex-1 truncate text-status-crit max-md:hidden" title={item.last_error}>
+                  {item.last_error}
+                </span>
+              {/if}
+              {#if item.state === 'cancelled'}
+                <button
+                  type="button"
+                  class={toolBtn}
+                  title={`Retry '${item.label}'`}
+                  aria-label={`Retry transfer ${item.label}`}
+                  onclick={() => void retryQueueItem(item.id)}
+                >
+                  Retry
+                </button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        {#if queueHidden > 0}
+          <div class="mt-1 text-xs text-faint">{queueHidden} more not shown</div>
+        {/if}
       </div>
     {/if}
     </div>
