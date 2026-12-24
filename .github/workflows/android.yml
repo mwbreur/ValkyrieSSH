@@ -545,7 +545,8 @@ jobs:
           cp mobile/android/network/LocalNetworkPermissionTest.kt \
              "$APP/src/test/java/dev/valkyruessh/mobile/LocalNetworkPermissionTest.kt"
           cd crates/valkyriessh-gui/gen/android
-          ./gradlew :app:testDebugUnitTest --no-daemon
+          # Flavor-qualified: arm/universal product flavors make bare testDebugUnitTest ambiguous.
+          ./gradlew :app:testArmDebugUnitTest :app:testUniversalDebugUnitTest --no-daemon
 
       - name: Verify APK dex kept JNI + WorkManager symbols (#255)
         run: |
