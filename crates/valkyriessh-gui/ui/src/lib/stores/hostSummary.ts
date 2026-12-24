@@ -41,6 +41,25 @@ function isBreaching(m: MetricsDto | undefined, thresholds?: HostThresholds): bo
  * - `offline` — anything not connected: failed (§4.1), plus not-yet-probed
  *   (unknown) and connecting, which are not up so they count as offline.
  */
+export type HostState = 'online' | 'alert' | 'offline';
+
+/** The per-host bucket used by both the summary counts and the fleet export, so
+ * the two can never disagree about which state a host is in. */
+export function classifyHost(
+  host: HostDto,
+  statusMap: Map<string, ConnectionStatusDto>,
+  metricMap: Map<string, MetricsDto>,
+  thresholdsMap?: MetricThresholdsMap
+): HostState {
+  if (statusMap.get(host.name)?.kind === 'connected') {
+    // A reachability host never refreshes metrics; a sample left over from
+    // before the switch would pin it in `alert` until the app restarts.
+    const sample = host.monitoring === 'ssh' ? metricMap.get(host.name) : undefined;
+    return isBreaching(sample, thresholdsMap?.[host.name]) ? 'alert' : 'online';
+  }
+  return 'offline';
+}
+
 export function deriveHostSummary(
   hostList: HostDto[],
   statusMap: Map<string, ConnectionStatusDto>,
@@ -51,15 +70,10 @@ export function deriveHostSummary(
   let alert = 0;
   let offline = 0;
   for (const host of hostList) {
-    if (statusMap.get(host.name)?.kind === 'connected') {
-      // A reachability host never refreshes metrics; a sample left over from
-      // before the switch would pin it in `alert` until the app restarts.
-      const sample = host.monitoring === 'ssh' ? metricMap.get(host.name) : undefined;
-      if (isBreaching(sample, thresholdsMap?.[host.name])) alert++;
-      else online++;
-    } else {
-      offline++;
-    }
+    const state = classifyHost(host, statusMap, metricMap, thresholdsMap);
+    if (state === 'online') online++;
+    else if (state === 'alert') alert++;
+    else offline++;
   }
   return { total: hostList.length, online, alert, offline };
 }

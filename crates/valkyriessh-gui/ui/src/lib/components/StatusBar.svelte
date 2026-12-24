@@ -4,11 +4,30 @@
   // (§4.1); colour lives only in the status dots, per the brandbook.
   import { lastError } from '#lib/stores/notifications';
   import { hostSummary } from '#lib/stores/hostSummary';
+  import { hosts } from '#lib/stores/hosts';
+  import { statuses } from '#lib/stores/statuses';
+  import { metrics } from '#lib/stores/metrics';
+  import { metricThresholds } from '#lib/stores/metricThresholds';
+  import { buildFleetRows, fleetToCsv, fleetToJson } from '#lib/fleetExport';
   import { maskText, streamerMode } from '#lib/stores/streamer';
   import { streamerChordLabel } from '#lib/stores/ui';
   import { Icon, StatusDot } from '#lib/theme';
 
   const streamerLabel = 'Streamer mode is on';
+
+  /** Exportable fleet status (issue 296): the live rows serialised and downloaded. */
+  function exportFleet(format: 'csv' | 'json') {
+    const rows = buildFleetRows($hosts, $statuses, $metrics, $metricThresholds);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const text = format === 'csv' ? fleetToCsv(rows) : fleetToJson(rows);
+    const blob = new Blob([text], { type: format === 'csv' ? 'text/csv' : 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `fleet-status-${stamp}.${format}`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 </script>
 
 <footer
@@ -44,5 +63,7 @@
     <span class="flex items-center gap-1.5">
       <StatusDot status="off" label="offline" /><span class="max-[480px]:sr-only">{$hostSummary.offline} offline</span>
     </span>
+    <button class="hover:text-fg" aria-label="Export fleet status as CSV" title="Export fleet status as CSV" on:click={() => exportFleet('csv')}>CSV</button>
+    <button class="hover:text-fg" aria-label="Export fleet status as JSON" title="Export fleet status as JSON" on:click={() => exportFleet('json')}>JSON</button>
   </div>
 </footer>
