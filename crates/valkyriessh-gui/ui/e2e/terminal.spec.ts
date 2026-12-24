@@ -654,3 +654,123 @@ test.describe('on macOS', () => {
     expect(await copied(page)).toEqual([]);
   });
 });
+
+// ── Terminal search (#306) ───────────────────────────────────────────────────────────
+// The find bar (TerminalFind.svelte) drives @xterm/addon-search over the whole buffer,
+// Highlighting is xterm's own decoration layer: every match gets
+// a background span in xterm's decoration-top layer, the selected one a stronger
+// activeMatch colour. Decoration spans are removed on a full viewport rebuild, so
+// the clear-query check resizes once before counting.
+// capped at HIGHLIGHT_LIMIT matches — past that the count reads "N+" and only the
+// current match stays decorated. Coverage below asserts the DOM decorations appear
+// (>=1 highlight), never their exact colours, so the theme palette can move freely.
+
+const FIND_LABEL = 'Find in terminal';
+
+/** A live terminal on web-1 with its streamed prompt rendered. */
+async function openTerminal(page: Page): Promise<void> {
+  await boot(page);
+  await page.getByTitle('Terminal on web-1').click();
+  await expect(page.locator('.xterm-rows')).toContainText('valkyriessh-ready');
+}
+
+/** One match buried in the scrollback and one near the live edge. */
+async function seedNeedles(page: Page): Promise<void> {
+  await sendOutput(page, 1, 'needle-alpha\r\n');
+  await sendOutput(
+    page,
+    1,
+    Array.from({ length: 80 }, (_, i) => `filler ${i}`).join('\r\n') + '\r\n'
+  );
+  await sendOutput(page, 1, 'needle-beta\r\n');
+}
+
+/** Highlighted spans in xterm's decoration-top layer — one per match, all of them. The
+ *  cursor cell inside .xterm-rows also carries a background style, so the selector
+ *  counts row-level backgrounds minus cursor cells — never exact colours. */
+const decoratedCells = (page: Page) =>
+  page.evaluate(
+    () =>
+      document.querySelectorAll('.xterm-rows [style*="background"]:not([class*="cursor"])').length
+  );
+
+test('find highlights matches across output and scrollback, steps through them, and hands the keyboard back', async ({
+  page
+}) => {
+  await openTerminal(page);
+  await seedNeedles(page);
+
+  // The chord opens the bar from the terminal's own key handler; nothing else in the
+  // app claims Ctrl+Shift+F (collapse is Ctrl+B, palette Ctrl+K, streamer Ctrl+Shift+S).
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+Shift+F');
+  const bar = page.getByRole('search');
+  await expect(bar).toBeVisible();
+  const input = bar.getByLabel(FIND_LABEL);
+  await expect(input).toBeFocused();
+
+  // Case-insensitive by default: the lowercase query finds both needles.
+  await input.fill('needle');
+  await expect(bar).toContainText('1 of 2');
+  // The scrollback match is highlighted and scrolled into view.
+  await expect(page.locator('.xterm-rows')).toContainText('needle-alpha');
+  await expect.poll(() => decoratedCells(page)).toBeGreaterThan(0);
+
+  // Keystrokes in the bar never reach the shell, and no backend command is invoked —
+  // searching over the buffer adds no load of its own.
+  expect(await writes(page)).toEqual([]);
+
+  // Step with the button, then wrap forward past the last match with Enter, and back
+  // with Shift+Enter. The keyboard stays in the query throughout.
+  await bar.getByRole('button', { name: 'Next match' }).click();
+  await expect(bar).toContainText('2 of 2');
+  await expect(page.locator('.xterm-rows')).toContainText('needle-beta');
+  await page.keyboard.press('Enter');
+  await expect(bar).toContainText('1 of 2');
+  await page.keyboard.press('Shift+Enter');
+  await expect(bar).toContainText('2 of 2');
+
+  // Match case flips to a strict comparison: the uppercase query then finds nothing.
+  const caseToggle = bar.getByRole('button', { name: 'Match case' });
+  await caseToggle.click();
+  await expect(caseToggle).toHaveAttribute('aria-pressed', 'true');
+  await input.fill('NEEDLE');
+  await expect(bar).toContainText('No results');
+  // Back to the default, the same query matches again.
+  await caseToggle.click();
+  // An empty query drops every highlight. xterm repaints its decoration layer only on
+  // a full viewport rebuild — incremental cell diffs leave disposed spans attached —
+  // so resize once to force that rebuild, then assert nothing is decorated.
+  await input.fill('');
+  await page.setViewportSize({ width: 900, height: 640 });
+  await expect.poll(() => decoratedCells(page)).toBe(0);
+  // Escape closes the bar and returns the keyboard to the terminal.
+  // Escape closes the bar and returns the keyboard to the terminal.
+  await page.keyboard.press('Escape');
+  await expect(bar).toHaveCount(0);
+  await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
+});
+
+test('the find bar fits and works at a narrow phone width', async ({ page }) => {
+  await openTerminal(page);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await seedNeedles(page);
+
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+Shift+F');
+  const bar = page.getByRole('search');
+  await expect(bar).toBeVisible();
+
+  // The bar stays inside the viewport at the narrowest supported width.
+  const box = (await bar.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
+
+  await bar.getByLabel(FIND_LABEL).fill('needle');
+  await expect(bar).toContainText('1 of 2');
+  await bar.getByRole('button', { name: 'Next match' }).click();
+  await expect(bar).toContainText('2 of 2');
+
+  await page.keyboard.press('Escape');
+  await expect(bar).toHaveCount(0);
+});
