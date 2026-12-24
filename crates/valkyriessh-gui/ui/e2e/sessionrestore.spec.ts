@@ -3,10 +3,11 @@ import { expect, test, type Page } from '@playwright/test';
 // Issue #305 restore flow (acceptance: desktop + narrow-mobile coverage). The app runs
 // against the static SPA with Tauri stubbed at __TAURI_INTERNALS__ (§6.4), like the other
 // specs. With persist_sessions on, boot offers recorded hosts as a dismissible "Recent
-// sessions" strip and never reconnects until a host button is pressed; with it off the
-// strip stays absent and recent_sessions is never invoked. The four mobile projects run
-// this spec at 320-430 CSS px: the strip wraps (flex-wrap) and every control keeps its
-// accessible name, which the queries below assert.
+// sessions" strip and never reconnects until a host button is pressed; closing a terminal
+// tab then records its host fire-and-forget. With it off nothing is recorded: no strip,
+// recent_sessions never invoked, record_session never invoked. The phone projects run
+// this spec at 320-430 CSS px alongside mobile-layout.spec.ts: the strip wraps
+// (flex-wrap) and every control keeps its accessible name, which the queries assert.
 const HOSTS = [
   { name: 'web-1', hostname: 'web-1.example.com', user: 'deploy', port: 22, tags: [], source: 'manual', hasKey: true, localForwards: [], tunnelAutostart: false, forwardAgent: false },
   { name: 'db-2', hostname: 'db-2.example.com', user: 'root', port: 22, tags: [], source: 'manual', hasKey: true, localForwards: [], tunnelAutostart: false, forwardAgent: false }
@@ -42,6 +43,9 @@ async function boot(page: Page, persistSessions: boolean): Promise<void> {
             case 'recent_sessions':
               win.__recentCalled = true;
               return Promise.resolve(['web-1', 'db-2']);
+            case 'record_session':
+              ((win.__recorded ??= []) as string[]).push(args.hostName);
+              return Promise.resolve(null);
             case 'terminal_open':
               win.__opened.push(args.hostName);
               return Promise.resolve(1);
@@ -105,4 +109,31 @@ test('flag off: no strip, and the recorded-hosts command is never invoked', asyn
   await expect(page.getByRole('group', { name: 'Recent sessions' })).toHaveCount(0);
   const called = await page.evaluate(() => (window as unknown as Record<string, unknown>).__recentCalled);
   expect(called).toBeUndefined();
+});
+
+test('opt-in record on close: a closed terminal tab records its host', async ({ page }) => {
+  await boot(page, true);
+
+  // Open from the strip, then tear the tab down: the close must remember the host.
+  const strip = page.getByRole('group', { name: 'Recent sessions' });
+  await strip.getByRole('button', { name: 'Open terminal for web-1' }).click();
+  await expect(page.getByRole('button', { name: 'Close web-1' })).toBeVisible();
+  await page.getByRole('button', { name: 'Close web-1' }).click();
+
+  // Fire-and-forget bookkeeping lands even though the close itself already completed.
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as Record<string, unknown>).__recorded))
+    .toContain('web-1');
+});
+
+test('flag off: closing a terminal records nothing', async ({ page }) => {
+  await boot(page, false);
+
+  // With the strip absent, open from the dashboard card's Terminal action instead.
+  await page.getByTitle('Terminal on web-1').click();
+  await expect(page.getByRole('button', { name: 'web-1 · terminal', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close web-1' }).click();
+
+  const recorded = await page.evaluate(() => (window as unknown as Record<string, unknown>).__recorded);
+  expect(recorded).toBeUndefined();
 });

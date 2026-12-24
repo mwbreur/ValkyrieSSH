@@ -5,9 +5,10 @@ import { defineConfig, devices } from '@playwright/test';
 // off-runtime, so flows exercise the localStorage-mirrored persistence; the single
 // bundle-level launch smoke (tauri-driver) is reserved for Stage 5.
 
-// #167 phone-first coverage: the supported phone widths in portrait CSS px. Each
-// runs only the mobile-layout spec (testMatch), which asserts no horizontal document
-// overflow and reachability of every screen at whatever viewport the project sets.
+// #167 phone-first coverage: the supported phone widths in portrait CSS px. The
+// phone-width projects run mobile-layout.spec.ts (no horizontal document overflow,
+// reachability of every screen) plus the #305 restore spec — its strip wraps and
+// keeps accessible control names at narrow widths, asserted below md breakpoint.
 const PHONE_VIEWPORTS = [
   { name: 'mobile-320', width: 320, height: 640 },
   // Issue #167 acceptance viewport: iPhone SE-class 375x667.
@@ -43,7 +44,7 @@ export default defineConfig({
     },
     ...PHONE_VIEWPORTS.map((v) => ({
       name: v.name,
-      testMatch: '**/mobile-layout.spec.ts',
+      testMatch: '**/(mobile-layout|sessionrestore).spec.ts',
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: v.width, height: v.height },
