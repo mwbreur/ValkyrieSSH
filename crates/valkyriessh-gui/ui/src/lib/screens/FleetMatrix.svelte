@@ -13,13 +13,16 @@
   import type { FleetReportDto } from '#lib/bindings';
   import {
     DASH,
+    UNASSIGNED_GROUP,
     fleetCounts,
     formatMetric,
+    groupHealth,
     hostStateToStatus,
     hostsInScope,
     scopeSummary,
     stateLabel,
     toRows,
+    worstState,
   } from './fleet';
 
   let report = $state<FleetReportDto | null>(null);
@@ -27,10 +30,26 @@
   let error = $state<string | null>(null);
   /** Index of the drilled-down row within the last report; null = pane closed. */
   let detailIndex = $state<number | null>(null);
+  /** Selected group bucket label for the drill-down filter; null = show every row. */
+  let groupFilter = $state<string | null>(null);
 
   const rows = $derived(report ? toRows(report) : []);
   const counts = $derived(report ? fleetCounts(report) : null);
   const inScope = $derived(hostsInScope($hosts, $dashboardView.tagFilter));
+  /** Host name -> group label from the hosts store (issue 307 field), first entry wins
+ *   per name — the same resolution the backend uses when opening a host by name. */
+  const groupByName = $derived.by(() => {
+    const map = new Map<string, string | null>();
+    for (const h of $hosts) if (!map.has(h.name)) map.set(h.name, h.group ?? null);
+    return map;
+  });
+  const groups = $derived(report ? groupHealth(report.results, groupByName) : []);
+  /** Chips appear only when at least one named group exists — the global counts row
+ *   stays as-is when the fleet has no groups to show. */
+  const hasNamedGroups = $derived(groups.some((g) => g.label !== UNASSIGNED_GROUP));
+  const visibleRows = $derived(
+    groupFilter === null ? rows : (groups.find((g) => g.label === groupFilter)?.rows ?? [])
+  );
   const detail = $derived(
     report !== null && detailIndex !== null ? (report.results[detailIndex] ?? null) : null
   );
@@ -41,6 +60,7 @@
     try {
       report = await fleetScanRun($dashboardView.tagFilter);
       detailIndex = null;
+      groupFilter = null;
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -54,6 +74,12 @@
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
+  }
+
+  /** Chip click filters to that group's members; the same click shows all rows again. */
+  function toggleGroup(label: string): void {
+    groupFilter = groupFilter === label ? null : label;
+    detailIndex = null;
   }
 </script>
 
@@ -103,6 +129,32 @@
     </div>
   {/if}
 
+  {#if counts !== null && hasNamedGroups}
+    <!-- Group drill-down chips (issue 296 slice): one per bucket, dot = the group's worst
+         state. Clicking filters the matrix to that group; clicking again shows all. -->
+    <div class="flex flex-wrap items-center gap-2" role="group" aria-label="Group health drill-down">
+      {#each groups as g (g.label)}
+        {@const worst = worstState(g.rows)}
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {groupFilter === g.label
+            ? 'bg-surface-inset'
+            : 'text-muted'}"
+          aria-pressed={groupFilter === g.label}
+          aria-label={`Group ${g.label}: ${g.rows.length} host${g.rows.length === 1 ? '' : 's'}`}
+          title={`Filter the matrix to group ${g.label}`}
+          onclick={() => toggleGroup(g.label)}
+        >
+          {#if worst !== null}
+            <StatusDot status={hostStateToStatus(worst)} size={7} label={`${g.label} worst: ${stateLabel(worst)}`} />
+          {/if}
+          <span class="max-w-[10rem] truncate">{g.label}</span>
+          <span class="tabular-nums text-muted">{g.rows.length}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   {#if report === null && !running}
     <p class="text-sm text-muted">
       No scan yet. Run one to probe every host in scope — a degraded host shows {DASH} per
@@ -124,11 +176,11 @@
           </tr>
         </thead>
         <tbody>
-          {#each rows as row, i (row.name)}
+          {#each visibleRows as row (row.name)}
             <tr
               class="cursor-pointer border-b border-default last:border-b-0 hover:bg-surface-inset"
-              class:bg-surface-inset={detailIndex === i}
-              onclick={() => (detailIndex = i)}
+              class:bg-surface-inset={detail !== null && detail.name === row.name}
+              onclick={() => (detailIndex = rows.findIndex((r) => r.name === row.name))}
             >
               <td class="max-w-[14rem] truncate px-3 py-2 font-medium">{row.name}</td>
               <td class="px-3 py-2">
@@ -148,14 +200,13 @@
 
     <!-- Phones: one card per host, ~44px touch targets (issue 167). -->
     <ul class="flex flex-col gap-2 sm:hidden">
-      {#each rows as row, i (row.name)}
+      {#each visibleRows as row (row.name)}
         <li>
           <button
             type="button"
-            class="flex min-h-11 w-full items-center gap-3 rounded-lg border border-default bg-surface px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {detailIndex === i
-              ? 'bg-surface-inset'
-              : ''}"
-            onclick={() => (detailIndex = i)}
+            class="flex min-h-11 w-full items-center gap-3 rounded-lg border border-default bg-surface px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            class:bg-surface-inset={detail !== null && detail.name === row.name}
+            onclick={() => (detailIndex = rows.findIndex((r) => r.name === row.name))}
           >
             <StatusDot status={row.status} size={8} label="{row.name}: {row.state}" />
             <span class="min-w-0 flex-1 truncate text-sm font-medium">{row.name}</span>

@@ -124,3 +124,64 @@ export function hostsInScope<T extends { tags: string[] }>(
 export function scopeSummary(hostCount: number): string {
   return `Scan ${hostCount} host${hostCount === 1 ? '' : 's'}`;
 }
+
+/** Fallback bucket label (#296 slice), mirroring serverCard.groupByLabel's convention:
+ *  a host whose group label is missing, null or whitespace-only lands here. */
+export const UNASSIGNED_GROUP = 'Unassigned';
+
+/** One group bucket of the fleet drill-down (issue 296): the trimmed group label and
+ *  its rows. Rows keep request order — the same rule groupByLabel keeps inside a
+ *  section. */
+export interface GroupBucket {
+  label: string;
+  rows: FleetRow[];
+}
+
+/** Bucket scan results by the host's trimmed group label, so the matrix can show
+ *  per-group health chips and filter down to a group's members. Names unknown to
+ *  the map (not saved, or saved without a group) fall into the trailing
+ *  "Unassigned" bucket; buckets sort case-insensitively with Unassigned last —
+ *  serverCard.groupByLabel's ordering convention. */
+export function groupHealth(
+  results: HostResultDto[],
+  nameToGroup: ReadonlyMap<string, string | null | undefined>
+): GroupBucket[] {
+  const buckets = new Map<string, FleetRow[]>();
+  for (const r of results) {
+    const label = nameToGroup.get(r.name)?.trim() || UNASSIGNED_GROUP;
+    const bucket = buckets.get(label);
+    if (bucket) bucket.push(toRow(r));
+    else buckets.set(label, [toRow(r)]);
+  }
+  return [...buckets]
+    .map(([label, rows]) => ({ label, rows }))
+    .sort((a, b) => bucketOrder(a.label, b.label));
+}
+
+function bucketOrder(a: string, b: string): number {
+  if (a === UNASSIGNED_GROUP || b === UNASSIGNED_GROUP) {
+    return a === b ? 0 : a === UNASSIGNED_GROUP ? 1 : -1;
+  }
+  const la = a.toLowerCase();
+  const lb = b.toLowerCase();
+  return la < lb ? -1 : la > lb ? 1 : 0;
+}
+
+/** Severity rank so the chip's dot shows the group's worst core state — an
+ *  unreachable host outranks a critical one, both outrank warnings. */
+const STATE_SEVERITY: Record<HostStateDto, number> = {
+  cancelled: 0,
+  healthy: 1,
+  warning: 2,
+  critical: 3,
+  unreachable: 4
+};
+
+/** The worst state among bucket rows, or null for an empty bucket. */
+export function worstState(rows: FleetRow[]): HostStateDto | null {
+  let worst: HostStateDto | null = null;
+  for (const r of rows) {
+    if (worst === null || STATE_SEVERITY[r.state] > STATE_SEVERITY[worst]) worst = r.state;
+  }
+  return worst;
+}

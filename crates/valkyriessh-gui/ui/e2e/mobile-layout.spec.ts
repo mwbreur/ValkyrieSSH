@@ -299,3 +299,89 @@ test('terminal: renders in the phone viewport; nothing overflows', async ({ page
   await expect(page.locator('.xterm')).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });
+
+test('fleet drill-down: group chips wrap and filter at phone widths; nothing overflows', async ({
+  page
+}) => {
+  // Issue 296 slice on the narrow-mobile acceptance viewport: the chip row wraps
+  // instead of overflowing, a chip click narrows the card list to that group's
+  // members, and the counts row keeps its screen-reader labels.
+  await page.addInitScript(() => {
+    let cbid = 0;
+    const win = window;
+    const listeners = {};
+    win.__TAURI_INTERNALS__ = {
+      metadata: {
+        currentWindow: { label: 'main' },
+        currentWebview: { label: 'main', windowLabel: 'main' }
+      },
+      invoke: (cmd, args) => {
+        if (cmd === 'list_hosts') {
+          const mk = (name, group) => ({
+            name,
+            hostname: `${name}.example.com`,
+            user: 'deploy',
+            port: 22,
+            tags: [],
+            group,
+            source: 'manual',
+            hasKey: true,
+            localForwards: [],
+            tunnelAutostart: false,
+            forwardAgent: false
+          });
+          return Promise.resolve([mk('web-1', 'web'), mk('db-1', 'db')]);
+        }
+        if (cmd === 'fleet_scan_run') {
+          return Promise.resolve({
+            elapsedMs: 900,
+            results: [
+              { name: 'web-1', state: 'healthy', snapshot: null, error: null },
+              { name: 'db-1', state: 'unreachable', snapshot: null, error: 'refused' },
+              // Unknown to the store — trailing Unassigned bucket.
+              { name: 'ghost', state: 'cancelled', snapshot: null, error: null }
+            ]
+          });
+        }
+        if (cmd === 'reload_hosts') return Promise.resolve(null);
+        if (cmd === 'load_general_config') return Promise.resolve({ persistSessions: false });
+        if (cmd === 'recent_sessions') return Promise.resolve(['web-1']);
+        if (cmd === 'plugin:event|listen') {
+          const { event, handler } = args;
+          (listeners[event] ||= []).push(handler);
+          return Promise.resolve(cbid);
+        }
+        return Promise.resolve(null);
+      },
+      transformCallback: (cb) => {
+        const id = ++cbid;
+        win['__cb' + id] = cb;
+        return id;
+      },
+      unregisterCallback: (id) => {
+        delete win['__cb' + id];
+      }
+    };
+  });
+  await page.goto('/');
+  await expect(page.getByText('web-1', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Fleet' }).click();
+  await expect(page.getByRole('heading', { name: 'Fleet' })).toBeVisible();
+  await page.getByRole('button', { name: 'Scan 2 hosts' }).click();
+
+  const fleet = page.getByRole('region', { name: 'Fleet' });
+  // The counts row keeps its accessible labels next to the new chips.
+  await expect(fleet.getByRole('img', { name: 'healthy count' })).toBeVisible();
+  const webChip = fleet.getByRole('button', { name: 'Group web: 1 host' });
+  await expect(webChip).toBeVisible();
+  await expect(fleet.getByRole('button', { name: 'Group Unassigned: 1 host' })).toBeVisible();
+
+  // Filtering to one group leaves only its member card visible.
+  await webChip.click();
+  await expect(fleet.getByText('web-1', { exact: true })).toBeVisible();
+  await expect(fleet.getByText('db-1')).toHaveCount(0);
+  await expect(fleet.getByText('ghost')).toHaveCount(0);
+  await webChip.click();
+  await expect(fleet.getByText('db-1')).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});
