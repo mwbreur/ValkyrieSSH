@@ -1,5 +1,6 @@
 import { writable } from "svelte/store";
 import type { FileEntryDto, TransferProgressDto } from "#lib/bindings";
+import { rollingRate, RATE_SAMPLE_CAP, type RateSample } from "#lib/throughput";
 
 // Per-session SFTP state for the dual-pane browser (tech-gui.md §3.2, §3.5), keyed by
 // the backend public session id — the same id the `sftp-*` events carry, so the router
@@ -31,6 +32,9 @@ interface Transfer {
   bytesTotal: number;
   filesDone: number;
   filesTotal: number;
+  /** Recent (time, bytes) ticks for the rolling throughput display (#293 AC4);
+ *  absent on hand-built fixtures — a missing buffer simply has no rate signal. */
+  samples?: RateSample[];
 }
 
 /** A file preview (a remote `file-preview` event, or a local read) shown in a modal. */
@@ -241,6 +245,7 @@ export function mergeRefresh(
 export function applyProgress(
   session: SftpSession,
   p: TransferProgressDto,
+  nowMs: number = Date.now(),
 ): SftpSession {
   const front = session.pending[0];
 
@@ -265,6 +270,12 @@ export function applyProgress(
       bytesTotal: p.bytesTotal,
       filesDone: p.filesDone,
       filesTotal: p.filesTotal,
+      samples: [
+        ...(session.transfer && session.transfer.transferId === p.transferId
+          ? session.transfer.samples ?? []
+          : []),
+        { tsMs: nowMs, bytesDone: p.bytesDone },
+      ].slice(-RATE_SAMPLE_CAP),
     },
   };
 }
@@ -286,6 +297,9 @@ export interface TransferDisplay {
   filesDone: number;
   filesTotal: number;
   preparing: boolean;
+  /** Moving bytes/sec over recent ticks (#293 AC4); undefined while preparing,
+ *  for deletes (item counts, not bytes) and when there is no signal. */
+  bytesPerSec?: number;
 }
 
 export function transferState(
@@ -299,6 +313,7 @@ export function transferState(
       done: t.bytesDone,
       total: t.bytesTotal,
       preparing: false,
+      bytesPerSec: t.kind === "delete" ? undefined : rollingRate(t.samples),
     };
   }
   const front = session.pending[0];

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { get } from "svelte/store";
 import type { FileEntryDto } from "#lib/bindings";
+import { RATE_SAMPLE_CAP } from "#lib/throughput";
 import {
   sftp,
   newSession,
@@ -178,7 +179,7 @@ describe('sftp reducers', () => {
       bytesTotal: 100,
       filesDone: 1,
       filesTotal: 1,
-    });
+    }, 1000);
 
     expect(next.transfer).toEqual({
       transferId: 9,
@@ -190,7 +191,86 @@ describe('sftp reducers', () => {
       bytesTotal: 100,
       filesDone: 1,
       filesTotal: 1,
+      samples: [{ tsMs: 1000, bytesDone: 50 }],
     });
+  });
+
+  it("applyProgress accumulates rate samples across ticks and caps the buffer", () => {
+    const s: SftpSession = {
+      ...newSession("web-1"),
+     pending: [{ kind: "upload", name: "a.txt", refresh: "remote" }],
+    };
+    let next = s;
+    for (let i = 0; i < RATE_SAMPLE_CAP + 2; i += 1) {
+      next = applyProgress(next, {
+        sessionId: 1,
+        transferId: 9,
+        rootName: "folder",
+        currentFile: "a.txt",
+        stage: "transferring",
+        bytesDone: i * 10,
+        bytesTotal: 1000,
+        filesDone: 1,
+        filesTotal: 1,
+      }, i * 100);
+    }
+    const samples = next.transfer?.samples ?? [];
+    expect(samples).toHaveLength(RATE_SAMPLE_CAP);
+    expect(samples[samples.length - 1]).toEqual({
+      tsMs: (RATE_SAMPLE_CAP + 1) * 100,
+      bytesDone: (RATE_SAMPLE_CAP + 1) * 10,
+    });
+  });
+
+  it("a tick for a new transfer id starts fresh samples", () => {
+    const s: SftpSession = {
+      ...newSession("web-1"),
+      pending: [
+        { kind: "upload", name: "A", refresh: "remote" },
+        { kind: "upload", name: "B", refresh: "remote" },
+      ],
+    };
+    let next = applyProgress(s, {
+      sessionId: 1, transferId: 1, rootName: "folder", currentFile: "A",
+      stage: "transferring", bytesDone: 5, bytesTotal: 10, filesDone: 1, filesTotal: 2,
+    }, 0);
+    next = applyOpDone(next, true);
+    next = applyProgress(next, {
+      sessionId: 1, transferId: 2, rootName: "folder", currentFile: "B",
+      stage: "transferring", bytesDone: 10, bytesTotal: 10, filesDone: 2, filesTotal: 2,
+    }, 1000);
+    expect(next.transfer?.samples).toEqual([{ tsMs: 1000, bytesDone: 10 }]);
+  });
+
+  it("transferState exposes the rolling rate for byte transfers only", () => {
+    const s: SftpSession = {
+      ...newSession("web-1"),
+      pending: [{ kind: "upload", name: "a.txt", refresh: "remote" }],
+    };
+    let next = applyProgress(s, {
+      sessionId: 1, transferId: 9, rootName: "folder", currentFile: "a.txt",
+      stage: "transferring", bytesDone: 0, bytesTotal: 1000, filesDone: 1, filesTotal: 1,
+    }, 0);
+    next = applyProgress(next, {
+      sessionId: 1, transferId: 9, rootName: "folder", currentFile: "a.txt",
+      stage: "transferring", bytesDone: 1000, bytesTotal: 1000, filesDone: 1, filesTotal: 1,
+    }, 2000);
+    expect(transferState(next)?.bytesPerSec).toBe(500);
+
+    const del = applyProgress(
+      { ...newSession("web-1"), pending: [{ kind: "delete", name: "logs", refresh: "remote" }] },
+      {
+        sessionId: 1, transferId: 12, rootName: "logs", currentFile: "old.log",
+        stage: "transferring", bytesDone: 0, bytesTotal: 10, filesDone: 0, filesTotal: 10,
+      }, 0,
+    );
+    const del2 = applyProgress(del, {
+      sessionId: 1, transferId: 12, rootName: "logs", currentFile: "old.log",
+      stage: "transferring", bytesDone: 3, bytesTotal: 10, filesDone: 3, filesTotal: 10,
+    }, 1000);
+    expect(transferState(del2)?.bytesPerSec).toBeUndefined();
+
+    expect(transferState({ ...newSession("web-1"), pending: [{ kind: "upload", name: "a.txt", refresh: "remote" }] })?.bytesPerSec).toBeUndefined();
   });
 
   it("applyProgress accepts delete progress and exposes item counts", () => {
