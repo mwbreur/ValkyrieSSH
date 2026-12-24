@@ -414,6 +414,17 @@ async sftpHistoryList() : Promise<Result<SftpHistoryRecordDto[], string>> {
 }
 },
 /**
+ * Re-check one journaled transfer's checksum against its recorded baseline.
+ */
+async sftpHistoryRecheck(sessionId: number, itemId: number) : Promise<Result<HistoryRecheckDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_history_recheck", { sessionId, itemId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
  * in its session's pending pool, where `activate_next` picks it up again.
  */
@@ -2242,7 +2253,31 @@ integrity: string;
 /**
  * Byte count when [`integrity`] is `verified`, else null.
  */
-verified_bytes: number | null }
+verified_bytes: number | null; 
+/**
+ * SHA-256 of the local side at journal time, else null (too large, or hashing failed).
+ */
+checksum: string | null }
+/**
+ * One checksum re-check verdict (#293 tier): re-hash the local side now and
+ * compare against the baseline recorded at journal time. `match` = untouched
+ * since journaling, `mismatch` = changed after the transfer, `absent` = cannot
+ * be hashed now, `no-baseline` = nothing was ever recorded. Read-only; never
+ * touches the network or a session.
+ */
+export type HistoryRecheckDto = { 
+/**
+ * `match` | `mismatch` | `absent` | `no-baseline`.
+ */
+verdict: string; 
+/**
+ * Freshly computed SHA-256 of the local side now, else null.
+ */
+digest: string | null; 
+/**
+ * The checksum recorded at journal time, else null.
+ */
+stored: string | null }
 /**
  * A mutating SFTP op (upload/download/mkdir/rename/delete) finished (tech-gui.md
  * §4.3). The core's `Result<(), String>` is flattened to `ok` + an optional `error`;

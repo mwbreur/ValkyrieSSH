@@ -79,5 +79,10 @@ export const zhCN: Partial<Record<MessageKey, string>> = {
   'history.state.cancelled': '已取消',
   'history.badge.verified': '已验证',
   'history.badge.unavailable': '不可用',
-  'history.badge.failed': '失败'
+  'history.badge.failed': '失败',
+  'history.recheck': '重新校验',
+  'history.verdict.match': '未变化',
+  'history.verdict.mismatch': '已变化',
+  'history.verdict.absent': '文件缺失',
+  'history.verdict.no-baseline': '无基线'
 };

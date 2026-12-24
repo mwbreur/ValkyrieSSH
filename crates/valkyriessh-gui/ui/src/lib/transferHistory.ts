@@ -38,3 +38,28 @@ export function historyHiddenCount(
   if (!Array.isArray(rows)) return 0;
   return Math.max(0, rows.length - limit);
 }
+
+/** The re-check verdict as the panel words it (#293 checksum tier): untouched
+ *  (`match`), changed since journaling (`mismatch`), gone now (`absent`) or
+ *  never baselined. Anything unrecognised degrades to `no-baseline` — a
+ *  verdict we cannot read is never a clean pass. */
+export type RecheckVerdict = 'match' | 'mismatch' | 'absent' | 'no-baseline';
+
+export function recheckVerdict(verdict: string): RecheckVerdict {
+  if (verdict === 'match') return 'match';
+  if (verdict === 'mismatch') return 'mismatch';
+  if (verdict === 'absent') return 'absent';
+  return 'no-baseline';
+}
+
+/** Short digest for a history row: the first `len` hex chars, ellipsised when
+ *  longer. Non-hex input degrades to null — never a pretty guess. */
+export function checksumDigest(
+  checksum: string | null | undefined,
+  len: number = 12
+): string | null {
+  if (typeof checksum !== 'string') return null;
+  const s = checksum.trim().toLowerCase();
+  if (!/^[0-9a-f]+$/.test(s)) return null;
+  return s.length > len ? `${s.slice(0, len)}…` : s;
+}

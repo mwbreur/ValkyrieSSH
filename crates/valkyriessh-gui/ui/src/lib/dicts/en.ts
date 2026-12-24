@@ -81,5 +81,10 @@ export const en = {
   'history.state.cancelled': 'Cancelled',
   'history.badge.verified': 'Verified',
   'history.badge.unavailable': 'Unavailable',
-  'history.badge.failed': 'Failed'
+  'history.badge.failed': 'Failed',
+  'history.recheck': 'Re-check',
+  'history.verdict.match': 'Unchanged',
+  'history.verdict.mismatch': 'Changed',
+  'history.verdict.absent': 'File gone',
+  'history.verdict.no-baseline': 'No baseline'
 } as const;
