@@ -250,7 +250,9 @@ test('settings: reachable from the collapsed rail; nothing overflows', async ({ 
 
 test('fleet: reachable from the collapsed rail; nothing overflows', async ({ page }) => {
   await bootDashboard(page);
-  await page.getByRole('button', { name: 'Fleet' }).click();
+  // exact: the status-bar CSV/JSON export buttons also contain "fleet" in their
+  // accessible names — a loose match is a strict-mode violation (issue 296 slice).
+  await page.getByRole('button', { name: 'Fleet', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Fleet' })).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });
@@ -365,7 +367,7 @@ test('fleet drill-down: group chips wrap and filter at phone widths; nothing ove
   });
   await page.goto('/');
   await expect(page.getByText('web-1', { exact: true }).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Fleet' }).click();
+  await page.getByRole('button', { name: 'Fleet', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Fleet' })).toBeVisible();
   await page.getByRole('button', { name: 'Scan 2 hosts' }).click();
 
@@ -378,10 +380,14 @@ test('fleet drill-down: group chips wrap and filter at phone widths; nothing ove
 
   // Filtering to one group leaves only its member card visible.
   await webChip.click();
-  await expect(fleet.getByText('web-1', { exact: true })).toBeVisible();
+  // Card-list scoped: the CSS-hidden desktop table also holds a web-1 node, so a
+  // bare getByText matches both and trips strict mode at any viewport.
+  const webCard = fleet.locator('ul li button', { hasText: 'web-1' });
+  await expect(webCard).toHaveCount(1);
+  await expect(webCard.first()).toBeVisible();
   await expect(fleet.getByText('db-1')).toHaveCount(0);
   await expect(fleet.getByText('ghost')).toHaveCount(0);
   await webChip.click();
-  await expect(fleet.getByText('db-1')).toBeVisible();
+  await expect(fleet.locator('ul li button', { hasText: 'db-1' })).toHaveCount(1);
   await expectNoHorizontalOverflow(page);
 });
