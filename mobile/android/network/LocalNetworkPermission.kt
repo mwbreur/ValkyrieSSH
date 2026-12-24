@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
@@ -185,7 +186,9 @@ object LocalNetworkPermission {
     private fun openAppDetailsSettings(activity: Activity) {
         try {
             activity.startActivity(
-                Intent(Intent.ACTION_APP_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)),
+                // ACTION_APP_DETAILS_SETTINGS is API 24+; the classic action opens
+                // the same App-Info screen on every SDK level.
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)),
             )
         } catch (e: Exception) {
             // OEMs vary on settings intents; the copy toast still tells the user where to go.
