@@ -20,9 +20,14 @@ const HOST = {
   forwardAgent: false
 };
 
-async function bootDashboard(page: Page, persist = false): Promise<void> {
+// `hosts` seeds the fleet; #304's maintenance coverage passes a flagged + plain pair.
+async function bootDashboard(
+  page: Page,
+  persist = false,
+  hosts: Array<Record<string, unknown>> = [HOST]
+): Promise<void> {
   await page.addInitScript(
-    ({ host, persist }) => {
+    ({ persist, hosts }) => {
       let cbid = 0;
       const win = window;
       const listeners = {};
@@ -32,7 +37,7 @@ async function bootDashboard(page: Page, persist = false): Promise<void> {
           currentWebview: { label: 'main', windowLabel: 'main' }
         },
         invoke: (cmd, args) => {
-          if (cmd === 'list_hosts') return Promise.resolve([host]);
+          if (cmd === 'list_hosts') return Promise.resolve([...hosts]);
           if (cmd === 'reload_hosts') return Promise.resolve(null);
           if (cmd === 'load_general_config') return Promise.resolve({ persistSessions: persist });
           if (cmd === 'recent_sessions') return Promise.resolve(['web-1']);
@@ -47,7 +52,7 @@ async function bootDashboard(page: Page, persist = false): Promise<void> {
         unregisterCallback: (id) => { delete win['__cb' + id]; }
       };
     },
-    { host: HOST, persist }
+    { persist, hosts }
   );
   await page.goto('/');
   await expect(page.getByText('web-1', { exact: true }).first()).toBeVisible();
@@ -199,6 +204,30 @@ test('dashboard: a fresh phone install opens auto-collapsed, nothing overflows',
   // so the header affordance already reads "Expand".
   await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+});
+
+test('maintenance (#304): badge, banner count and Maintenance only filter on a phone width', async ({
+  page
+}) => {
+  await bootDashboard(page, false, [
+    { ...HOST, name: 'web-1', maintenance: true },
+    { ...HOST, name: 'db-2', hostname: 'db-2.example.com' }
+  ]);
+  // One badge on the flagged card; the banner counts it in the singular form.
+  await expect(page.getByText('MAINT', { exact: true })).toHaveCount(1);
+  await expect(page.getByRole('status', { hasText: 'under maintenance' })).toContainText(
+    '1 host under maintenance'
+  );
+  // The filter keeps only flagged hosts; the document still never overflows (#167).
+  await page.getByRole('button', { name: 'View options' }).click();
+  const toggle = page
+    .getByRole('dialog', { name: 'View options' })
+    .getByRole('switch', { name: 'Maintenance only' });
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await toggle.click();
+  await expect(page.getByText('db-2', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('web-1', { exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });
 
