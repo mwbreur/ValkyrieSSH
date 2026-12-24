@@ -2,13 +2,16 @@ import { describe, expect, it } from 'vitest';
 import type { FleetReportDto, HealthSnapshotDto, HostResultDto } from '#lib/bindings';
 import {
   DASH,
+  UNASSIGNED_GROUP,
   fleetCounts,
   formatMetric,
+  groupHealth,
   hostStateToStatus,
   hostsInScope,
   scopeSummary,
   stateLabel,
   toRows,
+  worstState,
 } from './fleet';
 
 function snapshot(over: Partial<HealthSnapshotDto> = {}): HealthSnapshotDto {
@@ -163,5 +166,92 @@ describe('metric formatting + state vocabulary', () => {
     expect(stateLabel('critical')).toBe('crit');
     expect(stateLabel('unreachable')).toBe('down');
     expect(stateLabel('cancelled')).toBe('cancelled');
+  });
+});
+
+describe('group health drill-down (issue 296 slice)', () => {
+  function groups(pairs: Array<[string, string | null | undefined]>): Map<string, string | null | undefined> {
+    return new Map(pairs);
+  }
+
+  it('buckets by the trimmed group label; rows keep request order inside a bucket', () => {
+    const buckets = groupHealth(
+      [
+        result({ name: 'b1', state: 'healthy' }),
+        result({ name: 'a1', state: 'warning' }),
+        result({ name: 'b2', state: 'critical' }),
+      ],
+      groups([
+        ['b1', 'beta'],
+        ['a1', 'alpha'],
+        ['b2', ' beta ']
+      ])
+    );
+    // Labels sort case-insensitively (groupByLabel convention); the trimmed
+    // ' beta ' joins 'beta'; request order survives inside each bucket.
+    expect(buckets.map((g) => g.label)).toEqual(['alpha', 'beta']);
+    expect(buckets[1].rows.map((r) => r.name)).toEqual(['b1', 'b2']);
+  });
+
+  it('bucket totals sum to fleetCounts, state for state', () => {
+    const rep = report([
+      result({ name: 'h1', state: 'healthy' }),
+      result({ name: 'w1', state: 'warning' }),
+      result({ name: 'c1', state: 'critical' }),
+      result({ name: 'u1', state: 'unreachable', error: 'refused' }),
+      result({ name: 'x1', state: 'cancelled' }),
+      result({ name: 'h2', state: 'healthy' }),
+    ]);
+    const buckets = groupHealth(rep.results, groups([['h1', 'ops'], ['w1', 'ops']]));
+    const counts = fleetCounts(rep);
+    let total = 0;
+    const tally = { healthy: 0, warning: 0, critical: 0, unreachable: 0, cancelled: 0 };
+    for (const g of buckets) {
+      total += g.rows.length;
+      for (const r of g.rows) tally[r.state] += 1;
+    }
+    expect(total).toBe(counts.total);
+    expect(tally.healthy).toBe(counts.healthy);
+    expect(tally.warning).toBe(counts.warning);
+    expect(tally.critical).toBe(counts.critical);
+    expect(tally.unreachable).toBe(counts.unreachable);
+    expect(tally.cancelled).toBe(counts.cancelled);
+  });
+
+  it('names missing from the store — and blank labels — fall into Unassigned, trailing', () => {
+    const buckets = groupHealth(
+      [
+        result({ name: 'ghost', state: 'unreachable' }),
+        result({ name: 'known', state: 'healthy' }),
+        result({ name: 'blank', state: 'warning' })
+      ],
+      groups([
+        ['known', 'web'],
+        ['blank', '   ']
+      ])
+    );
+    // 'ghost' is not in the map at all; 'blank' trims to empty. Both land in the
+    // trailing Unassigned bucket, request order kept.
+    expect(buckets.map((g) => g.label)).toEqual(['web', UNASSIGNED_GROUP]);
+    expect(buckets[1].rows.map((r) => r.name)).toEqual(['ghost', 'blank']);
+  });
+
+  it('an empty report buckets to nothing; the chip row stays away', () => {
+    expect(groupHealth([], groups([['a', 'ops']]))).toEqual([]);
+  });
+
+  it('the chip dot shows the group worst state: unreachable outranks critical', () => {
+    const buckets = groupHealth(
+      [
+        result({ name: 'c', state: 'critical' }),
+        result({ name: 'u', state: 'unreachable', error: 'timeout' })
+      ],
+      groups([['c', 'g'], ['u', 'g']])
+    );
+    expect(worstState(buckets[0].rows)).toBe('unreachable');
+    // A healthy-only group reads healthy; an empty bucket has no state at all.
+    const ok = groupHealth([result({ name: 'h', state: 'healthy' })], groups([['h', 'g']]));
+    expect(worstState(ok[0].rows)).toBe('healthy');
+    expect(worstState([])).toBeNull();
   });
 });
