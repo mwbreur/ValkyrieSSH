@@ -70,5 +70,16 @@ export const en = {
   'settings.checkOnStartup': 'Check for updates on startup',
   'settings.manualCheck': 'Manual check',
   'settings.about': 'About',
-  'settings.version': 'Version'
+  'settings.version': 'Version',
+
+  // SFTP transfer history panel (issue 293)
+  'history.title': 'Transfer history',
+  'history.empty': 'No transfers recorded yet.',
+  'history.upload': 'Upload',
+  'history.download': 'Download',
+  'history.state.done': 'Done',
+  'history.state.cancelled': 'Cancelled',
+  'history.badge.verified': 'Verified',
+  'history.badge.unavailable': 'Unavailable',
+  'history.badge.failed': 'Failed'
 } as const;

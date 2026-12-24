@@ -12,7 +12,7 @@
   import Modal from '#lib/components/Modal.svelte';
   import Select from '#lib/components/Select.svelte';
   import SftpPane from './SftpPane.svelte';
-  import type { FileEntryDto, TransferQueueItemDto } from '#lib/bindings';
+  import type { FileEntryDto, SftpHistoryRecordDto, TransferQueueItemDto } from '#lib/bindings';
   import { sessions, type Session } from '#lib/stores/sessions';
   import {
     sftp,
@@ -50,6 +50,7 @@
     sftpQueuePause,
     sftpQueueResume,
     sftpQueuePaused,
+    sftpHistoryList,
     listLocalDir,
     localDelete,
     localMkdir,
@@ -65,6 +66,14 @@
     sftpStatTempFile
   } from '#lib/ipc/commands';
   import { decidePoll, POLL_INTERVAL_MS, type EditorTempStat } from '#lib/externalEditPoll';
+  import { t } from '#lib/i18n';
+  import {
+    formatHistoryRows,
+    historyHiddenCount,
+    integrityBadge,
+    HISTORY_LIMIT,
+    type IntegrityBadge
+  } from '#lib/transferHistory';
 
   import FileEditor from './FileEditor.svelte';
   import SftpSyncModal from './SftpSyncModal.svelte';
@@ -72,6 +81,7 @@
   import { generalConfigStore } from '#lib/stores/generalConfig';
 
   let { session, active }: { session: Session; active: boolean } = $props();
+  const tr = $derived($t);
 
   let backendId = $state<number | undefined>(undefined);
   let openError = $state<string | undefined>(undefined);
@@ -481,6 +491,7 @@
       void refreshLocal(home);
       refreshRemote('/');
       void refreshQueue();
+      void refreshHistory();
     })();
   });
 
@@ -681,7 +692,10 @@ async function preview(side: PaneSide, entry: FileEntryDto): Promise<void> {
     const tick = view?.queueTick ?? -1;
     if (tick === seenQueueTick) return;
     seenQueueTick = tick;
-    if (tick >= 0) void refreshQueue();
+    if (tick >= 0) {
+      void refreshQueue();
+      void refreshHistory();
+    }
   });
 
   const queueShown = $derived(queueItems.slice(0, QUEUE_LIMIT));
@@ -726,6 +740,41 @@ async function preview(side: PaneSide, entry: FileEntryDto): Promise<void> {
     } catch (err) {
       lastError.set(errMsg(err));
     }
+  }
+
+  // --- Durable transfer history (issue 293) ----------------------------------
+  // The journal of finished transfers survives restarts. Read on open and once per
+  // completion tick, like the queue; ordering and capping live in lib/transferHistory
+  // (pure, unit-tested) — this only holds the snapshot.
+  let historyRows = $state<SftpHistoryRecordDto[]>([]);
+  let historyCount = $state(0);
+
+  async function refreshHistory(): Promise<void> {
+    try {
+      const rows = await sftpHistoryList();
+      historyCount = rows.length;
+      historyRows = formatHistoryRows(rows);
+    } catch (err) {
+      lastError.set(errMsg(err));
+    }
+  }
+
+  const historyHidden = $derived(Math.max(0, historyCount - HISTORY_LIMIT));
+
+  function integrityLabel(badge: IntegrityBadge): string {
+    if (badge === 'verified') return tr('history.badge.verified');
+    if (badge === 'failed') return tr('history.badge.failed');
+    return tr('history.badge.unavailable');
+  }
+
+  function integrityClass(badge: IntegrityBadge): string {
+    if (badge === 'verified') return 'text-status-ok';
+    if (badge === 'failed') return 'text-status-crit';
+    return 'text-status-off';
+  }
+
+  function stateLabel(state: string): string {
+    return state === 'cancelled' ? tr('history.state.cancelled') : tr('history.state.done');
   }
 
   // A transfer held back until the user agrees to replace what is there.
@@ -1947,6 +1996,49 @@ async function uploadExternalEdit(): Promise<void> {
         {/if}
       </div>
     {/if}
+    <!-- Durable transfer history (issue 293): journaled outcomes, newest first,
+         capped — each row carries its integrity verdict as a tri-state badge. -->
+    <section
+      class="shrink-0 border-t border-default px-4 py-2 max-sm:px-2 max-[320px]:px-1"
+      aria-label={tr('history.title')}
+    >
+      <div class="min-w-0 truncate text-xs font-medium text-muted">{tr('history.title')}</div>
+
+      {#if historyRows.length === 0}
+        <div class="mt-1 text-xs text-faint">{tr('history.empty')}</div>
+      {:else}
+        <ul class="mt-1.5 space-y-1">
+          {#each historyRows as item (item.ts_ms)}
+            {@const badge = integrityBadge(item.integrity)}
+            <li class="flex min-w-0 items-center gap-2 text-xs">
+              <span class="min-w-0 flex-1 truncate font-mono text-fg" title={`${item.source} → ${item.target}`}>
+                {item.direction === 'upload' ? tr('history.upload') : tr('history.download')} · {item.label}
+              </span>
+              {#if badge === 'verified'}
+                <span class="shrink-0 tabular-nums text-muted">{formatBytes(item.verified_bytes ?? 0)}</span>
+              {/if}
+              <span class="shrink-0 tabular-nums text-muted">{stateLabel(item.state)}</span>
+              {#if item.last_error}
+                <span class="min-w-0 flex-1 truncate text-status-crit max-md:hidden" title={item.last_error}>
+                  {item.last_error}
+                </span>
+              {/if}
+              <span
+                class={`shrink-0 rounded-full border border-current px-1.5 py-0.5 text-[10px] font-medium ${integrityClass(badge)}`}
+                aria-label={`${integrityLabel(badge)} — ${item.label}`}
+                title={integrityLabel(badge)}
+              >
+                {integrityLabel(badge)}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+
+      {#if historyHidden > 0}
+        <div class="mt-1 text-xs text-faint">{historyHidden} more not shown</div>
+      {/if}
+    </section>
     </div>
   {/if}
 </div>

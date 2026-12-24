@@ -68,5 +68,16 @@ export const zhCN: Partial<Record<MessageKey, string>> = {
   'settings.checkOnStartup': '启动时检查更新',
   'settings.manualCheck': '手动检查',
   'settings.about': '关于',
-  'settings.version': '版本'
+  'settings.version': '版本',
+
+  // SFTP 传输历史面板（issue 293）
+  'history.title': '传输历史',
+  'history.empty': '暂无传输记录。',
+  'history.upload': '上传',
+  'history.download': '下载',
+  'history.state.done': '完成',
+  'history.state.cancelled': '已取消',
+  'history.badge.verified': '已验证',
+  'history.badge.unavailable': '不可用',
+  'history.badge.failed': '失败'
 };

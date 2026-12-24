@@ -34,6 +34,7 @@ import type {
   SyncPlanDto,
   SyncPreviewDto,
   SyncPushPreviewDto,
+  SftpHistoryRecordDto,
   SupportBundleDto,
   SystemdListDto,
   ThresholdConfigDto,
@@ -384,6 +385,16 @@ export async function sftpQueueResume(sessionId: number): Promise<void> {
  *  toggle state; no Result wrapper on the generated binding. */
 export async function sftpQueuePaused(sessionId: number): Promise<boolean> {
   return Boolean(await commands.sftpQueuePaused(sessionId));
+}
+
+/** Durable transfer history (issue 293): the journal of finished transfers across
+ *  restarts, newest first. Read-only; a missing journal is an empty list. */
+export async function sftpHistoryList(): Promise<SftpHistoryRecordDto[]> {
+  // Off-runtime environments (the e2e fake invoke) answer unknown commands with
+  // null inside the ok branch; coerce so callers never iterate a missing list.
+  const res = await commands.sftpHistoryList();
+  if (res.status === 'error') throw new Error(String(res.error));
+  return Array.isArray(res.data) ? res.data : [];
 }
 
 /** List a local directory (returns directly — no event). */

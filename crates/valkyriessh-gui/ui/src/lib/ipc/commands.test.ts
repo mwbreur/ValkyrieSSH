@@ -353,3 +353,33 @@ describe('pushSync warning split (issue 122)', () => {
     await expect(pushSync('key')).rejects.toThrow('backend unreachable');
   });
 });
+
+describe('sftp history wrapper (issue 293)', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it('returns the journaled rows when the command answers', async () => {
+    const row = {
+      ts_ms: 7, session_id: 1, item_id: 2, label: 'a.txt', direction: 'download',
+      source: '/a', target: '/b', state: 'done', attempts: 1, last_error: null,
+      integrity: 'verified', verified_bytes: 4
+    };
+    invoke.mockResolvedValue([row]);
+    const { sftpHistoryList } = await fresh();
+    await expect(sftpHistoryList()).resolves.toEqual([row]);
+    expect(invoke).toHaveBeenCalledWith('sftp_history_list');
+  });
+
+  it('coerces a null answer to an empty list', async () => {
+    invoke.mockResolvedValue(null);
+    const { sftpHistoryList } = await fresh();
+    await expect(sftpHistoryList()).resolves.toEqual([]);
+  });
+
+  it('a backend failure throws', async () => {
+    invoke.mockRejectedValue(new Error('journal unreadable'));
+    const { sftpHistoryList } = await fresh();
+    await expect(sftpHistoryList()).rejects.toThrow('journal unreadable');
+  });
+});
