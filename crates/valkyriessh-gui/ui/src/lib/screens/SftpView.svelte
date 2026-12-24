@@ -52,6 +52,7 @@
     sftpQueueResume,
     sftpQueuePaused,
     sftpHistoryList,
+    sftpHistoryRecheck,
     listLocalDir,
     localDelete,
     localMkdir,
@@ -72,8 +73,11 @@
     formatHistoryRows,
     historyHiddenCount,
     integrityBadge,
+    checksumDigest,
+    recheckVerdict,
     HISTORY_LIMIT,
-    type IntegrityBadge
+    type IntegrityBadge,
+    type RecheckVerdict
   } from '#lib/transferHistory';
 
   import FileEditor from './FileEditor.svelte';
@@ -761,6 +765,27 @@ async function preview(side: PaneSide, entry: FileEntryDto): Promise<void> {
   }
 
   const historyHidden = $derived(Math.max(0, historyCount - HISTORY_LIMIT));
+
+  // Checksum re-check verdicts keyed "session:item" (issue 293 tier). Only rows with
+  // a recorded baseline offer the button; a verdict sits beside the badge and
+  // never replaces it.
+  let rechecks = $state<Record<string, RecheckVerdict>>({});
+
+  async function recheckRow(item: SftpHistoryRecordDto): Promise<void> {
+    try {
+      const res = await sftpHistoryRecheck(item.session_id, item.item_id);
+      rechecks[`${item.session_id}:${item.item_id}`] = recheckVerdict(res.verdict);
+    } catch (err) {
+      lastError.set(errMsg(err));
+    }
+  }
+
+  function recheckClass(verdict: RecheckVerdict): string {
+    if (verdict === 'match') return 'text-status-ok';
+    if (verdict === 'mismatch') return 'text-status-crit';
+    if (verdict === 'absent') return 'text-muted';
+    return 'text-faint';
+  }
 
   function integrityLabel(badge: IntegrityBadge): string {
     if (badge === 'verified') return tr('history.badge.verified');
@@ -2036,6 +2061,24 @@ async function uploadExternalEdit(): Promise<void> {
               >
                 {integrityLabel(badge)}
               </span>
+              {#if item.checksum}
+                <span class="shrink-0 font-mono text-faint max-lg:hidden" title={`sha256 ${item.checksum}`}>
+                  sha256 {checksumDigest(item.checksum)}
+                </span>
+              {/if}
+              {#if item.checksum && !rechecks[`${item.session_id}:${item.item_id}`]}
+                <button
+                  class="shrink-0 text-faint underline"
+                  aria-label={`${tr('history.recheck')} — ${item.label}`}
+                  onclick={() => void recheckRow(item)}
+                >
+                  {tr('history.recheck')}
+                </button>
+              {:else if rechecks[`${item.session_id}:${item.item_id}`]}
+                <span class={`shrink-0 ${recheckClass(rechecks[`${item.session_id}:${item.item_id}`])}`}>
+                  {tr(`history.verdict.${rechecks[`${item.session_id}:${item.item_id}`]}`)}
+                </span>
+              {/if}
             </li>
           {/each}
         </ul>

@@ -6,6 +6,7 @@ import {
   historyHiddenCount,
   integrityBadge
 } from './transferHistory';
+import { checksumDigest, recheckVerdict } from './transferHistory';
 import type { SftpHistoryRecordDto } from './bindings';
 
 function record(ts: number, over: Partial<SftpHistoryRecordDto> = {}): SftpHistoryRecordDto {
@@ -22,6 +23,7 @@ function record(ts: number, over: Partial<SftpHistoryRecordDto> = {}): SftpHisto
     last_error: null,
     integrity: 'verified',
     verified_bytes: ts,
+    checksum: null,
     ...over
   };
 }
@@ -77,5 +79,33 @@ describe('integrityBadge', () => {
   it('degrades anything unrecognised to unavailable — never a pass', () => {
     expect(integrityBadge('')).toBe('unavailable');
     expect(integrityBadge('bogus')).toBe('unavailable');
+  });
+});
+
+describe('recheckVerdict', () => {
+  it('maps the three live verdicts through', () => {
+    expect(recheckVerdict('match')).toBe('match');
+    expect(recheckVerdict('mismatch')).toBe('mismatch');
+    expect(recheckVerdict('absent')).toBe('absent');
+  });
+
+  it('degrades anything unrecognised to no-baseline — never a pass', () => {
+    expect(recheckVerdict('')).toBe('no-baseline');
+    expect(recheckVerdict('bogus')).toBe('no-baseline');
+  });
+});
+
+describe('checksumDigest', () => {
+  it('truncates long hex digests with an ellipsis', () => {
+    expect(
+      checksumDigest('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    ).toBe('ba7816bf8f01…');
+  });
+
+  it('keeps short digests whole, lowercases and rejects non-hex', () => {
+    expect(checksumDigest('abcdef')).toBe('abcdef');
+    expect(checksumDigest('  AB7816  ')).toBe('ab7816');
+    expect(checksumDigest(null)).toBeNull();
+    expect(checksumDigest('zzz-not-hex')).toBeNull();
   });
 });

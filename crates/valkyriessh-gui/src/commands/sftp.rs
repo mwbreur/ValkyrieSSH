@@ -260,6 +260,9 @@ pub struct SftpHistoryRecordDto {
     pub integrity: String,
     /// Byte count when [`integrity`] is `verified`, else null.
     pub verified_bytes: Option<u64>,
+    /// SHA-256 hex of the local side at journal time (#293 checksum tier),
+    /// else null when the file was too large to hash or hashing failed.
+    pub checksum: Option<String>,
 }
 
 impl From<&HistoryRecord> for SftpHistoryRecordDto {
@@ -288,6 +291,7 @@ impl From<&HistoryRecord> for SftpHistoryRecordDto {
             last_error: r.last_error.clone(),
             integrity,
             verified_bytes,
+            checksum: r.checksum.clone(),
         }
     }
 }
@@ -305,6 +309,51 @@ pub fn sftp_history_list() -> Result<Vec<SftpHistoryRecordDto>, String> {
     Ok(recs.iter().map(SftpHistoryRecordDto::from).collect())
 }
 
+/// One checksum re-check verdict (#293 tier): re-hash the local side now and
+/// compare against the baseline recorded at journal time. `match` = untouched
+/// since journaling, `mismatch` = changed after the transfer, `absent` = cannot
+/// be hashed now, `no-baseline` = nothing was ever recorded. Read-only; never
+/// touches the network or a session.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct HistoryRecheckDto {
+    /// `match` | `mismatch` | `absent` | `no-baseline`.
+    pub verdict: String,
+    /// Freshly computed SHA-256 of the local side now, else null.
+    pub digest: Option<String>,
+    /// The checksum recorded at journal time, else null.
+    pub stored: Option<String>,
+}
+
+/// Re-check one journaled transfer's checksum against its recorded baseline.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_history_recheck(session_id: u64, item_id: u64) -> Result<HistoryRecheckDto, String> {
+    let Some(file) = transfer_history::history_file() else {
+        return Err("no history journal available".to_string());
+    };
+    let recs = transfer_history::read(&file).map_err(|e| e.to_string())?;
+    let rec = recs
+        .iter()
+        .rev()
+        .find(|r| r.session_id == session_id && r.item_id == item_id)
+        .ok_or_else(|| format!("no journal record for {session_id}/{item_id}"))?;
+    let local = match rec.direction {
+        TransferDirection::Download => &rec.target,
+        TransferDirection::Upload => &rec.source,
+    };
+    let digest = transfer_history::sha256_file(local, transfer_history::MAX_CHECKSUM_BYTES);
+    let verdict = transfer_history::recheck_verdict(rec.checksum.as_deref(), digest.clone());
+    Ok(HistoryRecheckDto {
+        verdict: match verdict {
+            transfer_history::RecheckVerdict::Match => "match".to_string(),
+            transfer_history::RecheckVerdict::Mismatch => "mismatch".to_string(),
+            transfer_history::RecheckVerdict::Absent => "absent".to_string(),
+            transfer_history::RecheckVerdict::NoBaseline => "no-baseline".to_string(),
+        },
+        digest,
+        stored: rec.checksum.clone(),
+    })
+}
 /// Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
 /// in its session's pending pool, where `activate_next` picks it up again.
 #[tauri::command]

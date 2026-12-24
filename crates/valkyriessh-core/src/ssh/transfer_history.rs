@@ -3,6 +3,9 @@
 //! plus integrity classification that separates *verified*, *unavailable* and
 //! *failed* states instead of collapsing them into one boolean. The journal is
 //! metadata only — paths and byte counts, never payload bytes or credentials.
+//! Completed transfers additionally carry a best-effort SHA-256 of their local
+//! side ([`HistoryRecord::checksum`]); [`recheck_verdict`] compares a later
+//! hash against that baseline so a file changed after the transfer is caught.
 //! Bounded by [`MAX_RECORDS`]: when the cap is exceeded the oldest records are
 //! dropped in the same atomic rewrite that appends the new one.
 
@@ -13,6 +16,12 @@ use crate::ssh::transfer_queue::TransferDirection;
 
 /// Newest records kept on disk; the append rewrites the tail when this is hit.
 pub const MAX_RECORDS: usize = 500;
+
+/// Largest local file hashed at journal time. Bounding the work keeps the
+/// completion path quick; a larger file stays size-verified only (its
+/// [`HistoryRecord::checksum`] stays null — an honest "not hashed", never a
+/// silent pass).
+pub const MAX_CHECKSUM_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Terminal outcome journaled — mirrors the two states a queue item can reach
 /// without further retries ([`crate::ssh::transfer_queue::TransferState`]).
@@ -27,8 +36,9 @@ pub enum RecordedState {
 
 /// Integrity verdict for a journaled transfer. `Verified` means the *local*
 /// side of the transfer exists and is non-empty at record time — an honest
-/// size-level check; no cryptographic checksum is claimed here (the umbrella's
-/// checksum tier remains open work).
+/// size-level check. The cryptographic tier lives beside it in
+/// [`HistoryRecord::checksum`]: a SHA-256 of the local side, computed when the
+/// file is small enough to hash at journal time, else null.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", tag = "kind")]
 pub enum IntegrityState {
@@ -58,6 +68,11 @@ pub struct HistoryRecord {
     pub attempts: u32,
     pub last_error: Option<String>,
     pub integrity: IntegrityState,
+    /// SHA-256 hex (lowercase) of the local side at record time; null when the
+    /// file was missing, unreadable or above [`MAX_CHECKSUM_BYTES`]. `serde(default)`
+    /// keeps journals written before this tier readable.
+    #[serde(default)]
+    pub checksum: Option<String>,
 }
 
 /// Platform journal location: `<app config>/sftp-transfer-history.jsonl`.
@@ -84,6 +99,61 @@ pub fn classify_integrity(
     match std::fs::metadata(local) {
         Ok(m) if m.len() > 0 => IntegrityState::Verified { bytes: m.len() },
         _ => IntegrityState::Unavailable,
+    }
+}
+
+/// Streaming SHA-256 of a local file, hex lowercase. None when the file is
+/// missing, unreadable or larger than `max_bytes` — the cap bounds the work on
+/// the transfer-completion path; an unhashable file is reported as null, never
+/// guessed.
+pub fn sha256_file(path: &str, max_bytes: u64) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if meta.len() > max_bytes {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match std::io::Read::read(&mut file, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return None,
+        };
+        hasher.update(&buf[..n]);
+    }
+    let dg = hasher.finalize();
+    Some(dg.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Verdict of re-hashing a journaled transfer against its recorded checksum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecheckVerdict {
+    /// Current digest equals the recorded one — the local file is untouched
+    /// since journaling.
+    Match,
+    /// Current digest differs — the local file changed after the transfer.
+    Mismatch,
+    /// The local file cannot be hashed now (missing, unreadable, over cap).
+    Absent,
+    /// Nothing was ever recorded for this transfer — no baseline to compare.
+    NoBaseline,
+}
+
+/// Pure comparison: the stored baseline against a freshly computed digest.
+/// Case-insensitive on both sides (hex casing is not meaning).
+pub fn recheck_verdict(stored: Option<&str>, current: Option<String>) -> RecheckVerdict {
+    let Some(stored) = stored.map(str::trim).filter(|s| !s.is_empty()) else {
+        return RecheckVerdict::NoBaseline;
+    };
+    let Some(current) = current else {
+        return RecheckVerdict::Absent;
+    };
+    if current.eq_ignore_ascii_case(stored) {
+        RecheckVerdict::Match
+    } else {
+        RecheckVerdict::Mismatch
     }
 }
 
@@ -146,6 +216,18 @@ pub fn journal_terminal(
         _ => RecordedState::Cancelled,
     };
     let integrity = classify_integrity(item.direction, &item.source, &item.target, result);
+    // Checksum tier: hash the local side of a successful transfer when it is
+    // small enough; best-effort — a null stays null and is never dressed up.
+    let checksum =
+        if state == RecordedState::Done && matches!(integrity, IntegrityState::Verified { .. }) {
+            let local = match item.direction {
+                crate::ssh::transfer_queue::TransferDirection::Download => &item.target,
+                crate::ssh::transfer_queue::TransferDirection::Upload => &item.source,
+            };
+            sha256_file(local, MAX_CHECKSUM_BYTES)
+        } else {
+            None
+        };
     let rec = HistoryRecord {
         ts_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -161,6 +243,7 @@ pub fn journal_terminal(
         attempts: item.attempt,
         last_error: item.last_error.clone(),
         integrity,
+        checksum,
     };
     if let Err(e) = record(path, &rec) {
         tracing::warn!(error = %e, "transfer-history journal write failed");
@@ -184,6 +267,7 @@ mod tests {
             attempts: 1,
             last_error: None,
             integrity: IntegrityState::Unavailable,
+            checksum: None,
         }
     }
 
@@ -291,5 +375,92 @@ mod tests {
         assert_eq!(recs[0].attempts, 3);
         assert_eq!(recs[0].integrity, IntegrityState::Failed);
         assert_eq!(recs[0].last_error.as_deref(), Some("gave up"));
+    }
+
+    #[test]
+    fn sha256_file_matches_known_vector_and_respects_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc.bin");
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(path.to_str().unwrap(), MAX_CHECKSUM_BYTES).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        // Over the cap: an honest null, never a guessed digest.
+        assert_eq!(sha256_file(path.to_str().unwrap(), 2), None);
+        // Missing file: null too.
+        assert_eq!(
+            sha256_file(
+                dir.path().join("nope").to_str().unwrap(),
+                MAX_CHECKSUM_BYTES
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn journal_terminal_hashes_the_local_side_of_a_done_verified_transfer() {
+        use crate::ssh::transfer_queue::TransferQueue;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.jsonl");
+        let local = dir.path().join("out.bin");
+        std::fs::write(&local, b"abc").unwrap();
+        let mut queue = TransferQueue::new();
+        queue.enqueue(
+            1,
+            "download /f".to_string(),
+            TransferDirection::Download,
+            "/r/f".to_string(),
+            local.to_str().unwrap().to_string(),
+        );
+        let id = queue.activate_next(1).expect("first item dispatches");
+        let outcome = queue.report(id, Ok(())); // attempt 1 done → Done
+        let item = queue
+            .items()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .expect("item remains");
+        journal_terminal(Some(&path), &item, outcome, Ok(()));
+        let recs = read(&path).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].state, RecordedState::Done);
+        assert_eq!(
+            recs[0].checksum.as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+    }
+
+    #[test]
+    fn pre_tier_journals_without_checksum_stay_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.jsonl");
+        // A journal line written before the checksum tier existed.
+        let legacy = r#"{"ts_ms":1,"session_id":1,"item_id":9,"label":"old","direction":"download","source":"/r","target":"/l","state":"done","attempts":1,"last_error":null,"integrity":{"kind":"verified","bytes":5}}"#;
+        std::fs::write(&path, format!("{legacy}\n")).unwrap();
+        let recs = read(&path).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].checksum, None);
+    }
+
+    #[test]
+    fn recheck_verdict_covers_all_four_states() {
+        assert_eq!(
+            recheck_verdict(None, Some("ab".into())),
+            RecheckVerdict::NoBaseline
+        );
+        assert_eq!(
+            recheck_verdict(Some("  "), Some("ab".into())),
+            RecheckVerdict::NoBaseline
+        );
+        assert_eq!(recheck_verdict(Some("ab"), None), RecheckVerdict::Absent);
+        assert_eq!(
+            recheck_verdict(Some("AB"), Some("ab".into())),
+            RecheckVerdict::Match
+        );
+        assert_eq!(
+            recheck_verdict(Some("ab"), Some("cd".into())),
+            RecheckVerdict::Mismatch
+        );
     }
 }

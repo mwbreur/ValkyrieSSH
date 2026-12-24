@@ -35,6 +35,7 @@ import type {
   SyncPreviewDto,
   SyncPushPreviewDto,
   SftpHistoryRecordDto,
+  HistoryRecheckDto,
   SupportBundleDto,
   SystemdListDto,
   ThresholdConfigDto,
@@ -395,6 +396,13 @@ export async function sftpHistoryList(): Promise<SftpHistoryRecordDto[]> {
   const res = await commands.sftpHistoryList();
   if (res.status === 'error') throw new Error(String(res.error));
   return Array.isArray(res.data) ? res.data : [];
+}
+
+/** Re-check one journaled transfer's checksum against its recorded baseline (#293 tier). */
+export async function sftpHistoryRecheck(sessionId: number, itemId: number): Promise<HistoryRecheckDto> {
+  const res = await commands.sftpHistoryRecheck(sessionId, itemId);
+  if (res.status === 'error') throw new Error(String(res.error));
+  return res.data;
 }
 
 /** List a local directory (returns directly — no event). */
