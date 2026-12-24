@@ -28,6 +28,7 @@
     CANCELLED,
     type PaneSide
   } from '#lib/stores/sftp';
+  import { formatRate } from '#lib/throughput';
   import { lastError } from '#lib/stores/notifications';
   import { maskText } from '#lib/stores/streamer';
   import { dropPoint, isMac, isWindows } from '#lib/platform';
@@ -1884,6 +1885,11 @@ async function uploadExternalEdit(): Promise<void> {
                 <div class="text-xs tabular-nums text-muted">
                   {formatBytes(transfer.bytesDone)} / {formatBytes(transfer.bytesTotal)}
                 </div>
+                {#if transfer.bytesPerSec != null}
+                  <div class="text-xs tabular-nums text-muted" aria-label="Transfer throughput">
+                    {formatRate(transfer.bytesPerSec)}
+                  </div>
+                {/if}
               {/if}
 
               {#if transfer.transferId != null}
