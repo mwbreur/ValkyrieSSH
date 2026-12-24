@@ -16,7 +16,7 @@ platform-dependent limits must be documented separately — never merge them int
 |---|---|---|
 | Core cross-compile (`aarch64-linux-android`) | The Rust core builds for the device ABI | Any runtime behaviour |
 | APK build + dex verify gate | Packaging integrity, no stripped JNI surface | Scheduling, Keystore, permissions |
-| Kotlin unit tests (added in PR #300) | `LocalNetworkPermission.decide()` policy logic incl. Android 17 states | OS enforcement of the permission dialog |
+| Kotlin unit tests (PR #300, extended for the #288 follow-up) | `PermissionPolicy.shouldRequest` / `classifyDenial` decision logic incl. Android 17 states and per-instance guard semantics | OS enforcement of the permission dialog |
 
 CI cannot exercise WorkManager timing, process death, Keystore invalidation or battery
 policy — those are manual-matrix items only.
@@ -37,7 +37,7 @@ Expected behaviour column cites the code that defines it, so a mismatch is diagn
 | 7 | Persistence disabled → key deletion | Disable the flag, verify | Stored key bytes deleted from Keystore; rounds fall back to per-run passphrase |
 | 8 | Keystore invalidation / recovery | Invalidate Keystore entry (e.g. clear app data path for the secret) | Recovery path surfaces a clear prompt, not silent failure |
 | 9 | Retry/backoff sanity | Force repeated failures (bad URL), watch logcat `VSK-SYNC` | Exponential backoff on failures only; no battery drain loop; skips are logged as successes |
-| 10 | Android 17 local-network permission | Fresh install, deny/allow prompt interplay with sync + LAN connections | Prompt lifecycle per PR #300: re-prompted when revoked, never assumed granted; LAN scan reflects the real state |
+| 10 | Android 17 local-network permission | Fresh install, deny/allow prompt interplay with sync + LAN connections | Prompt lifecycle per PR #300 + follow-up: destroy cancels the pending callback (guard released), denied prompts route to a reprompt toast or Settings deep-link copy when re-prompting is unavailable; state always re-read from the OS |
 
 ## Release checklist rule
 

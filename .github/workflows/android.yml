@@ -268,6 +268,8 @@ jobs:
           mkdir -p crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile
           cp mobile/android/network/LocalNetworkPermission.kt \
              crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/LocalNetworkPermission.kt
+          cp mobile/android/network/PermissionPolicy.kt \
+             crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/PermissionPolicy.kt
           MANIFEST=crates/valkyriessh-gui/gen/android/app/src/main/AndroidManifest.xml
           test -f "$MANIFEST" || { echo "AndroidManifest.xml not found"; exit 1; }
           if ! grep -qF 'android.permission.ACCESS_LOCAL_NETWORK' "$MANIFEST"; then
@@ -280,6 +282,47 @@ jobs:
             sed -i '/super\.onCreate(savedInstanceState)/a\    dev.valkyruessh.mobile.LocalNetworkPermission.requestIfNeeded(this)' "$MA"
           fi
           grep -qF 'LocalNetworkPermission.requestIfNeeded' "$MA" || { echo "LocalNetworkPermission wiring failed"; exit 1; }
+
+      # Issue #288 follow-up: lifecycle-aware cancellation + denial routing hooks.
+      # Inject onDestroy (cancelPending — removes the pending delayed callback and
+      # releases its guard, so a destroy inside the delay window can neither fire
+      # nor suppress a needed request) and onRequestPermissionsResult (handleResult
+      # — reprompt toast while Android permits it, Settings deep-link + copy once
+      # re-prompting is unavailable) into the generated MainActivity. Both hooks go
+      # before the class's final closing brace; fail loudly if a marker is missing.
+      - name: Wire permission lifecycle hooks into scaffold MainActivity (#288 follow-up)
+        run: |
+          MA=$(find crates/valkyriessh-gui/gen/android -name MainActivity.kt -print -quit)
+          test -n "$MA" || { echo "no MainActivity.kt under gen/android — scaffold init failed?"; exit 1; }
+          if ! grep -qF 'LocalNetworkPermission.cancelPending' "$MA"; then
+            python3 - "$MA" <<'PYEOF'
+          import sys
+          path = sys.argv[1]
+          lines = open(path).read().rstrip('\n').split('\n')
+          close = max(i for i, l in enumerate(lines) if l.strip() == '}')
+          hooks = "\n".join([
+              "    // Issue #288: cancel the pending permission callback on destroy so a",
+              "    // destroyed Activity neither fires nor suppresses a needed request.",
+              "    override fun onDestroy() {",
+              "        dev.valkyruessh.mobile.LocalNetworkPermission.cancelPending(this)",
+              "        super.onDestroy()",
+              "    }",
+              "",
+              "    // Issue #288: route the permission result — denial with re-prompt",
+              "    // available gets a toast; permanent deny deep-links settings + copy.",
+              "    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {",
+              "        val granted = grantResults.isNotEmpty() &&",
+              "            grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED",
+              "        dev.valkyruessh.mobile.LocalNetworkPermission.handleResult(this, requestCode, granted)",
+              "        super.onRequestPermissionsResult(requestCode, permissions, grantResults)",
+              "    }",
+          ])
+          lines.insert(close, hooks)
+          open(path, 'w').write('\n'.join(lines) + '\n')
+          PYEOF
+          fi
+          grep -qF 'LocalNetworkPermission.cancelPending' "$MA" || { echo "cancelPending wiring failed"; exit 1; }
+          grep -qF 'LocalNetworkPermission.handleResult' "$MA" || { echo "handleResult wiring failed"; exit 1; }
 
       # R8 keep rules (#255): the release variant's `optimization { enable = true }`
       # (AGP 9) runs R8 over the scaffold's EMPTY proguard-rules.pro and stripped

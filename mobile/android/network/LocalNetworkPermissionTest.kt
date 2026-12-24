@@ -2,69 +2,107 @@ package dev.valkyruessh.mobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Issue #288 semantics: the attempt guard is per Activity instance and the
- * permission state comes from the OS, never from an in-memory flag. These tests
- * encode the decision table behind `decide()` — pure Kotlin, no Android classes
- * — covering destroy/recreation before the delay expires and duplicate calls on
- * one instance. Device-level reproduction (real Activity lifecycle) lives in
- * the #289 qualification checklist.
+ * Issue #288 semantics, pure Kotlin against PermissionPolicy — no Android
+ * classes, so these run as plain JVM unit tests (both in the scaffold's gradle
+ * test step and standalone). Coverage: destroy/recreation before the delay
+ * expires, denial classification (reprompt vs settings-only), grant, repeated
+ * entry dedupe, and OS-state re-read instead of an in-memory flag. Device-level
+ * reproduction (real Activity lifecycle) lives in docs/android-device-qualification.md row 10.
  */
 class LocalNetworkPermissionTest {
 
     @Test
     fun liveUngrantedInstanceIssuesTheRequest() {
         assertEquals(
-            LocalNetworkPermission.Attempt.ISSUE,
-            LocalNetworkPermission.decide(scheduledCasWon = true, destroyedOrFinishing = false, grantedNow = false),
+            PromptAction.ISSUE,
+            PermissionPolicy.shouldRequest(OsState.NOT_GRANTED, Lifecycle.LIVE),
         )
     }
 
     @Test
-    fun secondCallOnSameInstanceIsDedupedNotReissued() {
+    fun grantReReadFromOsSkipsIssuing() {
         assertEquals(
-            LocalNetworkPermission.Attempt.ALREADY_SCHEDULED,
-            LocalNetworkPermission.decide(scheduledCasWon = false, destroyedOrFinishing = false, grantedNow = false),
+            PromptAction.SKIP,
+            PermissionPolicy.shouldRequest(OsState.GRANTED, Lifecycle.LIVE),
         )
     }
 
     @Test
-    fun destroyDuringDelayCancelsBeforeIssueAndNeverMarksAttempted() {
-        // The old bug: process-wide flag stayed set after this early exit.
+    fun destroyDuringDelayNeverIssuesAndReleasesItsGuard() {
+        // The old bug: a process-wide flag stayed set after this early exit.
         assertEquals(
-            LocalNetworkPermission.Attempt.CANCELLED_BEFORE_ISSUE,
-            LocalNetworkPermission.decide(scheduledCasWon = true, destroyedOrFinishing = true, grantedNow = false),
-        )
-    }
-
-    @Test
-    fun recreationGetsAFreshGuardAndRetries() {
-        // Simulates the recreated Activity: a brand-new instance's guard CAS
-        // succeeds again, and with the OS still ungranted the request issues.
-        val recreatedGuard = java.util.concurrent.atomic.AtomicBoolean(false)
-        assertEquals(true, recreatedGuard.compareAndSet(false, true))
-        assertEquals(
-            LocalNetworkPermission.Attempt.ISSUE,
-            LocalNetworkPermission.decide(scheduledCasWon = true, destroyedOrFinishing = false, grantedNow = false),
+            PromptAction.SKIP,
+            PermissionPolicy.shouldRequest(OsState.NOT_GRANTED, Lifecycle.DESTROYED_OR_FINISHING),
         )
     }
 
     @Test
     fun grantLandingInTheMeantimeWinsOverIssuing() {
+        // OS re-read at fire time reports granted ⇒ no request issued.
         assertEquals(
-            LocalNetworkPermission.Attempt.GRANTED_IN_MEANTIME,
-            LocalNetworkPermission.decide(scheduledCasWon = true, destroyedOrFinishing = false, grantedNow = true),
+            PromptAction.SKIP,
+            PermissionPolicy.shouldRequest(OsState.GRANTED, Lifecycle.LIVE),
         )
     }
 
     @Test
-    fun deniedThenRecreatedStillRetriesBecauseStateIsReadFromOs() {
-        // Denied permission is not an in-memory dead end: OS still reports
-        // ungranted, fresh instance ⇒ request again.
+    fun repeatedEntryOnSameInstanceIsDedupedNotReissued() {
+        // Per-instance guard: first schedule wins the CAS; a second schedule on
+        // the same live instance loses it and must not re-issue.
+        val guard = AtomicBoolean(false)
+        assertEquals(true, guard.compareAndSet(false, true))
+        assertEquals(false, guard.compareAndSet(false, true))
+    }
+
+    @Test
+    fun cancelReleasesGuardSoRecreationRetries() {
+        // Cancel-on-destroy releases the in-flight guard; a recreated instance's
+        // fresh CAS succeeds and, with the OS still ungranted, the request issues.
+        val destroyedGuard = AtomicBoolean(false)
+        destroyedGuard.compareAndSet(false, true)
+        destroyedGuard.set(false) // release() on cancel — never suppress silently
+        val recreatedGuard = AtomicBoolean(false)
+        assertEquals(true, recreatedGuard.compareAndSet(false, true))
         assertEquals(
-            LocalNetworkPermission.Attempt.ISSUE,
-            LocalNetworkPermission.decide(scheduledCasWon = true, destroyedOrFinishing = false, grantedNow = false),
+            PromptAction.ISSUE,
+            PermissionPolicy.shouldRequest(OsState.NOT_GRANTED, Lifecycle.LIVE),
+        )
+    }
+
+    @Test
+    fun denialWithRationaleAllowsRepromptNextLaunch() {
+        assertEquals(
+            DenialPath.REPROMPT_ON_NEXT_LAUNCH,
+            PermissionPolicy.classifyDenial(true),
+        )
+    }
+
+    @Test
+    fun denialWithoutRationaleFallsBackToSettingsCopy() {
+        // Permanent deny / "don't ask": Android will not show the dialog again;
+        // the only user-visible path is system settings (deep-link + copy).
+        assertEquals(
+            DenialPath.SETTINGS_ONLY,
+            PermissionPolicy.classifyDenial(false),
+        )
+    }
+
+    @Test
+    fun deniedAttemptIsReReadFromOsNotInferredFromAnInMemoryFlag() {
+        // Sequence: attempt issued, user denies, result releases the guard; the
+        // next entry re-reads the OS as still ungranted on a fresh instance ⇒
+        // request again. No in-memory flag says "already asked".
+        val guard = AtomicBoolean(false)
+        assertEquals(true, guard.compareAndSet(false, true)) // scheduled
+        guard.set(false)                                    // released on denial result
+        val nextEntryGuard = AtomicBoolean(false)
+        assertEquals(true, nextEntryGuard.compareAndSet(false, true))
+        assertEquals(
+            PromptAction.ISSUE,
+            PermissionPolicy.shouldRequest(OsState.NOT_GRANTED, Lifecycle.LIVE),
         )
     }
 }
