@@ -32,7 +32,7 @@ use commands::diagnostics::{
 };
 use commands::fleet::{fleet_scan_cancel, fleet_scan_run};
 use commands::hosts::{
-    delete_host, list_hosts, record_session, recent_sessions, refresh_metrics, reload_hosts,
+    delete_host, list_hosts, recent_sessions, record_session, refresh_metrics, reload_hosts,
     save_host, set_maintenance,
 };
 use commands::keysetup::start_key_setup;
