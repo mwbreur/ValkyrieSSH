@@ -474,6 +474,85 @@ pub fn record_after_push(
     record_generation(&base.join(HISTORY_DIR_NAME), master_key, payloads)
 }
 
+/// How much sync history one machine keeps. Small caps on purpose: restore
+/// points are snapshots of config exports, not a backup archive.
+#[derive(Debug, Clone)]
+pub struct RetentionPolicy {
+    /// Maximum number of complete generations kept; oldest beyond the cap are
+    /// pruned after each successful record. `0` disables history entirely.
+    pub max_generations: usize,
+    /// Upper bound on the combined size of the sealed blob files; oldest
+    /// generations are pruned until the total fits (the newest generation is
+    /// never pruned by this guard).
+    pub max_total_bytes: u64,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_generations: 10,
+            max_total_bytes: 50 * 1024 * 1024, // 50 MiB
+        }
+    }
+}
+
+/// Best-effort removal of crash debris inside the history directory only:
+/// atomic-write temp leftovers (`*.tmp`) and half-finished generations (a blob
+/// with no sidecar, or a sidecar whose blob never landed). Never touches whole
+/// completed generations.
+fn sweep_interrupted_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_orphan = if name.ends_with(".tmp") {
+            true // deterministic leftover of an interrupted atomic write
+        } else if let Some(stem) = name.strip_suffix(BLOB_SUFFIX) {
+            !meta_path(dir, stem).exists() // blob without a completion marker
+        } else if let Some(stem) = name.strip_suffix(META_SUFFIX) {
+            !blob_path(dir, stem).exists() // sidecar whose blob never landed
+        } else {
+            false
+        };
+        if is_orphan {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Enforce the retention policy: prune whole completed generations oldest-first
+/// until the count fits [`RetentionPolicy::max_generations`], then until the
+/// combined blob size fits `max_total_bytes` (the newest generation always
+/// survives). Returns how many complete generations were removed. Incomplete
+/// candidates and crash debris are swept separately and never counted — cap
+/// pruning only ever removes whole completed generations (issue 106).
+pub fn prune_history(dir: &Path, policy: &RetentionPolicy) -> usize {
+    sweep_interrupted_leftovers(dir);
+    let mut gens = completed_generations(dir); // newest first ⇒ pop() is oldest
+    let mut removed = 0usize;
+    while gens.len() > policy.max_generations {
+        if let Some(oldest) = gens.pop() {
+            let _ = std::fs::remove_file(blob_path(dir, &oldest.generation_id));
+            let _ = std::fs::remove_file(meta_path(dir, &oldest.generation_id));
+            removed += 1;
+        }
+    }
+    let mut total: u64 = gens.iter().map(|m| m.sealed_bytes as u64).sum();
+    while gens.len() > 1 && total > policy.max_total_bytes {
+        if let Some(oldest) = gens.pop() {
+            total = total.saturating_sub(oldest.sealed_bytes as u64);
+            let _ = std::fs::remove_file(blob_path(dir, &oldest.generation_id));
+            let _ = std::fs::remove_file(meta_path(dir, &oldest.generation_id));
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,83 +780,4 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].counts.hosts, Some(1));
     }
-}
-
-/// How much sync history one machine keeps. Small caps on purpose: restore
-/// points are snapshots of config exports, not a backup archive.
-#[derive(Debug, Clone)]
-pub struct RetentionPolicy {
-    /// Maximum number of complete generations kept; oldest beyond the cap are
-    /// pruned after each successful record. `0` disables history entirely.
-    pub max_generations: usize,
-    /// Upper bound on the combined size of the sealed blob files; oldest
-    /// generations are pruned until the total fits (the newest generation is
-    /// never pruned by this guard).
-    pub max_total_bytes: u64,
-}
-
-impl Default for RetentionPolicy {
-    fn default() -> Self {
-        Self {
-            max_generations: 10,
-            max_total_bytes: 50 * 1024 * 1024, // 50 MiB
-        }
-    }
-}
-
-/// Best-effort removal of crash debris inside the history directory only:
-/// atomic-write temp leftovers (`*.tmp`) and half-finished generations (a blob
-/// with no sidecar, or a sidecar whose blob never landed). Never touches whole
-/// completed generations.
-fn sweep_interrupted_leftovers(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let is_orphan = if name.ends_with(".tmp") {
-            true // deterministic leftover of an interrupted atomic write
-        } else if let Some(stem) = name.strip_suffix(BLOB_SUFFIX) {
-            !meta_path(dir, stem).exists() // blob without a completion marker
-        } else if let Some(stem) = name.strip_suffix(META_SUFFIX) {
-            !blob_path(dir, stem).exists() // sidecar whose blob never landed
-        } else {
-            false
-        };
-        if is_orphan {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-}
-
-/// Enforce the retention policy: prune whole completed generations oldest-first
-/// until the count fits [`RetentionPolicy::max_generations`], then until the
-/// combined blob size fits `max_total_bytes` (the newest generation always
-/// survives). Returns how many complete generations were removed. Incomplete
-/// candidates and crash debris are swept separately and never counted — cap
-/// pruning only ever removes whole completed generations (issue 106).
-pub fn prune_history(dir: &Path, policy: &RetentionPolicy) -> usize {
-    sweep_interrupted_leftovers(dir);
-    let mut gens = completed_generations(dir); // newest first ⇒ pop() is oldest
-    let mut removed = 0usize;
-    while gens.len() > policy.max_generations {
-        if let Some(oldest) = gens.pop() {
-            let _ = std::fs::remove_file(blob_path(dir, &oldest.generation_id));
-            let _ = std::fs::remove_file(meta_path(dir, &oldest.generation_id));
-            removed += 1;
-        }
-    }
-    let mut total: u64 = gens.iter().map(|m| m.sealed_bytes as u64).sum();
-    while gens.len() > 1 && total > policy.max_total_bytes {
-        if let Some(oldest) = gens.pop() {
-            total = total.saturating_sub(oldest.sealed_bytes as u64);
-            let _ = std::fs::remove_file(blob_path(dir, &oldest.generation_id));
-            let _ = std::fs::remove_file(meta_path(dir, &oldest.generation_id));
-            removed += 1;
-        }
-    }
-    removed
 }

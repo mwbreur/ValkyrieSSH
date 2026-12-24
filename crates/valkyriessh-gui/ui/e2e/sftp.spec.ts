@@ -245,6 +245,20 @@ async function boot(
               return Promise.resolve([]);
             case 'sftp_queue_paused':
               return Promise.resolve(false);
+            case 'sftp_history_list':
+              // Issue 293 journal: newest first — one verified upload, one failed download.
+              return Promise.resolve([
+                {
+                  ts_ms: 200, session_id: 1, item_id: 1, label: 'big.bin', direction: 'upload',
+                  source: 'C:\\local\\big.bin', target: '/remote/big.bin', state: 'done',
+                  attempts: 1, last_error: null, integrity: 'verified', verified_bytes: 4096
+                },
+                {
+                  ts_ms: 100, session_id: 1, item_id: 2, label: 'notes.txt', direction: 'download',
+                  source: '/remote/notes.txt', target: 'C:\\local\\notes.txt', state: 'done',
+                  attempts: 1, last_error: null, integrity: 'failed', verified_bytes: null
+                }
+              ]);
             case 'plugin:window|scale_factor':
               return Promise.resolve(windowScale ?? window.devicePixelRatio);
             case 'plugin:event|listen': {
@@ -291,6 +305,18 @@ test('host-first: a card’s files opens SFTP and browses both sides', async ({ 
   // Both panes list their own filesystem, from distinct commands (local direct, remote event).
   await expect(localPane.getByText('notes.txt')).toBeVisible();
   await expect(remotePane.getByText('config.yml')).toBeVisible();
+});
+// Issue 293 slice A: the durable journal renders once the SFTP view opens.
+test('history: durable transfer records render newest-first with integrity badges', async ({ page }) => {
+  await boot(page);
+  await page.getByTitle('SFTP on web-1').click();
+
+  const history = page.getByRole('region', { name: 'Transfer history' });
+  await expect(history).toBeVisible();
+  await expect(history.getByText('Upload · big.bin')).toBeVisible();
+  await expect(history.getByText('Verified')).toBeVisible();
+  await expect(history.getByText('Download · notes.txt')).toBeVisible();
+  await expect(history.getByText('Failed')).toBeVisible();
 });
 
 test('round-trip: upload a local file to the remote, then download a remote file', async ({
