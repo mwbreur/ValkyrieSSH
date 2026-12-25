@@ -1383,8 +1383,14 @@ where
 /// file. A missing or unreadable ledger starts empty — the guards behave exactly as
 /// they did before persistence existed. Ledger-write failures warn in the rolling logs
 /// and never fail the transfer path (#251), matching the history journal.
+///
+/// Each entry also carries the SHA-256 of the source's first held bytes (#325): a
+/// resume appends only when that fingerprint still matches, so replaced content of
+/// the same size never continues into a wrong partial. Persistence applies one op at
+/// a time against the freshly read file (#326), so concurrent writers keep their own
+/// keys and unique temp names avoid collisions.
 struct ResumeLog {
-    map: Mutex<HashMap<(String, String), (u64, u64)>>,
+    map: Mutex<HashMap<(String, String), (u64, u64, Option<String>)>>,
     host: String,
     file: Option<PathBuf>,
 }
@@ -1398,8 +1404,11 @@ impl ResumeLog {
             match transfer_history::load_resume_ledger(path) {
                 Ok(ledger) => {
                     for e in ledger.hosts.get(host).into_iter().flatten() {
-                        map.entry((e.a.clone(), e.b.clone()))
-                            .or_insert((e.held, e.seen));
+                        map.entry((e.a.clone(), e.b.clone())).or_insert((
+                            e.held,
+                            e.seen,
+                            e.fp.clone(),
+                        ));
                     }
                 }
                 Err(e) => tracing::warn!(error = %e, "resume ledger load failed; starting empty"),
@@ -1412,41 +1421,45 @@ impl ResumeLog {
         }
     }
 
-    fn get(&self, key: &(String, String)) -> Option<(u64, u64)> {
-        self.map.lock().expect("resume log").get(key).copied()
+    fn get(&self, key: &(String, String)) -> Option<(u64, u64, Option<String>)> {
+        self.map
+            .lock()
+            .expect("resume log")
+            .get(key)
+            .map(|(h, s, f)| (*h, *s, f.clone()))
     }
 
-    /// Records one entry, replacing any earlier record for the same key.
-    fn insert(&self, key: (String, String), val: (u64, u64)) {
-        self.mutate(|map| {
-            map.insert(key, val);
-        });
+    /// Records one entry, replacing any earlier record for the same key (#325 carries
+    /// the source prefix fingerprint).
+    fn insert(&self, key: (String, String), val: (u64, u64, Option<String>)) {
+        let (held, seen, fp) = val;
+        self.map
+            .lock()
+            .expect("resume log")
+            .insert(key.clone(), (held, seen, fp.clone()));
+        self.persist(&[transfer_history::LedgerOp::Insert {
+            a: key.0,
+            b: key.1,
+            held,
+            seen,
+            fp,
+        }]);
     }
 
     /// Forgets one entry.
     fn remove(&self, key: &(String, String)) {
-        self.mutate(|map| {
-            map.remove(key);
-        });
+        self.map.lock().expect("resume log").remove(key);
+        self.persist(&[transfer_history::LedgerOp::Remove {
+            a: key.0.clone(),
+            b: key.1.clone(),
+        }]);
     }
 
-    /// Mutates under the lock, then persists the host's namespace outside it — disk
-    /// IO never blocks a guard read, and a failed write warns without failing anything.
-    fn mutate(&self, f: impl FnOnce(&mut HashMap<(String, String), (u64, u64)>)) {
-        let entries = {
-            let mut map = self.map.lock().expect("resume log");
-            f(&mut map);
-            map.iter()
-                .map(|((a, b), (held, seen))| transfer_history::ResumeEntry {
-                    a: a.clone(),
-                    b: b.clone(),
-                    held: *held,
-                    seen: *seen,
-                })
-                .collect::<Vec<_>>()
-        };
+    /// Persists one op against the freshly read file (#326): disk IO never blocks a
+    /// guard read, and a failed write warns without failing anything.
+    fn persist(&self, ops: &[transfer_history::LedgerOp]) {
         if let Some(path) = self.file.as_ref() {
-            if let Err(e) = transfer_history::save_resume_ledger(path, &self.host, &entries) {
+            if let Err(e) = transfer_history::mutate_resume_ledger(path, &self.host, ops) {
                 tracing::warn!(error = %e, "resume ledger write failed");
             }
         }
@@ -1488,6 +1501,38 @@ fn guarded_upload_resume(
     } else {
         None
     }
+}
+
+/// Streams the first `n` bytes of a remote file and hashes them (#325 identity for
+/// download partials). None when the file cannot be opened or read; callers cap `n`.
+async fn remote_prefix_digest(
+    sftp: &russh_sftp::client::SftpSession,
+    path: &str,
+    n: u64,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = sftp.open(path).await.ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut left = n;
+    while left > 0 {
+        let want = usize::try_from(left.min(buf.len() as u64)).ok()?;
+        match tokio::io::AsyncReadExt::read(&mut file, &mut buf[..want]).await {
+            Ok(0) => break,
+            Ok(r) => {
+                hasher.update(&buf[..r]);
+                left -= r as u64;
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 /// Downloads a remote file or, recursively, a remote folder to `local`.
@@ -1593,12 +1638,15 @@ async fn download_file(
     // Resume appends only when the guard holds — local length equals the recorded offset
     // and the remote size is unchanged — so a different or changed remote file is never
     // silently continued into (issue 293 acceptance). A mismatch restarts fresh; an
-    // interrupted attempt records its partial for the next guard.
+    // interrupted attempt records its partial for the next guard. #325 adds the identity
+    // layer: the drained prefix must hash to the fingerprint recorded at failure, else
+    // the attempt restarts from zero.
     cancel.check()?;
     let key = (remote.to_string(), local.to_string());
     let record = resumes.get(&key);
+    let identity = record.as_ref().and_then(|(_, _, f)| f.clone());
     let mut append_at: Option<u64> = None;
-    if let Some((offset, seen_size)) = record {
+    if let Some((offset, seen_size, _fp)) = record {
         let current = sftp.metadata(remote).await.ok().and_then(|m| m.size);
         let held = tokio::fs::metadata(local).await.ok().map(|m| m.len());
         append_at = guarded_download_resume(offset, seen_size, current, held);
@@ -1615,6 +1663,22 @@ async fn download_file(
             .read_exact(&mut prefix)
             .await
             .context("drain held prefix of remote file")?;
+        // Identity (#325): the drained prefix must be what was recorded at failure.
+        let computed = transfer_history::sha256_bytes(&prefix);
+        if !transfer_history::fingerprint_ok(identity.as_deref(), Some(&computed)) {
+            tracing::warn!(
+                remote = remote,
+                local = local,
+                "resume refused: prefix identity changed — restarting fresh"
+            );
+            append_at = None;
+            // The drained stream sits mid-file; a fresh rewrite must cover the whole
+            // remote content, so reopen from zero (#325 acceptance).
+            remote_file = sftp
+                .open(remote)
+                .await
+                .context("reopen remote after identity refusal")?;
+        }
     }
     let result = write_local(
         remote_file,
@@ -1638,7 +1702,14 @@ async fn download_file(
                     .ok()
                     .and_then(|m| m.size)
                     .unwrap_or(held.len());
-                resumes.insert(key, (held.len(), current));
+                // Identity (#325): fingerprint the held prefix from the remote source;
+                // over-cap partials record no fingerprint and resume fails closed.
+                let fp = if held.len() <= transfer_history::MAX_CHECKSUM_BYTES {
+                    remote_prefix_digest(sftp, remote, held.len()).await
+                } else {
+                    None
+                };
+                resumes.insert(key, (held.len(), current, fp));
             }
         }
     }
@@ -2141,8 +2212,9 @@ async fn upload_file(
     cancel.check()?;
     let key = (local.to_string(), remote.to_string());
     let record = resumes.get(&key);
+    let identity = record.as_ref().and_then(|(_, _, f)| f.clone());
     let mut resume_at: Option<u64> = None;
-    if let Some((offset, seen_local)) = record {
+    if let Some((offset, seen_local, _fp)) = record {
         let current_remote = sftp.metadata(remote).await.ok().and_then(|m| m.size);
         let local_len = tokio::fs::metadata(local).await.ok().map(|m| m.len());
         resume_at = guarded_upload_resume(offset, seen_local, current_remote, local_len);
@@ -2150,6 +2222,28 @@ async fn upload_file(
     let mut local_file = tokio::fs::File::open(local)
         .await
         .context("open local file for upload")?;
+    // Identity (#325) is settled before the open mode is chosen: the drained source
+    // prefix must hash to what was recorded at failure, else the attempt restarts.
+    if let Some(offset) = resume_at {
+        let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
+        local_file
+            .read_exact(&mut prefix)
+            .await
+            .context("drain sent prefix")?;
+        let computed = transfer_history::sha256_bytes(&prefix);
+        if !transfer_history::fingerprint_ok(identity.as_deref(), Some(&computed)) {
+            tracing::warn!(
+                local = local,
+                remote = remote,
+                "resume refused: source identity changed — restarting fresh"
+            );
+            resume_at = None;
+            // The drained source sits mid-file; the fresh attempt re-reads from zero.
+            local_file = tokio::fs::File::open(local)
+                .await
+                .context("reopen local file after identity refusal")?;
+        }
+    }
     // A new file gets the source's mode less the server's umask, owner write included
     // so the next upload can replace it; an existing one keeps its own.
     let attrs = FileAttributes {
@@ -2166,14 +2260,6 @@ async fn upload_file(
         .open_with_flags_and_attributes(remote, flags, attrs)
         .await
         .context("create remote file for upload")?;
-    if let Some(offset) = resume_at {
-        // Skip the already-sent prefix of the local source; the remote keeps its part.
-        let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
-        local_file
-            .read_exact(&mut prefix)
-            .await
-            .context("drain sent prefix")?;
-    }
 
     let mut buf = vec![0u8; 65_536];
     let copied = async {
@@ -2212,7 +2298,14 @@ async fn upload_file(
             if let Ok(Ok(meta)) = time::timeout(Duration::from_secs(5), sftp.metadata(remote)).await
             {
                 if let (Some(sz), Ok(ll)) = (meta.size, tokio::fs::metadata(local).await) {
-                    resumes.insert(key.clone(), (sz, ll.len()));
+                    // Identity (#325): fingerprint the source prefix; over-cap partials
+                    // record none and resume fails closed.
+                    let fp = if sz <= transfer_history::MAX_CHECKSUM_BYTES {
+                        transfer_history::sha256_prefix(&local.to_string(), sz)
+                    } else {
+                        None
+                    };
+                    resumes.insert(key.clone(), (sz, ll.len(), fp));
                 }
             }
         }
@@ -3008,10 +3101,10 @@ mod tests {
         let path = tmp.path().join("sftp-resume-ledger.json");
         let key = ("/r/big".to_string(), "/l/big".to_string());
         let before = ResumeLog::open("web", Some(&path));
-        before.insert(key.clone(), (40_000, 100_000));
+        before.insert(key.clone(), (40_000, 100_000, None));
         drop(before); // the restart: task loop and its ledger are gone
         let after = ResumeLog::open("web", Some(&path));
-        assert_eq!(after.get(&key), Some((40_000, 100_000)));
+        assert_eq!(after.get(&key), Some((40_000, 100_000, None)));
         after.remove(&key);
         let again = ResumeLog::open("web", Some(&path));
         assert_eq!(again.get(&key), None, "the removal persisted too");
@@ -3023,7 +3116,7 @@ mod tests {
         let path = tmp.path().join("ledger.json");
         let key = ("/r/big".to_string(), "/l/big".to_string());
         let alpha = ResumeLog::open("alpha", Some(&path));
-        alpha.insert(key.clone(), (40_000, 100_000));
+        alpha.insert(key.clone(), (40_000, 100_000, None));
         drop(alpha);
         // The same path pair on another host inherits nothing — a same-sized file on
         // a different server starts fresh, never appends into a foreign partial.
@@ -3032,7 +3125,7 @@ mod tests {
         let alpha_again = ResumeLog::open("alpha", Some(&path));
         assert_eq!(
             alpha_again.get(&key),
-            Some((40_000, 100_000)),
+            Some((40_000, 100_000, None)),
             "its own namespace survives"
         );
     }
@@ -3343,7 +3436,10 @@ mod tests {
             .expect("open partial");
         part.write_all(b"abcd").await.expect("write partial");
         part.shutdown().await.expect("close partial");
-        resumes.insert((str_of("seed"), str_of("remote.txt")), (4, 6));
+        resumes.insert(
+            (str_of("seed"), str_of("remote.txt")),
+            (4, 6, Some(transfer_history::sha256_bytes(b"abcd"))),
+        );
 
         let cancels = Cancels::default();
         do_upload(
@@ -3402,7 +3498,7 @@ mod tests {
             .expect("open partial");
         part.write_all(b"abcd").await.expect("write partial");
         part.shutdown().await.expect("close partial");
-        resumes.insert((str_of("seed"), str_of("remote.txt")), (10, 6));
+        resumes.insert((str_of("seed"), str_of("remote.txt")), (10, 6, None));
 
         let cancels = Cancels::default();
         do_upload(
@@ -3549,7 +3645,10 @@ mod tests {
 
         // The first attempt got four bytes down before it broke; the pair matches.
         let resumes = resume_log();
-        resumes.insert((str_of("remote.txt"), str_of("local.bin")), (4, 6));
+        resumes.insert(
+            (str_of("remote.txt"), str_of("local.bin")),
+            (4, 6, Some(transfer_history::sha256_bytes(b"abcd"))),
+        );
         std::fs::write(tmp.path().join("local.bin"), "abcd").expect("partial");
 
         let cancels = Cancels::default();
@@ -3608,7 +3707,7 @@ mod tests {
 
         // The recorded offset is stale: ten bytes held locally, remote is six now.
         let resumes = resume_log();
-        resumes.insert((str_of("remote.txt"), str_of("local.bin")), (10, 10));
+        resumes.insert((str_of("remote.txt"), str_of("local.bin")), (10, 10, None));
         std::fs::write(tmp.path().join("local.bin"), "abcdefghij").expect("stale partial");
 
         let cancels = Cancels::default();
@@ -3629,6 +3728,219 @@ mod tests {
             std::fs::read(tmp.path().join("local.bin")).expect("read"),
             b"abcdef",
             "the guard failed, so the file was rebuilt from scratch - an unguarded append would leave junk behind"
+        );
+    }
+
+    #[test]
+    fn fingerprint_guard_covers_legacy_and_replaced_records() {
+        let fp = transfer_history::sha256_bytes(b"abcd");
+        // An exact match resumes.
+        assert!(transfer_history::fingerprint_ok(Some(&fp), Some(&fp)));
+        // Hex casing is not meaning.
+        assert!(transfer_history::fingerprint_ok(
+            Some(fp.to_uppercase().as_str()),
+            Some(&fp)
+        ));
+        // A legacy record with no fingerprint fails closed (#325).
+        assert!(!transfer_history::fingerprint_ok(None, Some(&fp)));
+        // An unreadable prefix fails closed.
+        assert!(!transfer_history::fingerprint_ok(Some(&fp), None));
+        // Replaced content of the same size fails closed.
+        let other = transfer_history::sha256_bytes(b"xyzw");
+        assert!(!transfer_history::fingerprint_ok(Some(&fp), Some(&other)));
+    }
+
+    #[test]
+    fn zero_byte_files_are_verified_not_unavailable() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let empty = tmp.path().join("empty.bin");
+        std::fs::write(&empty, b"").expect("write empty");
+        let st = transfer_history::classify_integrity(
+            crate::ssh::transfer_queue::TransferDirection::Download,
+            "",
+            empty.to_str().expect("utf-8"),
+            Ok(()),
+        );
+        assert_eq!(
+            st,
+            transfer_history::IntegrityState::Verified { bytes: 0 },
+            "#328"
+        );
+        // A directory where a file belongs stays unavailable.
+        let st = transfer_history::classify_integrity(
+            crate::ssh::transfer_queue::TransferDirection::Download,
+            "",
+            tmp.path().to_str().expect("utf-8"),
+            Ok(()),
+        );
+        assert_eq!(st, transfer_history::IntegrityState::Unavailable);
+        // The empty digest is the canonical SHA-256 of nothing.
+        assert_eq!(
+            transfer_history::sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        // A missing file has no prefix fingerprint.
+        assert!(transfer_history::sha256_prefix(
+            tmp.path().join("gone").to_str().expect("utf-8"),
+            4
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn concurrent_ledger_writers_keep_their_own_keys() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("ledger.json");
+        let ka = ("/r/a".to_string(), "/l/a".to_string());
+        let kb = ("/r/b".to_string(), "/l/b".to_string());
+        // Two handles, two threads: each persists one insert against the freshly read
+        // file; unique temp names keep the writes from colliding (#326).
+        let pa = path.clone();
+        let pb = path.clone();
+        let ka_t = ka.clone();
+        let kb_t = kb.clone();
+        let t1 = std::thread::spawn(move || {
+            ResumeLog::open("web", Some(&pa)).insert(ka_t, (10, 20, None));
+        });
+        let t2 = std::thread::spawn(move || {
+            ResumeLog::open("web", Some(&pb)).insert(kb_t, (30, 40, None));
+        });
+        t1.join().expect("writer one");
+        t2.join().expect("writer two");
+        let file = transfer_history::load_resume_ledger(&path).expect("ledger");
+        let ns = file.hosts.get("web").expect("namespace");
+        assert!(
+            ns.iter().any(|e| e.a == ka.0 && e.b == ka.1),
+            "writer one survived"
+        );
+        assert!(
+            ns.iter().any(|e| e.a == kb.0 && e.b == kb.1),
+            "writer two survived"
+        );
+        // A later removal touches only its own key.
+        ResumeLog::open("web", Some(&path)).remove(&ka);
+        let file = transfer_history::load_resume_ledger(&path).expect("ledger");
+        let ns = file.hosts.get("web").expect("namespace");
+        assert!(!ns.iter().any(|e| e.a == ka.0), "the removal landed");
+        assert!(ns.iter().any(|e| e.a == kb.0), "the other key is untouched");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_replaced_remote_of_the_same_size_never_continues() {
+        let Some(sftp) = local_sftp(&[]).await else {
+            eprintln!("no sftp-server on this machine; skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let str_of = |rel: &str| {
+            tmp.path()
+                .join(rel)
+                .to_str()
+                .expect("utf-8 temp dir")
+                .to_string()
+        };
+        std::fs::write(tmp.path().join("seed"), "abcdef").expect("seed");
+        do_upload(
+            &str_of("seed"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&Cancels::default()),
+            &resume_log(),
+        )
+        .await
+        .expect("seed uploaded");
+        // The remote is replaced in place with same-sized different content.
+        let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
+        let mut part = sftp
+            .open_with_flags_and_attributes(str_of("remote.txt"), flags, FileAttributes::empty())
+            .await
+            .expect("open for replace");
+        part.write_all(b"XYZWUV").await.expect("replace content");
+        part.shutdown().await.expect("close replace");
+        // The stale record fingerprints the ORIGINAL prefix; the local partial matches
+        // sizes, so only the identity layer can catch it (#325 acceptance).
+        let resumes = resume_log();
+        resumes.insert(
+            (str_of("remote.txt"), str_of("local.bin")),
+            (4, 6, Some(transfer_history::sha256_bytes(b"abcd"))),
+        );
+        std::fs::write(tmp.path().join("local.bin"), "abcd").expect("partial");
+        let (tx, _rx) = mpsc::channel(8);
+        let mut progress = Progress::start(1, 6, &tx).await;
+        download_file(
+            &sftp,
+            &str_of("remote.txt"),
+            &str_of("local.bin"),
+            None,
+            &mut progress,
+            &no_cancel(&Cancels::default()),
+            &resumes,
+        )
+        .await
+        .expect("guarded fresh restart");
+        assert_eq!(
+            std::fs::read(tmp.path().join("local.bin")).expect("read"),
+            b"XYZWUV",
+            "the identity guard refused the append, so the CURRENT remote was rebuilt whole"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_in_place_modified_source_never_appends_into_a_stale_part() {
+        let Some(sftp) = local_sftp(&[]).await else {
+            eprintln!("no sftp-server on this machine; skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let str_of = |rel: &str| {
+            tmp.path()
+                .join(rel)
+                .to_str()
+                .expect("utf-8 temp dir")
+                .to_string()
+        };
+        std::fs::write(tmp.path().join("src"), "abcdef").expect("source");
+        do_upload(
+            &str_of("src"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&Cancels::default()),
+            &resume_log(),
+        )
+        .await
+        .expect("seed uploaded");
+        // The source is modified in place, same size — the stale record fingerprints
+        // the original prefix (#325 acceptance).
+        std::fs::write(tmp.path().join("src"), "XYZWUV").expect("modify source");
+        let resumes = resume_log();
+        resumes.insert(
+            (str_of("src"), str_of("remote.txt")),
+            (4, 6, Some(transfer_history::sha256_bytes(b"abcd"))),
+        );
+        let cancels = Cancels::default();
+        do_upload(
+            &str_of("src"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&cancels),
+            &resumes,
+        )
+        .await
+        .expect("guarded fresh upload");
+        assert_eq!(
+            do_read_file(&sftp, &str_of("remote.txt"))
+                .await
+                .expect("read back"),
+            "XYZWUV",
+            "the identity guard refused the append; the remote was rewritten whole"
         );
     }
 
