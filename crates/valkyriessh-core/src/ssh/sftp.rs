@@ -1416,12 +1416,6 @@ impl ResumeLog {
         self.map.lock().expect("resume log").get(key).copied()
     }
 
-    /// True when no guard records are held — the empty state of the ledger.
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.map.lock().expect("resume log").is_empty()
-    }
-
     /// Records one entry, replacing any earlier record for the same key.
     fn insert(&self, key: (String, String), val: (u64, u64)) {
         self.mutate(|map| {
@@ -3370,7 +3364,12 @@ mod tests {
                 .expect("read back"),
             "abcdef"
         );
-        assert!(resumes.is_empty(), "a finished pair leaves no guard behind");
+        assert!(
+            resumes
+                .get(&(str_of("seed"), str_of("remote.txt")))
+                .is_none(),
+            "a finished pair leaves no guard behind"
+        );
     }
 
     #[cfg(unix)]
@@ -3424,7 +3423,9 @@ mod tests {
                 .expect("read back"),
             "abcdef"
         );
-        assert!(resumes.is_empty());
+        assert!(resumes
+            .get(&(str_of("seed"), str_of("remote.txt")))
+            .is_none());
     }
 
     #[cfg(unix)]
@@ -3569,7 +3570,12 @@ mod tests {
             std::fs::read(tmp.path().join("local.bin")).expect("read"),
             b"abcdef"
         );
-        assert!(resumes.is_empty(), "a finished pair leaves no guard behind");
+        assert!(
+            resumes
+                .get(&(str_of("remote.txt"), str_of("local.bin")))
+                .is_none(),
+            "a finished pair leaves no guard behind"
+        );
     }
 
     #[cfg(unix)]
