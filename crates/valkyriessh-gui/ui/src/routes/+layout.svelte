@@ -16,6 +16,7 @@
   import { terminalFont } from '#lib/stores/terminalFont';
   import { windowBackground, terminalBackground } from '#lib/stores/background';
   import { workspaceLayout } from '#lib/stores/workspaceLayout';
+  import { terminalProfiles } from '#lib/stores/terminalProfiles';
   import { sessions } from '#lib/stores/sessions';
   import { lastError, notificationTimeout } from '#lib/stores/notifications';
   import { confirmQuit, handleCloseRequested, quitPrompt } from '#lib/stores/quit';
@@ -46,6 +47,7 @@
     void windowBackground.hydrate();
     void terminalBackground.hydrate();
     void workspaceLayout.hydrate();
+    void terminalProfiles.hydrate();
     void sessions.hydrateSavedTabs();
     void confirmQuit.hydrate();
     void notificationTimeout.hydrate();
