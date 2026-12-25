@@ -1,6 +1,6 @@
 # Capability matrix (#295)
 
-Status map for the post-audit workstreams, verified against `main` at `9606f0b` (2026-12-24).
+Status map for the post-audit workstreams, verified against `main` at `ee328e85` (2026-12-25).
 This is the index deliverable of [#295](https://github.com/mwbreur/ValkyrieSSH/issues/295): one place
 that separates **shipped and verified**, **shipped but unverified**, **planned** and **not supported**.
 Every row cites a concrete artifact (source file, PR number, or doc). Enterprise rows follow the
@@ -65,16 +65,16 @@ were closed after being squash-merged into main, so their content is on `main` b
 
 | Capability | Status | Artifact |
 |---|---|---|
-| Single authoritative version source (Cargo/Tauri/packaged) | shipped-and-verified | PR #297 merged; `gui/tauri.conf.json` = 2.9.5 matches workspace (#290) |
+| Single authoritative version source (Cargo/Tauri/packaged) | shipped-and-verified | PR #297 merged; `crates/valkyriessh-gui/tauri.conf.json` = 2.9.6 matches workspace (#290) |
 | CI gates: cargo test, Playwright e2e, Android cross-compile + dex verify | shipped-and-verified | `.github/workflows/ci.yml`, `android.yml`; PR #300 Kotlin unit tests (CI) |
 | Durable SFTP transfer history panel (#293 slice) | shipped-and-verified | `ui/src/lib/transferHistory.ts`; PR #316 closed-after-squash; e2e `sftp.spec.ts` |
 | SHA-256 checksum tier + integrity verdicts (#293) | shipped-and-verified | commit `9606f0b` = main tip (PR #319); PR #303 merged for core verdicts |
 | Live throughput readout on transfer strip | shipped-and-verified | commit `78c3b9e` (PR #318); `stores/sftp.ts`, `throughput.test.ts` |
-| Resumable transfers across restarts (#293 remaining AC) | planned | Issue #293 still open; no resume-ledger artifact on `main` |
-| Android WorkManager background sync (code side) | shipped-but-unverified | `gui/src/headless.rs`, `android_init.rs`; Kotlin `sync/BackgroundSync.kt`, `SyncWorker.kt`; issues #169/#172/#182 |
-| Keystore-persisted sync key (`DeviceVaultLayer`) | shipped-but-unverified | JNI bridge in `android_init.rs`; physical-device proof outstanding (#172) |
-| Android local-network permission lifecycle (#288) | shipped-and-verified (logic) / unverified (OS enforcement) | PR #300 merged; `PermissionPolicy` unit tests in CI; dialog enforcement is a manual-matrix row only |
-| Android physical-device qualification checklist | shipped (doc) — evidence pending | [android-device-qualification.md](android-device-qualification.md), PR #302 merged (#289); manual matrix not yet run on hardware → device-dependent rows stay **shipped-but-unverified** |
+| Resumable transfers across restarts | shipped-but-unverified for correctness | `ssh/sftp.rs` guarded resume path and persistent resume ledger; correctness hardening tracked in #325/#326 |
+| Android WorkManager background sync (code side) | shipped-but-unverified | `gui/src/headless.rs`, `android_init.rs`; Kotlin `sync/BackgroundSync.kt`, `SyncWorker.kt`; physical-device qualification tracked in #329 |
+| Keystore-persisted sync key (`DeviceVaultLayer`) | shipped-but-unverified | JNI bridge in `android_init.rs`; physical-device proof outstanding (#329) |
+| Android local-network permission lifecycle | shipped-but-unverified (OS enforcement) | `PermissionPolicy` unit tests in CI; real-device Android 17 dialog/denial/retry verification tracked in #329 |
+| Android physical-device qualification checklist | shipped (doc) — evidence pending | [android-device-qualification.md](android-device-qualification.md); physical-device execution and evidence tracked in #329 |
 | macOS artifact completeness (.dmg assets) | shipped-but-unverified | CHANGELOG 2.9.5: macOS leg attaches `.dmg` when it completes but is not a gating check since #192 (CI 2.9.1 entry) |
 | Reproducible release checks / build provenance / SBOM | not supported | No artifact on `main`; Enterprise-Roadmap cross-cutting #236 only |
 
@@ -88,12 +88,20 @@ were closed after being squash-merged into main, so their content is on `main` b
 
 ## Prioritised next-release milestones
 
-1. **M1 — Run the Android qualification matrix on real hardware** (gate for M2 claims). Execute the manual rows in [android-device-qualification.md](android-device-qualification.md) and record device/version/commit/result per release candidate. Until then, no release may claim durable background sync or Keystore recovery (#169/#172/#182, #289).
-2. **M2 — Close #293's remaining AC**: resume-ledger persistence across restarts. History, checksum tier and throughput are already on `main` (PRs #303 merged; #316/#318/#319 squashed in).
+1. **M1 — Run the Android qualification matrix on real hardware** (gate for claims). Execute the manual rows in [android-device-qualification.md](android-device-qualification.md) and record device/version/commit/result per release candidate. Until then, no release may claim durable background sync or Keystore recovery (#329).
+2. **M2 — Harden resumable SFTP correctness**: validate content identity before resuming, serialize concurrent ledger writes and test restart/corruption cases (#325/#326). The persistence feature exists; its safety guarantees need further validation.
 3. **M3 — Remaining #296 slices** under the umbrella issue: dashboard/terminal workflow items beyond the shipped drill-down (`49c19a3`) and split-pane layouts (`stores/workspaceLayout.ts` + test).
-4. **M4 — #288 completion**: code merged via PR #300; close only with the OS-enforcement evidence from M1's matrix rows.
+4. **M4 — Android permission verification**: retain the distinction between unit-tested policy logic and actual OS enforcement; close validation only with M1 device evidence (#329).
 5. **M5 — ADR-001 maintainer review decision** (#230): approve or reject the control-plane proposal before any enterprise implementation starts; if approved, sequence per Enterprise-Roadmap P1→P3 (#231–#236).
-6. **Release hygiene**: restore a macOS evidence leg for artifact completeness (currently non-gating since #192); keep the version-alignment gate from PR #297 in place.
+6. **Release hygiene**: restore a macOS evidence leg for artifact completeness (currently non-gating since #192); keep the version-alignment gate from PR #297 in place; verify published release assets independently from tags.
+
+## Additional release-quality follow-up
+
+- **Transfer integrity semantics:** local SHA-256 history is not proof of remote-to-local equality. Distinct states and remote comparison are tracked in #327; valid empty-file hashing is tracked in #328.
+- **Resume ledger concurrency:** multi-session lost-update and temp-file collision risks are tracked in #326.
+- **Broader security and reliability qualification:** focused review and stress/recovery coverage are tracked in #331 and #332.
+- **Enterprise control plane:** ADR review and staged implementation boundaries are tracked in #333; no enterprise capability should be presented as shipped until implemented and tested.
+- **UX consolidation:** task-based host, terminal and SFTP workflow improvements are tracked in #334.
 
 ## Explicit non-goals
 
