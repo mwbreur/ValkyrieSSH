@@ -1141,12 +1141,202 @@ impl SyncBackend for WebDAVBackend {
     }
 }
 
+/// Environment variable the Valkyrie Cloud customer bearer token is read from at
+/// run time (`vsk_live_...`). Never persisted in `config.toml`.
+pub const VALKYRIE_CLOUD_TOKEN_ENV: &str = "VALKYRIESSH_CLOUD_TOKEN";
+
+/// The Valkyrie Cloud bearer token from the environment, if set and non-blank.
+pub fn valkyrie_cloud_token_from_env() -> Option<String> {
+    std::env::var(VALKYRIE_CLOUD_TOKEN_ENV)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Zero-knowledge Valkyrie Cloud backend: speaks directly to `valkyrie-cloud`'s
+/// `/api/v1/sync/{namespace}` REST API with Bearer auth and native `ETag` /
+/// `If-Match` / `If-None-Match: *` optimistic concurrency. Like [`WebDAVBackend`],
+/// it only ever transmits opaque `VSC1` ciphertext envelopes and refuses cleartext
+/// HTTP to non-loopback hosts.
+pub struct ValkyrieCloudBackend {
+    client: reqwest::Client,
+    base_url: String,
+    bearer_token: String,
+}
+
+impl ValkyrieCloudBackend {
+    pub fn new(base_url: &str, timeout_secs: u64, bearer_token: String) -> Result<Self> {
+        let token = bearer_token.trim().to_string();
+        anyhow::ensure!(
+            !token.is_empty(),
+            "Valkyrie Cloud sync requires a bearer token (export {VALKYRIE_CLOUD_TOKEN_ENV})"
+        );
+        let url = reqwest::Url::parse(base_url.trim())
+            .with_context(|| format!("invalid Valkyrie Cloud URL {base_url:?}"))?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "Valkyrie Cloud URL must be http(s), got {:?}",
+            url.scheme()
+        );
+        let host = url
+            .host_str()
+            .context("Valkyrie Cloud URL must include a host")?;
+        anyhow::ensure!(
+            url.username().is_empty() && url.password().is_none(),
+            "Valkyrie Cloud credentials must not be embedded in the URL; export {VALKYRIE_CLOUD_TOKEN_ENV}"
+        );
+        let ip_host = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host);
+        let is_loopback = host.eq_ignore_ascii_case("localhost")
+            || ip_host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        anyhow::ensure!(
+            url.scheme() == "https" || is_loopback,
+            "refusing to send Valkyrie Cloud bearer token over cleartext http to non-loopback host {host:?}; use https://"
+        );
+        let timeout = timeout_secs.clamp(
+            CloudSyncConfig::MIN_TIMEOUT_SECS,
+            CloudSyncConfig::MAX_TIMEOUT_SECS,
+        );
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(timeout))
+            .build()
+            .context("building Valkyrie Cloud HTTP client")?;
+        Ok(Self {
+            client,
+            base_url: url.as_str().trim_end_matches('/').to_string(),
+            bearer_token: token,
+        })
+    }
+
+    fn sync_url(&self, entry_id: &str) -> Result<String> {
+        validate_entry_id(entry_id)?;
+        Ok(format!("{}/api/v1/sync/{entry_id}", self.base_url))
+    }
+}
+
+#[async_trait]
+impl SyncBackend for ValkyrieCloudBackend {
+    async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()> {
+        let url = self.sync_url(entry_id)?;
+        let response = self
+            .client
+            .put(&url)
+            .bearer_auth(&self.bearer_token)
+            .body(blob.to_vec())
+            .send()
+            .await
+            .context("Valkyrie Cloud sync push failed")?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "Valkyrie Cloud sync push to {url} returned HTTP {}",
+            response.status().as_u16()
+        );
+        Ok(())
+    }
+
+    async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>> {
+        let url = self.sync_url(entry_id)?;
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(&self.bearer_token)
+            .send()
+            .await
+            .context("Valkyrie Cloud sync pull failed")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            response.status().is_success(),
+            "Valkyrie Cloud sync pull from {url} returned HTTP {}",
+            response.status().as_u16()
+        );
+        Ok(Some(
+            response
+                .bytes()
+                .await
+                .context("reading Valkyrie Cloud sync response body")?
+                .to_vec(),
+        ))
+    }
+
+    async fn pull_versioned(&self, entry_id: &str) -> Result<Option<StoredBlob>> {
+        let url = self.sync_url(entry_id)?;
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(&self.bearer_token)
+            .send()
+            .await
+            .context("Valkyrie Cloud versioned pull failed")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            response.status().is_success(),
+            "Valkyrie Cloud versioned pull from {url} returned HTTP {}",
+            response.status().as_u16()
+        );
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let bytes = response
+            .bytes()
+            .await
+            .context("reading Valkyrie Cloud sync response body")?
+            .to_vec();
+        Ok(Some(StoredBlob { bytes, etag }))
+    }
+
+    async fn push_conditional(
+        &self,
+        entry_id: &str,
+        blob: &[u8],
+        expected: Option<&str>,
+    ) -> Result<bool> {
+        let url = self.sync_url(entry_id)?;
+        let req = match expected {
+            Some(etag) => self
+                .client
+                .put(&url)
+                .header(reqwest::header::IF_MATCH, etag),
+            None => self
+                .client
+                .put(&url)
+                .header(reqwest::header::IF_NONE_MATCH, "*"),
+        };
+        let response = req
+            .bearer_auth(&self.bearer_token)
+            .body(blob.to_vec())
+            .send()
+            .await
+            .context("Valkyrie Cloud conditional push failed")?;
+        if response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Ok(false);
+        }
+        anyhow::ensure!(
+            response.status().is_success(),
+            "Valkyrie Cloud conditional push to {url} returned HTTP {}",
+            response.status().as_u16()
+        );
+        Ok(true)
+    }
+}
+
 /// Build the [`SyncBackend`] selected by a `[cloud-sync]` config section:
 /// `"local"` → [`LocalDirBackend`] under `<config dir>/sync/blobs`,
 /// `"webdav"` → [`WebDAVBackend`] for the configured URL (password read from
-/// [`WEBDAV_PASSWORD_ENV`] at run time, never from disk).
+/// [`WEBDAV_PASSWORD_ENV`] at run time, never from disk),
+/// `"valkyrie_cloud"` → [`ValkyrieCloudBackend`] for the configured URL (bearer
+/// token read from [`VALKYRIE_CLOUD_TOKEN_ENV`] at run time, never from disk).
 /// Fails when the section is disabled, the backend name is unknown, or a
-/// WebDAV setup is missing its URL/credentials.
+/// remote setup is missing its URL/credentials.
 pub fn backend_from_config(config: &CloudSyncConfig) -> Result<Box<dyn SyncBackend>> {
     backend_from_config_with_config_dir(config, crate::utils::platform::app_config_dir())
 }
@@ -1192,8 +1382,25 @@ fn backend_from_config_with_config_dir(
                 creds,
             )?))
         }
+        "valkyrie_cloud" => {
+            anyhow::ensure!(
+                !config.url.trim().is_empty(),
+                "[cloud-sync] backend \"valkyrie_cloud\" requires a url"
+            );
+            let token = valkyrie_cloud_token_from_env().with_context(|| {
+                format!(
+                    "[cloud-sync] backend \"valkyrie_cloud\" requires a bearer token — \
+                     export {VALKYRIE_CLOUD_TOKEN_ENV} (tokens are never stored in the config file)"
+                )
+            })?;
+            Ok(Box::new(ValkyrieCloudBackend::new(
+                &config.url,
+                config.timeout_secs,
+                token,
+            )?))
+        }
         other => anyhow::bail!(
-            "unknown [cloud-sync] backend {other:?} (expected \"local\" or \"webdav\")"
+            "unknown [cloud-sync] backend {other:?} (expected \"local\", \"webdav\", or \"valkyrie_cloud\")"
         ),
     }
 }
@@ -3265,5 +3472,38 @@ mod tests {
         let engine = SyncEngine::new(&dir);
         assert_eq!(load_manifest(&dir).expect("legacy").entries[0].origin, "");
         assert!(engine.conflict_records().expect("ledger").is_empty());
+    }
+
+    #[test]
+    fn valkyrie_cloud_backend_enforces_tls_for_remote_hosts_and_requires_token() {
+        // Empty token refused
+        assert!(
+            ValkyrieCloudBackend::new("https://sync.valkyriessh.dev", 15, "  ".into()).is_err()
+        );
+        // Cleartext HTTP to non-loopback host refused
+        assert!(ValkyrieCloudBackend::new(
+            "http://sync.valkyriessh.dev",
+            15,
+            "vsk_live_test".into()
+        )
+        .is_err());
+        // Embedded credentials in URL refused
+        assert!(ValkyrieCloudBackend::new(
+            "https://user:pass@sync.valkyriessh.dev",
+            15,
+            "vsk_live_test".into()
+        )
+        .is_err());
+        // Loopback HTTP allowed for local dev/tests
+        assert!(
+            ValkyrieCloudBackend::new("http://127.0.0.1:8787", 15, "vsk_live_test".into()).is_ok()
+        );
+        // Remote HTTPS allowed
+        assert!(ValkyrieCloudBackend::new(
+            "https://sync.valkyriessh.dev/",
+            15,
+            "vsk_live_test".into()
+        )
+        .is_ok());
     }
 }

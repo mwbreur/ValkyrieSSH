@@ -1779,6 +1779,10 @@ username: string;
  */
 webdavPasswordAvailable: boolean; 
 /**
+ * Whether `VALKYRIESSH_CLOUD_TOKEN` is set in this process for the `valkyrie_cloud` backend.
+ */
+valkyrieCloudTokenAvailable: boolean; 
+/**
  * Which allowlisted entry ids this machine syncs (issue #98): a subset of
  * `["hosts", "settings", "vault-refs"]`. Deselected entries stay local —
  * they are never sealed or pushed.

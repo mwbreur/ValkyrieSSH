@@ -49,6 +49,9 @@ pub struct CloudSyncStatusDto {
     /// Whether `VALKYRIESSH_WEBDAV_PASSWORD` is set in this process — a username
     /// without it makes every WebDAV call fail with an actionable message.
     pub webdav_password_available: bool,
+    /// Whether `VALKYRIESSH_CLOUD_TOKEN` is set in this process for the
+    /// `valkyrie_cloud` backend.
+    pub valkyrie_cloud_token_available: bool,
     /// Which allowlisted entry ids this machine syncs (issue #98): a subset of
     /// `["hosts", "settings", "vault-refs"]`. Deselected entries stay local —
     /// they are never sealed or pushed.
@@ -113,6 +116,8 @@ fn status_from_config(config: &CloudSyncConfig) -> CloudSyncStatusDto {
         url: config.url.clone(),
         username: config.username.clone(),
         webdav_password_available: valkyriessh_core::sync::webdav_password_from_env().is_some(),
+        valkyrie_cloud_token_available: valkyriessh_core::sync::valkyrie_cloud_token_from_env()
+            .is_some(),
         sync_entries: config.sync_entries.clone(),
         background_sync: config.background_sync,
         sync_interval_mins: config.sync_interval_mins,
@@ -302,15 +307,15 @@ pub fn sync_configure(
     sync_interval_mins: u64,
 ) -> Result<CloudSyncStatusDto, String> {
     match backend.as_str() {
-        "local" | "webdav" => {}
+        "local" | "webdav" | "valkyrie_cloud" => {}
         other => {
             return Err(format!(
-                "unknown cloud-sync backend {other:?} (expected \"local\" or \"webdav\")"
+                "unknown cloud-sync backend {other:?} (expected \"local\", \"webdav\", or \"valkyrie_cloud\")"
             ))
         }
     }
-    if backend == "webdav" && url.trim().is_empty() {
-        return Err("the webdav backend requires a URL".to_string());
+    if (backend == "webdav" || backend == "valkyrie_cloud") && url.trim().is_empty() {
+        return Err(format!("the {backend} backend requires a URL"));
     }
     let app = load_app_config(None).map_err(|e| e.to_string())?;
     let next = CloudSyncConfig {

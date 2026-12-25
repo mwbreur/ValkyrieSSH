@@ -1363,17 +1363,22 @@ async function saveGeneral() {
               >
                 <option value="local">Local directory (offline)</option>
                 <option value="webdav">WebDAV</option>
+                <option value="valkyrie_cloud">Valkyrie Cloud (Zero-Knowledge)</option>
               </Select>
             </div>
             <div>
-              <label for="sync-url" class="mb-1 block text-sm">WebDAV URL</label>
+              <label for="sync-url" class="mb-1 block text-sm">
+                {syncBackend === 'valkyrie_cloud' ? 'Valkyrie Cloud URL' : 'WebDAV URL'}
+              </label>
               <input
                 id="sync-url"
                 type="text"
                 bind:value={syncUrl}
-                disabled={syncBusy || syncBackend !== 'webdav'}
+                disabled={syncBusy || (syncBackend !== 'webdav' && syncBackend !== 'valkyrie_cloud')}
                 onchange={() => void saveSyncPrefs()}
-                placeholder="https://dav.example.org/valkyrie"
+                placeholder={syncBackend === 'valkyrie_cloud'
+                  ? 'https://sync.valkyriessh.dev'
+                  : 'https://dav.example.org/valkyrie'}
                 class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm disabled:opacity-50 min-w-0 max-w-full max-[320px]:px-1.5"
               />
             </div>
@@ -1394,6 +1399,12 @@ async function saveGeneral() {
             <p class="text-xs text-status-warn">
               A WebDAV username is set but VALKYRIESSH_WEBDAV_PASSWORD is not exported — start the
               app with that environment variable (the password is never stored in the config).
+            </p>
+          {/if}
+          {#if syncStatus.backend === 'valkyrie_cloud' && !syncStatus.valkyrieCloudTokenAvailable}
+            <p class="text-xs text-status-warn">
+              Valkyrie Cloud is selected but VALKYRIESSH_CLOUD_TOKEN is not exported — start the
+              app with your customer token (vsk_live_…) exported in that environment variable.
             </p>
           {/if}
 
