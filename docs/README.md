@@ -10,6 +10,9 @@ This folder contains maintained project documentation and implementation notes. 
 - [Contributing](../CONTRIBUTING.md) — development setup, tests, conventions and pull-request checklist.
 - [Android release signing](android-signing.md) — release keystore handling, CI signing and safe password rotation. Never put signing secrets in source control or issues.
 - [Android device qualification](android-device-qualification.md) — the physical-device checklist that gates claims of durable background sync and Keystore key recovery (#289); separates CI-proven gates from manual matrix rows.
+- [Release checklist](release-checklist.md) — repeatable tag/release gate: version coherence, CI evidence, claim separation (#330).
+- [Security review](security-review.md) — threat-model review of SSH, vault, sync and update paths with findings and the posture statement (#331); internal review, not a pen test.
+- [Workload matrix](workload-matrix.md) — cross-platform stress/recovery qualification scenarios with fixtures and bounded-run rules (#332).
 
 ## Design and implementation notes
 
@@ -20,6 +23,8 @@ This folder contains maintained project documentation and implementation notes. 
 - [Fleet operations design](design/fleet-operations.md) — health scans, preview-then-confirm snippet operations, schedules and redacted local history (#189 foundations F0–F4).
 - [ADR-001: enterprise control-plane decisions](design/enterprise-control-plane-adr.md) — proposed decision record for the optional control plane (#230): API boundary, metadata-only data ownership, identity/device lifecycle, RBAC enforcement points, offline fail-closed defaults, storage evaluation and abuse-case matrix. Awaiting maintainer review; no implementation starts before approval.
 - [GUI information architecture](design/gui-information-architecture.md) — IA specification for #240: proposed sections mapped to shipped surfaces, enterprise gating rules, UX requirement checklist and rollout waves. No placeholder screens at any point.
+- [Enterprise staged plan](design/enterprise-staged-plan.md) — milestone breakdown E0–E5 of ADR-001 with boundary definitions and acceptance measures (#333); design only, implementation after approval.
+- [UX & operations assessment](ux-assessment.md) — task-based friction review of advanced host/terminal/SFTP workflows with priorities (#334).
 
 Design documents are engineering records, not promises that every proposed or partially completed capability is production-ready. Confirm current implementation and open tracking issues before relying on a roadmap item.
 
