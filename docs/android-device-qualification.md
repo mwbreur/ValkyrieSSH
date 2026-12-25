@@ -52,3 +52,19 @@ Until a matrix row is recorded, docs must describe the behaviour as *platform-de
 with proof outstanding* (as `docs/README.md`'s Android status section does today), never
 as verified. After recording, move the claim to verified and keep the record linked from
 tracking issue #182.
+
+## Recorded device runs
+
+### 2026-12-25 · POCO F9 Ultra (`26077PC53G`) · Android 17 (API 37) · `v2.9.6` (`7a62623`)
+
+Tested via wireless ADB on signed release `Valkyriessh.2.9.6.apk` (`versionCode=2009006`, `targetSdk=37`) upgraded in place over `2.9.4`:
+
+| Row | Result | Evidence |
+|---|---|---|
+| 1 — Reboot durability | **PASS** | After `adb reboot` (`uptime: 0 min`, before launching any Activity), OS started `com.mwbreur.valkyriessh` headlessly, initialized WorkManager (`WM-WrkMgrInitializer` → `SystemJobScheduler`), and preserved the single unique periodic job (`EXTRA_WORK_SPEC_ID=310d7bfb-836f-4d81-b951-6ee53cfe3972`, `EXTRA_IS_PERIODIC=true`). Two subsequent relaunches with `am force-stop` kept the exact same `EXTRA_WORK_SPEC_ID` (no duplicate chains). `ACCESS_LOCAL_NETWORK: granted=true` survived reboot. |
+| 2 — Force-stop + relaunch | **PASS** | After `am force-stop` and relaunch, `BackgroundSync` loaded `libvalkyriessh_gui.so` cleanly (no `UnsatisfiedLinkError`), scheduled unique periodic work, and `SyncWorker` invoked Rust `nativeRunOnce()` (`[vsk-sync] round skipped: background sync off` → `jobFinished` with no retry pressure). |
+| 3 — Backgrounding / process eviction | **PASS** | Backgrounded (`KEYCODE_HOME`), evicted process (`am kill`, verified PID gone), and triggered `cmd jobscheduler run -f` — Android booted a fresh headless process with no Activity and zero crashes. |
+| 4 — Battery optimisation / cadence floor | **PASS** | JobScheduler recorded `Minimum latency: +14m59s998ms` (15-min OS floor) and WorkManager cancelled a premature forced run and rescheduled for the remaining cadence window (no tight loop). |
+| 5 — Network constraint | **PASS** | JobScheduler recorded `Required constraints: TIMING_DELAY CONNECTIVITY FLEXIBILITY` with `Capabilities: INTERNET&TRUSTED&VALIDATED` (`NetworkType.CONNECTED`) and exponential backoff (`policy=1 initial=+30s0ms`). |
+| 6–9 — Keystore persisted key & failure backoff | **NOT RUN** | Background cloud sync was disabled on the test device (`round skipped: background sync off`); Keystore sealing/invalidation and network-failure retry backoff remain outstanding until exercised with cloud sync enabled. |
+| 10 — Android 17 `ACCESS_LOCAL_NETWORK` permission | **PASS** | After `pm revoke` + `am force-stop` + relaunch, `LocalNetworkPermission` fired the deferred runtime prompt on Xiaomi HyperOS (`Requesting runtime permission android.permission.ACCESS_LOCAL_NETWORK`). User tapped Allow; `handleResult` logged `ACCESS_LOCAL_NETWORK granted` (`USER_SET\|USER_SENSITIVE_WHEN_GRANTED`), and subsequent launch re-read `ACCESS_LOCAL_NETWORK already granted` from the OS. |
