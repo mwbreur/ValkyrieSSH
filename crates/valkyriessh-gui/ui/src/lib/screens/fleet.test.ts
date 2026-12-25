@@ -4,12 +4,14 @@ import {
   DASH,
   UNASSIGNED_GROUP,
   fleetCounts,
+  fleetCsv,
   formatMetric,
   groupHealth,
   hostStateToStatus,
   hostsInScope,
   scopeSummary,
   stateLabel,
+  toExportRows,
   toRows,
   worstState,
 } from './fleet';
@@ -253,5 +255,92 @@ describe('group health drill-down (issue 296 slice)', () => {
     const ok = groupHealth([result({ name: 'h', state: 'healthy' })], groups([['h', 'g']]));
     expect(worstState(ok[0].rows)).toBe('healthy');
     expect(worstState([])).toBeNull();
+  });
+});
+
+describe('status export rows', () => {
+  it('a probed host reads online whatever its state; unreachable offline; cancelled unknown', () => {
+    const rows = toExportRows(
+      report([
+        result({ name: 'h', state: 'healthy' }),
+        result({ name: 'w', state: 'warning' }),
+        result({ name: 'c', state: 'critical' }),
+        result({ name: 'u', state: 'unreachable' }),
+        result({ name: 'x', state: 'cancelled' })
+      ]),
+      new Map()
+    );
+    expect(rows.map((r) => r.status)).toEqual(['online', 'online', 'online', 'offline', 'unknown']);
+  });
+
+  it('group, tags and maintenance resolve from the saved host by name', () => {
+    const rows = toExportRows(
+      report([result({ name: 'known', state: 'healthy' })]),
+      new Map([['known', { group: ' ops ', tags: ['prod'], maintenance: true }]])
+    );
+    expect(rows[0]).toEqual({
+      name: 'known',
+      group: 'ops',
+      tags: ['prod'],
+      status: 'online',
+      maintenance: true
+    });
+  });
+
+  it('names the store does not know go Unassigned with no tags and a null flag', () => {
+    const rows = toExportRows(report([result({ name: 'ghost', state: 'unreachable' })]), new Map());
+    expect(rows[0]).toEqual({
+      name: 'ghost',
+      group: UNASSIGNED_GROUP,
+      tags: [],
+      status: 'offline',
+      maintenance: null
+    });
+  });
+
+  it('rows keep request order, one per scanned host; an empty fleet exports none', () => {
+    const rows = toExportRows(
+      report([result({ name: 'b', state: 'healthy' }), result({ name: 'a', state: 'cancelled' })]),
+      new Map()
+    );
+    expect(rows.map((r) => r.name)).toEqual(['b', 'a']);
+    expect(toExportRows(report([]), new Map())).toEqual([]);
+  });
+});
+
+describe('fleet CSV serialisation', () => {
+  const HEADER = 'name,group,tags,status,maintenance';
+
+  it('quotes only cells holding commas, quotes or newlines; inner quotes double', () => {
+    const csv = fleetCsv([
+      { name: 'host,1', group: 'say "hi"', tags: ['a,b'], status: 'online', maintenance: false }
+    ]);
+    // A lone tag 'a,b' joins to itself — the comma inside forces quoting.
+    expect(csv).toBe(`${HEADER}\n"host,1","say ""hi""","a,b",online,false\n`);
+  });
+
+  it('an empty fleet exports the header alone — never an empty string', () => {
+    expect(fleetCsv([])).toBe(`${HEADER}\n`);
+  });
+
+  it('maintenance prints true/false; an unsaved host leaves the cell blank', () => {
+    const csv = fleetCsv([
+      { name: 'a', group: 'g', tags: [], status: 'online', maintenance: true },
+      { name: 'b', group: 'g', tags: [], status: 'offline', maintenance: false },
+      { name: 'c', group: UNASSIGNED_GROUP, tags: [], status: 'unknown', maintenance: null }
+    ]);
+    expect(csv).toBe(`${HEADER}\na,g,,online,true\nb,g,,offline,false\nc,Unassigned,,unknown,\n`);
+  });
+
+  it('unicode names and tags survive untouched', () => {
+    const csv = fleetCsv([
+      { name: 'srv-α', group: 'ünïcode', tags: ['ホスト', '🚀'], status: 'online', maintenance: true }
+    ]);
+    expect(csv).toBe(`${HEADER}\nsrv-α,ünïcode,ホスト|🚀,online,true\n`);
+  });
+
+  it('a newline inside a cell stays quoted so the row set is unambiguous', () => {
+    const csv = fleetCsv([{ name: 'line\nbreak', group: '', tags: [], status: 'online', maintenance: null }]);
+    expect(csv).toBe(`${HEADER}\n"line\nbreak",,,online,\n`);
   });
 });

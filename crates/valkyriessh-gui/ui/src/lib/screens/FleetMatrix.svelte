@@ -10,17 +10,19 @@
   import { dashboardView } from '#lib/stores/dashboardView';
   import { hosts } from '#lib/stores/hosts';
   import { fleetScanCancel, fleetScanRun } from '#lib/ipc/commands';
-  import type { FleetReportDto } from '#lib/bindings';
+  import type { FleetReportDto, HostDto } from '#lib/bindings';
   import {
     DASH,
     UNASSIGNED_GROUP,
     fleetCounts,
+    fleetCsv,
     formatMetric,
     groupHealth,
     hostStateToStatus,
     hostsInScope,
     scopeSummary,
     stateLabel,
+    toExportRows,
     toRows,
     worstState,
   } from './fleet';
@@ -50,6 +52,13 @@
   const visibleRows = $derived(
     groupFilter === null ? rows : (groups.find((g) => g.label === groupFilter)?.rows ?? [])
   );
+  /** Saved-host lookup by name (first entry wins, the backend's own resolution), so an
+ *   exported row carries the group, tags and maintenance flag of the host probed. */
+  const hostByName = $derived.by(() => {
+    const map = new Map<string, HostDto>();
+    for (const h of $hosts) if (!map.has(h.name)) map.set(h.name, h);
+    return map;
+  });
   const detail = $derived(
     report !== null && detailIndex !== null ? (report.results[detailIndex] ?? null) : null
   );
@@ -81,6 +90,19 @@
     groupFilter = groupFilter === label ? null : label;
     detailIndex = null;
   }
+
+  /** Download the last scan as a CSV file — pure client-side Blob + anchor click, no
+ *   backend command. Empty fleets still download: the header documents the columns. */
+  function exportStatus(): void {
+    if (report === null) return;
+    const csv = fleetCsv(toExportRows(report, hostByName));
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'fleet-status.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 </script>
 
 <section class="flex min-w-0 flex-col gap-4 p-4 max-sm:gap-3 max-sm:p-3" aria-label={$t('nav.fleet')}>
@@ -99,6 +121,11 @@
     {:else}
       <Button variant="primary" disabled={inScope.length === 0} onclick={runScan}>
         {scopeSummary(inScope.length)}
+      </Button>
+    {/if}
+    {#if report !== null}
+      <Button variant="secondary" title="Download the scanned fleet status as CSV" onclick={exportStatus}>
+        Export
       </Button>
     {/if}
   </header>
