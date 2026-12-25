@@ -1,6 +1,7 @@
 package dev.valkyruessh.mobile
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -9,7 +10,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * classes, so these run as plain JVM unit tests (both in the scaffold's gradle
  * test step and standalone). Coverage: destroy/recreation before the delay
  * expires, denial classification (reprompt vs settings-only), grant, repeated
- * entry dedupe, and OS-state re-read instead of an in-memory flag. Device-level
+ * entry dedupe, the granted-wins landing decision (grant after denial ⇒ no
+ * explanation), and OS-state re-read instead of an in-memory flag. Device-level
  * reproduction (real Activity lifecycle) lives in docs/android-device-qualification.md row 10.
  */
 class LocalNetworkPermissionTest {
@@ -104,5 +106,15 @@ class LocalNetworkPermissionTest {
             PromptAction.ISSUE,
             PermissionPolicy.shouldRequest(OsState.NOT_GRANTED, Lifecycle.LIVE),
         )
+    }
+
+    @Test
+    fun grantAfterDenialNeedsNoExplanation() {
+        // AC4 landing decision: a granted result never explains settings, whatever
+        // the rationale flag says; ungranted results classify exactly as before.
+        assertNull(PermissionPolicy.decideDenial(shouldShowRequestPermissionRationale = true, grantedNow = true))
+        assertNull(PermissionPolicy.decideDenial(shouldShowRequestPermissionRationale = false, grantedNow = true))
+        assertEquals(DenialPath.REPROMPT_ON_NEXT_LAUNCH, PermissionPolicy.decideDenial(true, false))
+        assertEquals(DenialPath.SETTINGS_ONLY, PermissionPolicy.decideDenial(false, false))
     }
 }

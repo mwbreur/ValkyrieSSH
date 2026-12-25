@@ -133,20 +133,22 @@ object LocalNetworkPermission {
 
     /**
      * Result hook (scaffold MainActivity.onRequestPermissionsResult): routes a
-     * denial to the reprompt toast while Android permits it, or deep-links
-     * system settings with explanatory copy once re-prompting is unavailable.
+     * result through PermissionPolicy.decideDenial: a grant that landed wins
+     * over any classification (nothing to explain), a denial routes to the
+     * reprompt toast while Android permits it, or deep-links system settings
+     * with explanatory copy once re-prompting is unavailable.
      */
     @JvmStatic
     fun handleResult(activity: Activity, requestCode: Int, granted: Boolean) {
         if (requestCode != REQUEST_CODE) return
         // Attempt over: release so the next entry/retry re-reads OS state fresh.
         release(activity)
-        if (granted) {
-            Log.i(TAG, "ACCESS_LOCAL_NETWORK granted")
-            return
-        }
-        val canReprompt = ActivityCompat.shouldShowRequestPermissionRationale(activity, PERMISSION)
-        when (PermissionPolicy.classifyDenial(canReprompt)) {
+        val decision = PermissionPolicy.decideDenial(
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, PERMISSION), granted,
+        )
+        when (decision) {
+            // Grant won: nothing to explain.
+            null -> Log.i(TAG, "ACCESS_LOCAL_NETWORK granted")
             DenialPath.REPROMPT_ON_NEXT_LAUNCH -> toast(activity, COPY_REPROMPT)
             DenialPath.SETTINGS_ONLY -> {
                 openAppDetailsSettings(activity)
