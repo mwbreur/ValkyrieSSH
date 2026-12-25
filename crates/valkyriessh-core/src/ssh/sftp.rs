@@ -1389,8 +1389,12 @@ where
 /// the same size never continues into a wrong partial. Persistence applies one op at
 /// a time against the freshly read file (#326), so concurrent writers keep their own
 /// keys and unique temp names avoid collisions.
+/// Ledger shapes factored for readability (clippy type-complexity, #326 wave).
+type ResumeKey = (String, String);
+type ResumeRecord = (u64, u64, Option<String>);
+
 struct ResumeLog {
-    map: Mutex<HashMap<(String, String), (u64, u64, Option<String>)>>,
+    map: Mutex<HashMap<ResumeKey, ResumeRecord>>,
     host: String,
     file: Option<PathBuf>,
 }
@@ -2301,7 +2305,7 @@ async fn upload_file(
                     // Identity (#325): fingerprint the source prefix; over-cap partials
                     // record none and resume fails closed.
                     let fp = if sz <= transfer_history::MAX_CHECKSUM_BYTES {
-                        transfer_history::sha256_prefix(&local.to_string(), sz)
+                        transfer_history::sha256_prefix(local, sz)
                     } else {
                         None
                     };
