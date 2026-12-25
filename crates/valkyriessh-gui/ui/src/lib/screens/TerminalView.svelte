@@ -16,6 +16,9 @@
   import { hosts } from '#lib/stores/hosts';
   import { terminalBackground } from '#lib/stores/background';
   import {
+    computeScaledFontSize,
+    MIN_TERMINAL_FONT_SIZE,
+    pinchFontSize,
     resolveTerminalFontFamily,
     terminalFont
   } from '#lib/stores/terminalFont';
@@ -463,12 +466,69 @@
     pasteText(text);
   }
 
+  // Two-finger pinch-to-zoom state for mobile/touch viewports.
+  let pinchState: { startDist: number; startSize: number } | null = null;
+  function touchDistance(t1: Touch, t2: Touch): number {
+    return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+  }
+  function onTouchStart(e: TouchEvent): void {
+    if (e.touches.length === 2) {
+      const dist = touchDistance(e.touches[0], e.touches[1]);
+      if (dist > 0) {
+        pinchState = { startDist: dist, startSize: terminalFont.get().fontSize };
+      }
+    } else {
+      pinchState = null;
+    }
+  }
+  function onTouchMove(e: TouchEvent): void {
+    if (!pinchState || e.touches.length !== 2) return;
+    e.preventDefault();
+    const dist = touchDistance(e.touches[0], e.touches[1]);
+    const nextSize = pinchFontSize(pinchState.startSize, pinchState.startDist, dist);
+    if (nextSize !== terminalFont.get().fontSize) {
+      terminalFont.setFontSize(nextSize);
+      if (term) flash(`${nextSize} px`);
+    }
+  }
+  function onTouchEnd(): void {
+    pinchState = null;
+  }
+
   /** Fit the terminal to its container and tell the backend, but only while visible —
-   *  a hidden (display:none) container measures 0, so it refits when shown instead. */
+   *  a hidden (display:none) container measures 0, so it refits when shown instead.
+   *  When `minCols` is enabled, automatically scales the font size down on narrow
+   *  viewports (e.g. mobile portrait) so TUI apps still receive enough columns. */
   function safeFit(): void {
     if (!term || !fitAddon || !active) return;
     try {
-      fitAddon.fit();
+      const { fontSize: baseSize, minCols } = terminalFont.get();
+      if (minCols > 0) {
+        const proposed = fitAddon.proposeDimensions();
+        const curSize = term.options.fontSize ?? baseSize;
+        const colsAtBase =
+          proposed && proposed.cols > 0
+            ? Math.floor(proposed.cols * (curSize / baseSize))
+            : term.cols;
+        const targetSize = computeScaledFontSize(baseSize, colsAtBase, minCols);
+        if (term.options.fontSize !== targetSize) {
+          term.options.fontSize = targetSize;
+        }
+        fitAddon.fit();
+        // Rounding guard: step down up to 2px if actual measured cols fell just short of minCols.
+        let fittedSize = targetSize;
+        for (let step = 0; step < 2 && term.cols < minCols; step++) {
+          if (fittedSize <= MIN_TERMINAL_FONT_SIZE) break;
+          fittedSize -= 1;
+          term.options.fontSize = fittedSize;
+          fitAddon.fit();
+        }
+      } else {
+        if (term.options.fontSize !== baseSize) {
+          term.options.fontSize = baseSize;
+        }
+        fitAddon.fit();
+      }
     } catch {
       return;
     }
@@ -546,6 +606,10 @@
       container.addEventListener('mouseup', onMiddleUp, true);
       container.addEventListener('auxclick', onMiddleUp, true);
       container.addEventListener('paste', onNativePaste, true);
+      container.addEventListener('touchstart', onTouchStart, { passive: true });
+      container.addEventListener('touchmove', onTouchMove, { passive: false });
+      container.addEventListener('touchend', onTouchEnd, { passive: true });
+      container.addEventListener('touchcancel', onTouchEnd, { passive: true });
       window.addEventListener('keydown', onMenuKey, true);
       window.addEventListener('mousedown', onMenuOutside, true);
 
@@ -576,11 +640,13 @@
       fontUnsub = terminalFont.subscribe((f) => {
         if (!term) return;
         const nextFamily = resolveTerminalFontFamily(f.fontFamily);
-        if (term.options.fontFamily !== nextFamily || term.options.fontSize !== f.fontSize) {
+        if (term.options.fontFamily !== nextFamily) {
           term.options.fontFamily = nextFamily;
-          term.options.fontSize = f.fontSize;
-          scheduleFit();
         }
+        if (f.minCols === 0 && term.options.fontSize !== f.fontSize) {
+          term.options.fontSize = f.fontSize;
+        }
+        scheduleFit();
       });
 
       // Route raw output into xterm and open a PTY session. Wrapped in a reusable helper
@@ -775,6 +841,10 @@
     container?.removeEventListener('mouseup', onMiddleUp, true);
     container?.removeEventListener('auxclick', onMiddleUp, true);
     container?.removeEventListener('paste', onNativePaste, true);
+    container?.removeEventListener('touchstart', onTouchStart);
+    container?.removeEventListener('touchmove', onTouchMove);
+    container?.removeEventListener('touchend', onTouchEnd);
+    container?.removeEventListener('touchcancel', onTouchEnd);
     window.removeEventListener('keydown', onMenuKey, true);
     window.removeEventListener('mousedown', onMenuOutside, true);
     clearTimeout(toastTimer);
