@@ -40,4 +40,14 @@ object PermissionPolicy {
      */
     fun classifyDenial(shouldShowRequestPermissionRationale: Boolean): DenialPath =
         if (shouldShowRequestPermissionRationale) DenialPath.REPROMPT_ON_NEXT_LAUNCH else DenialPath.SETTINGS_ONLY
+
+    /**
+     * Issue #288 AC4 landing decision for a permission RESULT: a grant that
+     * landed wins over any denial classification — null, nothing to explain.
+     * Only a still-ungranted result routes through [classifyDenial] (reprompt
+     * while Android permits it, settings-only once it does not). Pure and
+     * JVM-testable alongside the denial-classification tests.
+     */
+    fun decideDenial(shouldShowRequestPermissionRationale: Boolean, grantedNow: Boolean): DenialPath? =
+        if (grantedNow) null else classifyDenial(shouldShowRequestPermissionRationale)
 }
