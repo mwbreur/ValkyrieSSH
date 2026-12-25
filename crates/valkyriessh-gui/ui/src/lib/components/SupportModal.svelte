@@ -1,10 +1,8 @@
 <script lang="ts">
   // A brief, unobtrusive support dialog opened from the sidebar footer's paper-plane
-  // button. It says ValkyrieSSH is free and open source with no plan to monetize it, then
-  // offers the two ways to help: a GitHub star and the Telegram channel. Brandbook
-  // language (§04) — a calm light-weight headline with a single bold emphasis, flat
-  // hairline action rows, and a pill arrow that leans on hover. It is an overlay, never
-  // the active entity, so it leaves the exactly-one-active invariant untouched (§2).
+  // button, offering links to the ValkyrieSSH GitHub repository and Discussions.
+  // It is an overlay, never the active entity, so it leaves the exactly-one-active
+  // invariant untouched (§2).
   import { Icon, type IconName } from '#lib/theme';
   import Logo from './Logo.svelte';
   import Modal from './Modal.svelte';
@@ -23,9 +21,9 @@
     },
     {
       icon: 'telegram',
-      title: 'Follow on Telegram',
-      locator: '@timhartmanndev',
-      url: 'https://t.me/timhartmanndev'
+      title: 'Join GitHub Discussions',
+      locator: 'github.com/mwbreur/ValkyrieSSH/discussions',
+      url: 'https://github.com/mwbreur/ValkyrieSSH/discussions'
     }
   ];
 
@@ -56,11 +54,11 @@
     </div>
 
     <h2 class="break-words text-xl font-light leading-snug max-[480px]:text-base">
-      Free and <span class="font-bold">open source</span>, forever.
+      Built for <span class="font-bold">every server</span> you manage.
     </h2>
     <p class="mt-3 break-words text-sm leading-relaxed text-muted max-[480px]:mt-2 max-[480px]:text-xs">
-      No paid tiers, no ads, no upsells. I build ValkyrieSSH in the open and I do not plan to
-      monetize it.
+      Local-first, zero telemetry, and actively developed in the open. Feedback, bug reports,
+      and feature ideas are always welcome.
     </p>
 
     <p class="mt-5 text-[11px] font-medium uppercase tracking-[0.18em] text-faint">
@@ -92,7 +90,7 @@
     </div>
 
     <p class="mt-4 break-words text-xs leading-relaxed text-faint max-[480px]:mt-2 max-[480px]:text-[10px]">
-      Telegram is where I post release notes and the rest of what I build.
+      Release notes, announcements, and roadmap updates are posted on GitHub Discussions.
     </p>
   </div>
 </Modal>

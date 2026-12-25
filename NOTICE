@@ -1,0 +1,15 @@
+ValkyrieSSH
+Copyright 2026 Michiel Breur (mwbreur)
+
+This product includes software developed as part of ValkyrieSSH
+(https://github.com/mwbreur/ValkyrieSSH), licensed under the Apache License,
+Version 2.0.
+
+This software contains portions derived from OmnySSH, originally created by
+Tim Hartmann and licensed under the Apache License, Version 2.0. Substantial
+modifications and additions have been made across the core engine, TUI,
+desktop GUI, and Android companion app.
+
+Third-party Rust crates and npm packages bundled in ValkyrieSSH are subject
+to their respective open-source licenses (predominantly MIT, Apache-2.0, ISC,
+BSD, and MPL-2.0). See LICENSE for the full text of the Apache License 2.0.

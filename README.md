@@ -6,7 +6,7 @@
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
 
-> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **Docker/Podman & systemd/journal management**, **SFTP transfer queue & recursive hash-verified directory sync**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **an encrypted credential vault**, **optional end-to-end encrypted cloud config sync (Local / WebDAV)**, **local & dynamic (SOCKS5) port forwarding**, **multi-address failover**, **portable mode**, **i18n (EN / 中文)**, an **opt-in AI troubleshooting assistant with secret redaction**, **OSC 52 clipboard support**, **small-window desktop layout**, and Windows polish.
+> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager featuring **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **Docker/Podman & systemd/journal management**, **SFTP transfer queue & recursive hash-verified directory sync**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **an encrypted credential vault**, **optional end-to-end encrypted cloud config sync (Local / WebDAV)**, **local & dynamic (SOCKS5) port forwarding**, **multi-address failover**, **portable mode**, **i18n (EN / 中文)**, an **opt-in AI troubleshooting assistant with secret redaction**, **OSC 52 clipboard support**, **mobile portrait terminal scaling & pinch-to-zoom**, and cross-platform Windows/Linux/macOS/Android builds.
 
 <img src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard" width="900">
 
@@ -259,16 +259,6 @@ Full options, keybindings and config examples: `man valkyriessh`.
 
 ---
 
-## Credits & Upstream
-
-OmnySSH was created by **Tim Hartmann** at **[github.com/timhartmann7/omnyssh](https://github.com/timhartmann7/omnyssh)** under the Apache 2.0 license.
-
-Follow Tim's dev notes, release notes, and benchmarks for the upstream project on Telegram:
-
-### 👉 [**t.me/timhartmanndev**](https://t.me/timhartmanndev)
-
----
-
 ## Contributing
 
 Pull requests welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the conventions and the checklist. Open an issue first if you plan something big, so we do not both build it.
@@ -283,7 +273,7 @@ crates/valkyriessh-gui    Tauri desktop application
 
 ## License
 
-Apache 2.0. See [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 <div align="center">
 

@@ -17,10 +17,7 @@
       "allow": [
         { "url": "https://github.com/mwbreur/ValkyrieSSH" },
         { "url": "https://github.com/mwbreur/ValkyrieSSH/*" },
-        { "url": "https://github.com/mwbreur/ValkyrieSSH/releases/*" },
-        { "url": "https://github.com/timhartmann7/omnyssh" },
-        { "url": "https://github.com/timhartmann7/omnyssh/releases/*" },
-        { "url": "https://t.me/timhartmanndev" }
+        { "url": "https://github.com/mwbreur/ValkyrieSSH/releases/*" }
       ]
     }
   ]
