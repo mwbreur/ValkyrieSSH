@@ -8,8 +8,12 @@
 //! hash against that baseline so a file changed after the transfer is caught.
 //! Bounded by [`MAX_RECORDS`]: when the cap is exceeded the oldest records are
 //! dropped in the same atomic rewrite that appends the new one.
+//! The resume-ledger sidecar ([`resume_ledger_file`]) lives beside this journal (#293):
+//! partial-transfer entries persist across restarts so the resume guards survive an
+//! app close, namespaced by host name.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::ssh::transfer_queue::TransferDirection;
@@ -199,6 +203,63 @@ pub fn read(path: &Path) -> anyhow::Result<Vec<HistoryRecord>> {
         }
     }
     Ok(out)
+}
+
+/// Platform ledger location: `<app config>/sftp-resume-ledger.json` — a JSON sidecar
+/// beside the history journal (#293): partial-transfer entries persist so resume guards
+/// survive an app restart. Metadata only, like the journal itself.
+pub fn resume_ledger_file() -> Option<PathBuf> {
+    crate::utils::platform::app_config_dir().map(|d| d.join("sftp-resume-ledger.json"))
+}
+
+/// One persisted ledger entry: path pair (a, b) → (bytes held locally, remote size seen then).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeEntry {
+    pub a: String,
+    pub b: String,
+    pub held: u64,
+    pub seen: u64,
+}
+
+/// The whole ledger file: host name → that host's entries. Namespaced by host so a
+/// partial for one host never guards another host's same-path file (#293 acceptance).
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ResumeLedgerFile {
+    #[serde(default)]
+    pub hosts: HashMap<String, Vec<ResumeEntry>>,
+}
+
+/// Read the ledger. A missing file reads empty (a first run); a malformed one warns
+/// and reads empty — never fatal, mirroring the journal's tolerance (#251).
+pub fn load_resume_ledger(path: &Path) -> anyhow::Result<ResumeLedgerFile> {
+    if !path.exists() {
+        return Ok(ResumeLedgerFile::default());
+    }
+    let text = std::fs::read_to_string(path)?;
+    match serde_json::from_str::<ResumeLedgerFile>(&text) {
+        Ok(file) => Ok(file),
+        Err(e) => {
+            tracing::warn!(error = %e, "resume-ledger file unreadable; starting empty");
+            Ok(ResumeLedgerFile::default())
+        }
+    }
+}
+
+/// Replace one host's entries and rewrite the ledger atomically (temp + rename), so a
+/// crash mid-write leaves either the old file or the new one. Every other host's
+/// namespace survives; entries are sorted so rewrites stay byte-stable.
+pub fn save_resume_ledger(path: &Path, host: &str, entries: &[ResumeEntry]) -> anyhow::Result<()> {
+    let mut file = load_resume_ledger(path)?;
+    let mut sorted = entries.to_vec();
+    sorted.sort_by(|x, y| (&x.a, &x.b).cmp(&(&y.a, &y.b)));
+    file.hosts.insert(host.to_string(), sorted);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string(&file)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Journal one terminal outcome with integrity classification. Journal-write
@@ -461,6 +522,61 @@ mod tests {
         assert_eq!(
             recheck_verdict(Some("ab"), Some("cd".into())),
             RecheckVerdict::Mismatch
+        );
+    }
+
+    fn entry(a: &str, b: &str, held: u64, seen: u64) -> ResumeEntry {
+        ResumeEntry {
+            a: a.into(),
+            b: b.into(),
+            held,
+            seen,
+        }
+    }
+
+    #[test]
+    fn resume_ledger_roundtrip_survives_a_simulated_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sftp-resume-ledger.json");
+        save_resume_ledger(&path, "web", &[entry("/r/big", "/l/big", 40_000, 100_000)]).unwrap();
+        // The restart: a fresh process reads only the file.
+        let ledger = load_resume_ledger(&path).unwrap();
+        assert_eq!(
+            ledger.hosts.get("web").expect("namespace kept"),
+            &vec![entry("/r/big", "/l/big", 40_000, 100_000)]
+        );
+    }
+
+    #[test]
+    fn saving_one_host_keeps_every_other_namespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.json");
+        save_resume_ledger(&path, "alpha", &[entry("/r/a", "/l/a", 10, 20)]).unwrap();
+        save_resume_ledger(&path, "beta", &[entry("/r/b", "/l/b", 30, 40)]).unwrap();
+        // alpha re-records with one entry: replaced, not appended; beta untouched.
+        save_resume_ledger(&path, "alpha", &[entry("/r/a2", "/l/a2", 50, 60)]).unwrap();
+        let ledger = load_resume_ledger(&path).unwrap();
+        assert_eq!(
+            ledger.hosts.get("alpha").unwrap(),
+            &vec![entry("/r/a2", "/l/a2", 50, 60)]
+        );
+        assert_eq!(
+            ledger.hosts.get("beta").unwrap(),
+            &vec![entry("/r/b", "/l/b", 30, 40)]
+        );
+    }
+
+    #[test]
+    fn a_missing_or_malformed_ledger_reads_empty_and_heals_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.json");
+        assert!(load_resume_ledger(&path).unwrap().hosts.is_empty());
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(load_resume_ledger(&path).unwrap().hosts.is_empty());
+        save_resume_ledger(&path, "web", &[entry("/r/f", "/l/f", 1, 2)]).unwrap();
+        assert_eq!(
+            load_resume_ledger(&path).unwrap().hosts.get("web").unwrap(),
+            &vec![entry("/r/f", "/l/f", 1, 2)]
         );
     }
 }

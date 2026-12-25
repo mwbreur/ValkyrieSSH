@@ -25,6 +25,7 @@ use crate::ssh::client::Host;
 use crate::ssh::password::Prompter;
 use crate::ssh::session::{Passwords, SshSession};
 use crate::ssh::sftp_sync::{ScanLimits, SyncFileMeta};
+use crate::ssh::transfer_history;
 
 /// How long the SFTP channel and subsystem may take once logged in.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -216,6 +217,7 @@ impl SftpManager {
                 event_tx.clone(),
                 task_cancels,
                 task_scan_cancel,
+                host_name.clone(),
             )
             .await;
             tracing::info!("SFTP task for '{}' exited", host_name);
@@ -559,10 +561,16 @@ async fn sftp_task_loop(
     event_tx: mpsc::Sender<CoreEvent>,
     cancels: Arc<Cancels>,
     scan_cancel: Arc<AtomicBool>,
+    host_name: String,
 ) {
-    // Interrupted downloads keep their partial behind, keyed by (remote, local), so a
-    // retry can append guarded instead of restarting blind (issue 293 slice 3).
-    let resumes: ResumeLog = Arc::new(Mutex::new(HashMap::new()));
+    // Interrupted transfers keep their partial behind, keyed by (remote, local), so a
+    // retry can append guarded instead of restarting blind (issue 293 slice 3). The
+    // ledger persists beside the history journal (#293): the guards survive an app
+    // restart, namespaced by host name so one host's partial never guards another's.
+    let resumes = ResumeLog::open(
+        &host_name,
+        transfer_history::resume_ledger_file().as_deref(),
+    );
     while let Some((sent, cmd)) = cmd_rx.recv().await {
         let transfer_id = match &cmd {
             SftpCommand::Download { transfer_id, .. }
@@ -1368,11 +1376,125 @@ where
     Ok(plan)
 }
 
-/// Partial-download ledger for resume guards (issue 293 slice 3): key (remote, local) →
-/// (bytes held locally, remote size seen then). Lives with the session task; it does not
-/// survive a session close or an app restart — persistence across restarts is a later
-/// slice on top of the history journal.
-type ResumeLog = Arc<Mutex<HashMap<(String, String), (u64, u64)>>>;
+/// Ledger of partial transfers behind resume guards (issue #293 slice 3): key
+/// (a, b) → (bytes held locally, remote size seen then). Persisted as a JSON sidecar
+/// beside the history journal so the guards survive an app restart (#293); entries are
+/// namespaced by host name, so one host's partial never guards another host's same-path
+/// file. A missing or unreadable ledger starts empty — the guards behave exactly as
+/// they did before persistence existed. Ledger-write failures warn in the rolling logs
+/// and never fail the transfer path (#251), matching the history journal.
+struct ResumeLog {
+    map: Mutex<HashMap<(String, String), (u64, u64)>>,
+    host: String,
+    file: Option<PathBuf>,
+}
+
+impl ResumeLog {
+    /// Builds the ledger for `host`, loading its persisted namespace when a file is
+    /// set. Duplicate keys in the file collapse to the first record read.
+    fn open(host: &str, file: Option<&Path>) -> Self {
+        let mut map = HashMap::new();
+        if let Some(path) = file {
+            match transfer_history::load_resume_ledger(path) {
+                Ok(ledger) => {
+                    for e in ledger.hosts.get(host).into_iter().flatten() {
+                        map.entry((e.a.clone(), e.b.clone()))
+                            .or_insert((e.held, e.seen));
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "resume ledger load failed; starting empty"),
+            }
+        }
+        Self {
+            map: Mutex::new(map),
+            host: host.to_string(),
+            file: file.map(Path::to_path_buf),
+        }
+    }
+
+    fn get(&self, key: &(String, String)) -> Option<(u64, u64)> {
+        self.map.lock().expect("resume log").get(key).copied()
+    }
+
+    /// True when no guard records are held — the empty state of the ledger.
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.map.lock().expect("resume log").is_empty()
+    }
+
+    /// Records one entry, replacing any earlier record for the same key.
+    fn insert(&self, key: (String, String), val: (u64, u64)) {
+        self.mutate(|map| {
+            map.insert(key, val);
+        });
+    }
+
+    /// Forgets one entry.
+    fn remove(&self, key: &(String, String)) {
+        self.mutate(|map| {
+            map.remove(key);
+        });
+    }
+
+    /// Mutates under the lock, then persists the host's namespace outside it — disk
+    /// IO never blocks a guard read, and a failed write warns without failing anything.
+    fn mutate(&self, f: impl FnOnce(&mut HashMap<(String, String), (u64, u64)>)) {
+        let entries = {
+            let mut map = self.map.lock().expect("resume log");
+            f(&mut map);
+            map.iter()
+                .map(|((a, b), (held, seen))| transfer_history::ResumeEntry {
+                    a: a.clone(),
+                    b: b.clone(),
+                    held: *held,
+                    seen: *seen,
+                })
+                .collect::<Vec<_>>()
+        };
+        if let Some(path) = self.file.as_ref() {
+            if let Err(e) = transfer_history::save_resume_ledger(path, &self.host, &entries) {
+                tracing::warn!(error = %e, "resume ledger write failed");
+            }
+        }
+    }
+}
+
+/// The download guard verbatim from slice 3: appends only when the bytes held equal
+/// the recorded offset and the remote size is unchanged; a mismatch or a missing stat
+/// starts fresh — never silently continues into a different file (#293 acceptance).
+fn guarded_download_resume(
+    offset: u64,
+    seen_size: u64,
+    remote_size: Option<u64>,
+    held: Option<u64>,
+) -> Option<u64> {
+    let (Some(current), Some(held)) = (remote_size, held) else {
+        return None;
+    };
+    if held == offset && current == seen_size && offset <= current {
+        Some(offset)
+    } else {
+        None
+    }
+}
+
+/// The upload guard verbatim: appends only when the retained remote part equals the
+/// recorded offset and the local source length is unchanged; anything else starts fresh.
+fn guarded_upload_resume(
+    offset: u64,
+    seen_local: u64,
+    remote_size: Option<u64>,
+    local_len: Option<u64>,
+) -> Option<u64> {
+    let (Some(remote), Some(local)) = (remote_size, local_len) else {
+        return None;
+    };
+    if remote == offset && local == seen_local && offset <= local {
+        Some(offset)
+    } else {
+        None
+    }
+}
 
 /// Downloads a remote file or, recursively, a remote folder to `local`.
 async fn do_download(
@@ -1480,16 +1602,12 @@ async fn download_file(
     // interrupted attempt records its partial for the next guard.
     cancel.check()?;
     let key = (remote.to_string(), local.to_string());
-    let record = resumes.lock().expect("resume log").get(&key).copied();
+    let record = resumes.get(&key);
     let mut append_at: Option<u64> = None;
     if let Some((offset, seen_size)) = record {
         let current = sftp.metadata(remote).await.ok().and_then(|m| m.size);
         let held = tokio::fs::metadata(local).await.ok().map(|m| m.len());
-        if let (Some(current), Some(held)) = (current, held) {
-            if held == offset && current == seen_size && offset <= current {
-                append_at = Some(offset);
-            }
-        }
+        append_at = guarded_download_resume(offset, seen_size, current, held);
     }
     let mut remote_file = sftp
         .open(remote)
@@ -1515,7 +1633,7 @@ async fn download_file(
     .await;
     match &result {
         Ok(_) => {
-            resumes.lock().expect("resume log").remove(&key);
+            resumes.remove(&key);
         }
         Err(_) => {
             // The partial stays on disk; record what it holds so the retry guards on it.
@@ -1526,10 +1644,7 @@ async fn download_file(
                     .ok()
                     .and_then(|m| m.size)
                     .unwrap_or(held.len());
-                resumes
-                    .lock()
-                    .expect("resume log")
-                    .insert(key, (held.len(), current));
+                resumes.insert(key, (held.len(), current));
             }
         }
     }
@@ -2031,16 +2146,12 @@ async fn upload_file(
 ) -> anyhow::Result<()> {
     cancel.check()?;
     let key = (local.to_string(), remote.to_string());
-    let record = resumes.lock().expect("resume log").get(&key).copied();
+    let record = resumes.get(&key);
     let mut resume_at: Option<u64> = None;
     if let Some((offset, seen_local)) = record {
         let current_remote = sftp.metadata(remote).await.ok().and_then(|m| m.size);
         let local_len = tokio::fs::metadata(local).await.ok().map(|m| m.len());
-        if let (Some(cr), Some(ll)) = (current_remote, local_len) {
-            if cr == offset && ll == seen_local && offset <= ll {
-                resume_at = Some(offset);
-            }
-        }
+        resume_at = guarded_upload_resume(offset, seen_local, current_remote, local_len);
     }
     let mut local_file = tokio::fs::File::open(local)
         .await
@@ -2101,16 +2212,13 @@ async fn upload_file(
         {
             // A cancel leaves the server as clean as before: the part goes away.
             let _ = time::timeout(Duration::from_secs(5), sftp.remove_file(remote)).await;
-            resumes.lock().expect("resume log").remove(&key);
+            resumes.remove(&key);
         } else {
             // Any other failure keeps the partial for a guarded resume (issue 293).
             if let Ok(Ok(meta)) = time::timeout(Duration::from_secs(5), sftp.metadata(remote)).await
             {
                 if let (Some(sz), Ok(ll)) = (meta.size, tokio::fs::metadata(local).await) {
-                    resumes
-                        .lock()
-                        .expect("resume log")
-                        .insert(key.clone(), (sz, ll.len()));
+                    resumes.insert(key.clone(), (sz, ll.len()));
                 }
             }
         }
@@ -2123,7 +2231,7 @@ async fn upload_file(
             .await
             .map_err(|_| anyhow::anyhow!("timed out waiting for remote upload to close"))?
             .context("close remote file after upload")?;
-        resumes.lock().expect("resume log").remove(&key);
+        resumes.remove(&key);
     }
     copied
 }
@@ -2895,9 +3003,94 @@ mod tests {
         assert!(!outside.join("nested").exists());
     }
 
-    /// Fresh empty resume ledger for tests.
+    /// Fresh empty resume ledger for tests (no file → no persistence, as before).
     fn resume_log() -> ResumeLog {
-        Arc::new(Mutex::new(HashMap::new()))
+        ResumeLog::open("test", None)
+    }
+
+    #[test]
+    fn a_persisted_resume_entry_survives_a_simulated_restart() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("sftp-resume-ledger.json");
+        let key = ("/r/big".to_string(), "/l/big".to_string());
+        let before = ResumeLog::open("web", Some(&path));
+        before.insert(key.clone(), (40_000, 100_000));
+        drop(before); // the restart: task loop and its ledger are gone
+        let after = ResumeLog::open("web", Some(&path));
+        assert_eq!(after.get(&key), Some((40_000, 100_000)));
+        after.remove(&key);
+        let again = ResumeLog::open("web", Some(&path));
+        assert_eq!(again.get(&key), None, "the removal persisted too");
+    }
+
+    #[test]
+    fn another_host_never_inherits_a_persisted_partial() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("ledger.json");
+        let key = ("/r/big".to_string(), "/l/big".to_string());
+        let alpha = ResumeLog::open("alpha", Some(&path));
+        alpha.insert(key.clone(), (40_000, 100_000));
+        drop(alpha);
+        // The same path pair on another host inherits nothing — a same-sized file on
+        // a different server starts fresh, never appends into a foreign partial.
+        let beta = ResumeLog::open("beta", Some(&path));
+        assert_eq!(beta.get(&key), None);
+        let alpha_again = ResumeLog::open("alpha", Some(&path));
+        assert_eq!(
+            alpha_again.get(&key),
+            Some((40_000, 100_000)),
+            "its own namespace survives"
+        );
+    }
+
+    #[test]
+    fn an_empty_or_missing_ledger_behaves_as_today() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("missing.json");
+        let ledger = ResumeLog::open("web", Some(&path));
+        assert_eq!(ledger.get(&("/r/f".to_string(), "/l/f".to_string())), None);
+        assert!(!path.exists(), "opening never writes a ledger file");
+    }
+
+    #[test]
+    fn the_download_guard_rejects_stale_or_mismatched_records() {
+        // The exact match resumes.
+        assert_eq!(
+            guarded_download_resume(100, 500, Some(500), Some(100)),
+            Some(100)
+        );
+        // The remote file changed since it was recorded.
+        assert_eq!(
+            guarded_download_resume(100, 500, Some(501), Some(100)),
+            None
+        );
+        // The held partial is stale — fewer bytes than recorded.
+        assert_eq!(guarded_download_resume(100, 500, Some(500), Some(90)), None);
+        // A missing stat on either side cannot guard.
+        assert_eq!(guarded_download_resume(100, 500, None, Some(100)), None);
+        assert_eq!(guarded_download_resume(100, 500, Some(500), None), None);
+        // An offset beyond the recorded size cannot guard.
+        assert_eq!(
+            guarded_download_resume(600, 500, Some(500), Some(600)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_upload_guard_requires_both_sizes_to_hold() {
+        assert_eq!(
+            guarded_upload_resume(200, 1000, Some(200), Some(1000)),
+            Some(200)
+        );
+        // The retained remote part changed.
+        assert_eq!(
+            guarded_upload_resume(200, 1000, Some(201), Some(1000)),
+            None
+        );
+        // The local source changed.
+        assert_eq!(guarded_upload_resume(200, 999, Some(200), Some(1000)), None);
+        // A missing remote stat cannot guard.
+        assert_eq!(guarded_upload_resume(200, 1000, None, Some(1000)), None);
     }
 
     #[cfg(unix)]
@@ -3156,10 +3349,7 @@ mod tests {
             .expect("open partial");
         part.write_all(b"abcd").await.expect("write partial");
         part.shutdown().await.expect("close partial");
-        resumes
-            .lock()
-            .expect("resume log")
-            .insert((str_of("seed"), str_of("remote.txt")), (4, 6));
+        resumes.insert((str_of("seed"), str_of("remote.txt")), (4, 6));
 
         let cancels = Cancels::default();
         do_upload(
@@ -3180,10 +3370,7 @@ mod tests {
                 .expect("read back"),
             "abcdef"
         );
-        assert!(
-            resumes.lock().expect("resume log").is_empty(),
-            "a finished pair leaves no guard behind"
-        );
+        assert!(resumes.is_empty(), "a finished pair leaves no guard behind");
     }
 
     #[cfg(unix)]
@@ -3216,10 +3403,7 @@ mod tests {
             .expect("open partial");
         part.write_all(b"abcd").await.expect("write partial");
         part.shutdown().await.expect("close partial");
-        resumes
-            .lock()
-            .expect("resume log")
-            .insert((str_of("seed"), str_of("remote.txt")), (10, 6));
+        resumes.insert((str_of("seed"), str_of("remote.txt")), (10, 6));
 
         let cancels = Cancels::default();
         do_upload(
@@ -3240,7 +3424,7 @@ mod tests {
                 .expect("read back"),
             "abcdef"
         );
-        assert!(resumes.lock().expect("resume log").is_empty());
+        assert!(resumes.is_empty());
     }
 
     #[cfg(unix)]
@@ -3364,10 +3548,7 @@ mod tests {
 
         // The first attempt got four bytes down before it broke; the pair matches.
         let resumes = resume_log();
-        resumes
-            .lock()
-            .expect("resume log")
-            .insert((str_of("remote.txt"), str_of("local.bin")), (4, 6));
+        resumes.insert((str_of("remote.txt"), str_of("local.bin")), (4, 6));
         std::fs::write(tmp.path().join("local.bin"), "abcd").expect("partial");
 
         let cancels = Cancels::default();
@@ -3388,10 +3569,7 @@ mod tests {
             std::fs::read(tmp.path().join("local.bin")).expect("read"),
             b"abcdef"
         );
-        assert!(
-            resumes.lock().expect("resume log").is_empty(),
-            "a finished pair leaves no guard behind"
-        );
+        assert!(resumes.is_empty(), "a finished pair leaves no guard behind");
     }
 
     #[cfg(unix)]
@@ -3424,10 +3602,7 @@ mod tests {
 
         // The recorded offset is stale: ten bytes held locally, remote is six now.
         let resumes = resume_log();
-        resumes
-            .lock()
-            .expect("resume log")
-            .insert((str_of("remote.txt"), str_of("local.bin")), (10, 10));
+        resumes.insert((str_of("remote.txt"), str_of("local.bin")), (10, 10));
         std::fs::write(tmp.path().join("local.bin"), "abcdefghij").expect("stale partial");
 
         let cancels = Cancels::default();
