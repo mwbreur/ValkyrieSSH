@@ -6,6 +6,7 @@ This folder contains maintained project documentation and implementation notes. 
 
 - [Main README](../README.md) — installation, supported platforms, feature overview, security model, SSH key setup, troubleshooting and TUI usage.
 - [Changelog](../CHANGELOG.md) — version-by-version changes. Check the GitHub Releases page separately for what has actually been published.
+- [Capability matrix](capability-matrix.md) — per-workstream status map (#295): shipped-and-verified / shipped-but-unverified / planned / not supported, with the artifact each row cites.
 - [Contributing](../CONTRIBUTING.md) — development setup, tests, conventions and pull-request checklist.
 - [Android release signing](android-signing.md) — release keystore handling, CI signing and safe password rotation. Never put signing secrets in source control or issues.
 - [Android device qualification](android-device-qualification.md) — the physical-device checklist that gates claims of durable background sync and Keystore key recovery (#289); separates CI-proven gates from manual matrix rows.
