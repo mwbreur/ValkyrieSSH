@@ -39,16 +39,16 @@ pub enum RecordedState {
 }
 
 /// Integrity verdict for a journaled transfer. `Verified` means the *local*
-/// side of the transfer exists and is non-empty at record time — an honest
-/// size-level check. The cryptographic tier lives beside it in
+/// side of the transfer exists and is readable at any length at record time —
+/// a zero-byte file counts (#328). The cryptographic tier lives beside it in
 /// [`HistoryRecord::checksum`]: a SHA-256 of the local side, computed when the
 /// file is small enough to hash at journal time, else null.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", tag = "kind")]
 pub enum IntegrityState {
-    /// Local side present with a confirmed byte count.
+    /// Local side present and readable, with a confirmed byte count (zero included).
     Verified { bytes: u64 },
-    /// The local side could not be stat'd (missing, permission) — unverified,
+    /// The local side cannot be opened or statted (missing, unreadable) — unverified,
     /// explicitly NOT failed.
     Unavailable,
     /// The transfer itself failed; [`HistoryRecord::last_error`] carries why.
@@ -100,9 +100,16 @@ pub fn classify_integrity(
         TransferDirection::Download => target,
         TransferDirection::Upload => source,
     };
-    match std::fs::metadata(local) {
-        Ok(m) if m.len() > 0 => IntegrityState::Verified { bytes: m.len() },
-        _ => IntegrityState::Unavailable,
+    // Openability, not a bare stat: any readable file counts, including the empty
+    // ones (#328). A directory where a file belongs stays Unavailable.
+    match std::fs::File::open(local) {
+        Ok(f) => match f.metadata() {
+            Ok(m) if !m.is_dir() => IntegrityState::Verified { bytes: m.len() },
+            // A directory opens for reading on Linux but is not a file (#327).
+            Ok(_) => IntegrityState::Unavailable,
+            Err(_) => IntegrityState::Unavailable,
+        },
+        Err(_) => IntegrityState::Unavailable,
     }
 }
 
@@ -129,6 +136,63 @@ pub fn sha256_file(path: &str, max_bytes: u64) -> Option<String> {
     }
     let dg = hasher.finalize();
     Some(dg.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// SHA-256 of exact bytes, hex lowercase — the shared primitive for prefixes and
+/// whole-file digests alike (#325).
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Streaming SHA-256 of a file's first `n` bytes — the resume identity fingerprint
+/// (#325). None when the file cannot be opened; a short read hashes what arrived,
+/// and a mismatched prefix then fails the guard.
+pub fn sha256_prefix(path: &str, n: u64) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut left = n;
+    loop {
+        let want = usize::try_from(left.min(buf.len() as u64)).ok()?;
+        if want == 0 {
+            break;
+        }
+        let r = match std::io::Read::read(&mut file, &mut buf[..want]) {
+            Ok(0) => break,
+            Ok(r) => r,
+            Err(_) => return None,
+        };
+        hasher.update(&buf[..r]);
+        left -= r as u64;
+        if left == 0 {
+            break;
+        }
+    }
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// A resume's recorded fingerprint must exist and equal the freshly computed prefix
+/// digest; anything else — a legacy record, an unreadable prefix, replaced content —
+/// fails closed and the transfer restarts from zero (#325).
+pub fn fingerprint_ok(recorded: Option<&str>, computed: Option<&str>) -> bool {
+    match (recorded, computed) {
+        (Some(r), Some(c)) => r.eq_ignore_ascii_case(c.trim()),
+        _ => false,
+    }
 }
 
 /// Verdict of re-hashing a journaled transfer against its recorded checksum.
@@ -219,6 +283,10 @@ pub struct ResumeEntry {
     pub b: String,
     pub held: u64,
     pub seen: u64,
+    /// SHA-256 of the source's first `held` bytes at record time; None for legacy
+    /// records and over-cap prefixes. A resume without a fingerprint fails closed (#325).
+    #[serde(default)]
+    pub fp: Option<String>,
 }
 
 /// The whole ledger file: host name → that host's entries. Namespaced by host so a
@@ -256,12 +324,105 @@ pub fn save_resume_ledger(path: &Path, host: &str, entries: &[ResumeEntry]) -> a
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string(&file)?)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    write_ledger_unique(path, &file)
 }
 
+/// One ledger mutation applied against the freshly read file (#326): writers touch
+/// only their own keys, unrelated entries survive; the rewrite goes through a unique
+/// temp name with bounded retries so simultaneous persistence never collides.
+pub enum LedgerOp {
+    Insert {
+        a: String,
+        b: String,
+        held: u64,
+        seen: u64,
+        fp: Option<String>,
+    },
+    Remove {
+        a: String,
+        b: String,
+    },
+}
+
+pub fn mutate_resume_ledger(path: &Path, host: &str, ops: &[LedgerOp]) -> anyhow::Result<()> {
+    // Serialize read-modify-write inside this process (#326): two ResumeLog
+    // handles persisting concurrently would otherwise each write from their own
+    // stale read and the last rename silently drops the other's keys. Unique
+    // temp names stop file collisions across processes; this lock stops lost
+    // updates within one. Poisoned locks are recovered, not propagated.
+    static PERSIST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PERSIST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut file = load_resume_ledger(path)?;
+    let ns = file.hosts.entry(host.to_string()).or_default();
+    for op in ops {
+        match op {
+            LedgerOp::Insert {
+                a,
+                b,
+                held,
+                seen,
+                fp,
+            } => {
+                if let Some(pos) = ns.iter().position(|e| &e.a == a && &e.b == b) {
+                    ns[pos] = ResumeEntry {
+                        a: a.clone(),
+                        b: b.clone(),
+                        held: *held,
+                        seen: *seen,
+                        fp: fp.clone(),
+                    };
+                } else {
+                    ns.push(ResumeEntry {
+                        a: a.clone(),
+                        b: b.clone(),
+                        held: *held,
+                        seen: *seen,
+                        fp: fp.clone(),
+                    });
+                }
+            }
+            LedgerOp::Remove { a, b } => ns.retain(|e| !(e.a == *a && e.b == *b)),
+        }
+    }
+    ns.sort_by(|x, y| (&x.a, &x.b).cmp(&(&y.a, &y.b)));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_ledger_unique(path, &file)
+}
+
+/// Unique temp name + rename (#326): two writers never collide on the temp path and
+/// a crash still lands on a whole-file boundary. Bounded retries cover a transient.
+fn write_ledger_unique(path: &Path, file: &ResumeLedgerFile) -> anyhow::Result<()> {
+    let json = serde_json::to_string(file)?;
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "ledger".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut last = None;
+    for attempt in 0..3u8 {
+        let tmp = path.with_file_name(format!(
+            "{stem}.{}.{}-{attempt}.tmp",
+            std::process::id(),
+            nanos
+        ));
+        match std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, path)) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                last = Some(e);
+            }
+        }
+    }
+    match last {
+        Some(e) => Err(anyhow::anyhow!("ledger persistence failed: {e}")),
+        None => Err(anyhow::anyhow!("ledger persistence failed")),
+    }
+}
 /// Journal one terminal outcome with integrity classification. Journal-write
 /// failures are warned in the rolling logs and never propagated (#251: a broken
 /// journal must not fail the transfer path, but must stay visible).
@@ -531,6 +692,7 @@ mod tests {
             b: b.into(),
             held,
             seen,
+            fp: None,
         }
     }
 
