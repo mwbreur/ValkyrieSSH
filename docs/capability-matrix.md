@@ -1,6 +1,6 @@
 # Capability matrix (#295)
 
-Status map for the post-audit workstreams, verified against `main` at `ee328e85` (2026-12-25).
+Status map for the post-audit workstreams, verified against `main` at `93cd924` (2026-12-25).
 This is the index deliverable of [#295](https://github.com/mwbreur/ValkyrieSSH/issues/295): one place
 that separates **shipped and verified**, **shipped but unverified**, **planned** and **not supported**.
 Every row cites a concrete artifact (source file, PR number, or doc). Enterprise rows follow the
@@ -70,9 +70,9 @@ were closed after being squash-merged into main, so their content is on `main` b
 | Durable SFTP transfer history panel (#293 slice) | shipped-and-verified | `ui/src/lib/transferHistory.ts`; PR #316 closed-after-squash; e2e `sftp.spec.ts` |
 | SHA-256 checksum tier + integrity verdicts (#293) | shipped-and-verified | commit `9606f0b` = main tip (PR #319); PR #303 merged for core verdicts |
 | Live throughput readout on transfer strip | shipped-and-verified | commit `78c3b9e` (PR #318); `stores/sftp.ts`, `throughput.test.ts` |
-| Resumable transfers across restarts | shipped-but-unverified for correctness | `ssh/sftp.rs` guarded resume path and persistent resume ledger; correctness hardening tracked in #325/#326 |
-| Android WorkManager background sync (code side) | shipped-but-unverified | `gui/src/headless.rs`, `android_init.rs`; Kotlin `sync/BackgroundSync.kt`, `SyncWorker.kt`; physical-device qualification tracked in #329 |
-| Keystore-persisted sync key (`DeviceVaultLayer`) | shipped-but-unverified | JNI bridge in `android_init.rs`; physical-device proof outstanding (#329) |
+| Resumable transfers across restarts | shipped-and-verified | `ssh/sftp.rs` guarded resume + persistent ledger, hardened with the content-identity guard (#325) and serialized persistence (#326) in PR #338 (main `93cd924`, CI green); unit tests cover identity refusal, concurrent writers and zero-byte/directory verdicts |
+| Android WorkManager background sync (code side) | shipped-but-unverified | `gui/src/headless.rs`, `android_init.rs`; Kotlin `sync/BackgroundSync.kt`, `SyncWorker.kt`; rows 1–5 and 10 recorded on POCO F9 Ultra (`e4ea8c0`) in [android-device-qualification.md](android-device-qualification.md) |
+| Keystore-persisted sync key (`DeviceVaultLayer`) | shipped-but-unverified | JNI bridge in `android_init.rs`; physical-device proof outstanding (qualification rows 6–9 NOT RUN) |
 | Android local-network permission lifecycle | shipped-but-unverified (OS enforcement) | `PermissionPolicy` unit tests in CI; real-device Android 17 dialog/denial/retry verification tracked in #329 |
 | Android physical-device qualification checklist | shipped (doc) — evidence pending | [android-device-qualification.md](android-device-qualification.md); physical-device execution and evidence tracked in #329 |
 | macOS artifact completeness (.dmg assets) | shipped-but-unverified | CHANGELOG 2.9.5: macOS leg attaches `.dmg` when it completes but is not a gating check since #192 (CI 2.9.1 entry) |
@@ -89,7 +89,7 @@ were closed after being squash-merged into main, so their content is on `main` b
 ## Prioritised next-release milestones
 
 1. **M1 — Run the Android qualification matrix on real hardware** (gate for claims). Execute the manual rows in [android-device-qualification.md](android-device-qualification.md) and record device/version/commit/result per release candidate. Until then, no release may claim durable background sync or Keystore recovery (#329).
-2. **M2 — Harden resumable SFTP correctness**: validate content identity before resuming, serialize concurrent ledger writes and test restart/corruption cases (#325/#326). The persistence feature exists; its safety guarantees need further validation.
+2. **M2 — Resumable SFTP correctness (done):** the content-identity guard and serialized ledger persistence shipped in PR #338 (main `93cd924`) with regression tests for identity refusal, concurrent writers and restart reloads.
 3. **M3 — Remaining #296 slices** under the umbrella issue: dashboard/terminal workflow items beyond the shipped drill-down (`49c19a3`) and split-pane layouts (`stores/workspaceLayout.ts` + test).
 4. **M4 — Android permission verification**: retain the distinction between unit-tested policy logic and actual OS enforcement; close validation only with M1 device evidence (#329).
 5. **M5 — ADR-001 maintainer review decision** (#230): approve or reject the control-plane proposal before any enterprise implementation starts; if approved, sequence per Enterprise-Roadmap P1→P3 (#231–#236).
@@ -97,10 +97,10 @@ were closed after being squash-merged into main, so their content is on `main` b
 
 ## Additional release-quality follow-up
 
-- **Transfer integrity semantics:** local SHA-256 history is not proof of remote-to-local equality. Distinct states and remote comparison are tracked in #327; valid empty-file hashing is tracked in #328.
-- **Resume ledger concurrency:** multi-session lost-update and temp-file collision risks are tracked in #326.
-- **Broader security and reliability qualification:** focused review and stress/recovery coverage are tracked in #331 and #332.
-- **Enterprise control plane:** ADR review and staged implementation boundaries are tracked in #333; no enterprise capability should be presented as shipped until implemented and tested.
+- **Transfer integrity semantics (#327/#328, done):** local history stays distinct from remote-equality proof; directories classify Unavailable and zero-byte files verify (PR #338).
+- **Resume ledger concurrency (#326, done):** process-wide serialization plus unique temp renames; concurrent writers keep their own keys (PR #338 test).
+- **Broader security and reliability qualification (#331/#332):** recorded in [security-review.md](security-review.md) and [workload-matrix.md](workload-matrix.md); stress runs pending under the bounded rules defined there.
+- **Enterprise control plane (#333):** staged as milestones E0–E5 in [design/enterprise-staged-plan.md](design/enterprise-staged-plan.md); no enterprise capability is presented as shipped until implemented and tested.
 - **UX consolidation:** task-based host, terminal and SFTP workflow improvements are tracked in #334.
 
 ## Explicit non-goals

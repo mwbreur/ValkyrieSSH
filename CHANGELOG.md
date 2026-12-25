@@ -20,9 +20,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - **Android local-network permission lifecycle (#286–#288):** deferred runtime prompt for Android 17/HyperOS, per-instance dedup, safe retry after denial, and denial-result routing — re-prompt toast when retriable, Settings deep-link otherwise (grant-wins in `PermissionPolicy.decideDenial`).
+- **Resume integrity hardening (#325–#328):** resume records bind to a SHA-256 prefix fingerprint of the held part and fail closed on mismatch (source reopened from zero); ledger persistence serializes read-modify-write across concurrent writers; integrity verdicts mark directories Unavailable and verify zero-byte files as `Verified{0}`. PR #338, CI green.
 
 ### CI
 - **Non-blocking macOS CI:** excluded flaky `macos-latest` from `push` runs in `ci.yml` (alongside `pull_request` and `skip_macos`) and marked it `continue-on-error` on the weekly schedule so `main` stays green and Windows/Linux/Android releases publish immediately while `Release (macOS)` builds Apple bundles independently.
+### Docs
+- **Audit-artifact wave (#329–#334):** release checklist, security review (threat-model findings F1–F5), workload/qualification matrix, enterprise staged plan E0–E5 and UX assessment; Android device runs recorded for POCO F9 Ultra rows 1–5 and 10.
 
 ---
 
