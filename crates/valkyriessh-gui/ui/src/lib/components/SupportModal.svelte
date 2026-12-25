@@ -27,6 +27,8 @@
     }
   ];
 
+  let licensesOpen = $state(false);
+
   async function go(url: string): Promise<void> {
     try {
       await openExternal(url);
@@ -92,5 +94,37 @@
     <p class="mt-4 break-words text-xs leading-relaxed text-faint max-[480px]:mt-2 max-[480px]:text-[10px]">
       Release notes, announcements, and roadmap updates are posted on GitHub Discussions.
     </p>
+
+    <div class="mt-4 border-t border-default pt-3">
+      <button
+        type="button"
+        class="flex w-full items-center justify-between text-left text-xs font-medium text-muted transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        aria-expanded={licensesOpen}
+        onclick={() => (licensesOpen = !licensesOpen)}
+      >
+        <span>Licenses &amp; Notices</span>
+        <span class="font-mono text-[10px]">{licensesOpen ? '−' : '+'}</span>
+      </button>
+      {#if licensesOpen}
+        <div
+          class="mt-2 max-h-44 space-y-2 overflow-y-auto rounded-lg bg-surface-inset p-3 text-[11px] leading-relaxed text-muted"
+        >
+          <p class="font-medium text-fg">ValkyrieSSH — Apache License 2.0</p>
+          <p>
+            Copyright 2026 Michiel Breur (mwbreur). Licensed under the Apache License, Version 2.0.
+          </p>
+          <p>
+            Includes portions derived from OmnySSH, originally created by Tim Hartmann under the
+            Apache License 2.0, with substantial modifications across the core engine, TUI, desktop
+            GUI, and Android app.
+          </p>
+          <p>
+            Bundled open-source Rust crates and npm packages are licensed under their respective
+            terms (MIT, Apache-2.0, ISC, BSD-2/3-Clause, Zlib, and MPL-2.0). Full license text and
+            attribution are shipped in <code>LICENSE</code> and <code>NOTICE</code>.
+          </p>
+        </div>
+      {/if}
+    </div>
   </div>
 </Modal>

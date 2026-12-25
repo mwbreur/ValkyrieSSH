@@ -1,0 +1,31 @@
+# Dependency license gate for ValkyrieSSH (commercial-readiness guard).
+# Enforced in CI via `cargo deny check licenses` (.github/workflows/ci.yml).
+# Any copyleft (GPL/AGPL/LGPL-only), source-available (BSL/SSPL), or
+# non-commercial dependency fails the build immediately.
+
+[graph]
+all-features = false
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "WTFPL",
+    # File-level weak copyleft (7 transitive Servo/Tauri crates); commercial-safe
+    # as long as those crates' source files are not modified privately.
+    "MPL-2.0",
+]

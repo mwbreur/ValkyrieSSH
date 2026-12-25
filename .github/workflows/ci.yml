@@ -42,6 +42,12 @@ jobs:
       - name: Audit Cargo.lock
         run: cargo audit
 
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+
+      - name: Check dependency licenses (deny.toml)
+        run: cargo deny check licenses
+
       - name: Install Node.js
         uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
