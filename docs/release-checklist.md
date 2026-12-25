@@ -2,7 +2,7 @@
 
 Repeatable gate for cutting a release. Every step names the artifact that proves it;
 a release may not claim more than its evidence shows. Verified basis: `main` at
-`ca3d03d` (2026-12-25), latest tag `v2.9.6` (`7a62623`).
+`ca3d03d` (2026-12-25), release tag `v2.9.7` (previous published tag `v2.9.6` at `7a62623`).
 
 ## 1. Version coherence (catches drift)
 

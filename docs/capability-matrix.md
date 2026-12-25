@@ -1,6 +1,6 @@
 # Capability matrix (#295)
 
-Status map for the post-audit workstreams, verified against `main` at `93cd924` (2026-12-25).
+Status map for the post-audit workstreams, verified against `main` at `12ffdb2` (2026-12-25).
 This is the index deliverable of [#295](https://github.com/mwbreur/ValkyrieSSH/issues/295): one place
 that separates **shipped and verified**, **shipped but unverified**, **planned** and **not supported**.
 Every row cites a concrete artifact (source file, PR number, or doc). Enterprise rows follow the

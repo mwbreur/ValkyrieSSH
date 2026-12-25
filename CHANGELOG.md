@@ -7,6 +7,22 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.7 (2026-12-25)
+
+### Added
+- **Mobile terminal scaling & pinch-to-zoom (#337):** lowered minimum terminal font size to `6px`, added a **Minimum columns** (`Off` / `60` / `80`) auto-scale setting in Settings → Terminal font so TUI apps fit in narrow mobile portrait screens, and added two-finger pinch-to-zoom directly in the terminal.
+- **Release coherence check (`scripts/check-release-coherence.sh`, #340, #344):** verifies version alignment across `Cargo.toml`, `tauri.conf.json`, `CHANGELOG.md`, and `doc/valkyriessh.1`, and validates commit SHAs cited in audit docs.
+
+### Fixed
+- **SFTP resume integrity hardening (#325–#328, #339):** downloads fingerprint the actual local partial bytes on disk (never a fresh post-failure remote read), uploads independently verify both the local source prefix and the retained remote partial prefix before appending, and missing/oversized/unreadable/mismatched fingerprints fail closed from byte zero. Integrity verdicts mark directories `Unavailable` and verify zero-byte files as `Verified{0}`.
+- **Cross-process resume-ledger locking (#326, #342):** combines in-process mutex serialization with an OS-level `File::try_lock` (bounded wait, crash-safe kernel release) around read-modify-write so concurrent GUI/TUI processes never overwrite each other's ledger entries, covered by a multi-process test.
+- **WinGet manifest CI token:** passed `GH_TOKEN: ${{ github.token }}` to `.github/workflows/winget-manifest.yml` so scheduled checks pass cleanly.
+
+### Docs
+- **Audit-artifact & release-integrity wave (#329–#335, #340, #341, #343, #344):** added release checklist, security review (with corrected Argon2id/OWASP minimum comparison in F1), workload/qualification matrix (W6 cross-process resume ledger verified), enterprise staged plan E0–E5, and UX assessment; recorded POCO F9 Ultra Android 17 device run with honest Row 10 `PASS` and Rows 1–5 `PARTIAL` (sync off) evidence levels.
+
+---
+
 ## 2.9.6 (2026-12-25)
 
 ### Added
@@ -20,12 +36,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - **Android local-network permission lifecycle (#286–#288):** deferred runtime prompt for Android 17/HyperOS, per-instance dedup, safe retry after denial, and denial-result routing — re-prompt toast when retriable, Settings deep-link otherwise (grant-wins in `PermissionPolicy.decideDenial`).
-- **Resume integrity hardening (#325–#328):** resume records bind to a SHA-256 prefix fingerprint of the held part and fail closed on mismatch (source reopened from zero); ledger persistence serializes read-modify-write across concurrent writers; integrity verdicts mark directories Unavailable and verify zero-byte files as `Verified{0}`. PR #338, CI green.
 
 ### CI
 - **Non-blocking macOS CI:** excluded flaky `macos-latest` from `push` runs in `ci.yml` (alongside `pull_request` and `skip_macos`) and marked it `continue-on-error` on the weekly schedule so `main` stays green and Windows/Linux/Android releases publish immediately while `Release (macOS)` builds Apple bundles independently.
-### Docs
-- **Audit-artifact wave (#329–#334):** release checklist, security review (threat-model findings F1–F5), workload/qualification matrix, enterprise staged plan E0–E5 and UX assessment; Android device runs recorded for POCO F9 Ultra rows 1–5 and 10.
 
 ---
 
