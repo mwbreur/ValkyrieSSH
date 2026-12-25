@@ -65,6 +65,7 @@
     sanitizeTmuxSessionName
   } from './terminalReconnect';
   import { emitBroadcast, subscribeBroadcast } from '#lib/stores/workspaceLayout';
+  import { sanitizeProfileName, terminalProfiles } from '#lib/stores/terminalProfiles';
   import { clipboardPrefs } from '#lib/stores/clipboard';
   import { generalConfigStore } from '#lib/stores/generalConfig';
   import Modal from '#lib/components/Modal.svelte';
@@ -301,6 +302,8 @@
     const x = Math.min(e.clientX, window.innerWidth - 184);
     const y = Math.min(e.clientY, window.innerHeight - 168);
     menu = { x: Math.max(4, x), y: Math.max(4, y), hasSelection: !!term?.hasSelection() };
+    profileSaveOpen = false;
+    profileNameInput = '';
   }
 
   function closeMenu(): void {
@@ -326,6 +329,29 @@
   }
   function onMenuOutside(e: MouseEvent): void {
     if (menu && !(e.target as Element | null)?.closest?.('[data-term-menu]')) menu = null;
+  }
+
+  // Saved font profiles (issue 296 slice) live in the terminalFont store; the context
+  // menu surfaces them: apply a saved preset or save the current family/size under a name.
+  let profileSaveOpen = $state(false);
+  let profileNameInput = $state('');
+
+  function applyFontProfile(name: string): void {
+    closeMenu();
+    flash(terminalProfiles.apply(name) ? `Applied "${name}"` : 'Profile not found');
+  }
+
+  function saveCurrentFont(): void {
+    const name = sanitizeProfileName(profileNameInput);
+    if (!name) {
+      flash('Name required');
+      return;
+    }
+    terminalProfiles.save(name);
+    profileSaveOpen = false;
+    profileNameInput = '';
+    closeMenu();
+    flash(`Saved "${name}"`);
   }
 
   let pendingPaste = $state<string | null>(null);
@@ -952,6 +978,36 @@
     <div class="my-1 border-t border-default"></div>
     {@render menuItem('Copy all', isMac ? '⇧⌘A' : 'Ctrl+Shift+A', true, () => menuAction('copyAll'))}
     {@render menuItem('Select all', '', true, () => menuAction('selectAll'))}
+    <div class="my-1 border-t border-default"></div>
+    {#each $terminalProfiles as profile (profile.name)}
+      {@render menuItem(`Apply "${profile.name}"`, '', true, () => applyFontProfile(profile.name))}
+    {/each}
+    {@render menuItem('Save current font…', '', true, () => {
+      profileSaveOpen = !profileSaveOpen;
+    })}
+    {#if profileSaveOpen}
+      <div class="flex items-center gap-1 border-t border-default px-2 py-1">
+        <input
+          bind:value={profileNameInput}
+          placeholder="Profile name"
+          aria-label="Terminal profile name"
+          class="min-w-0 flex-1 rounded border border-default bg-surface-inset px-1.5 py-1 text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              saveCurrentFont();
+            }
+          }}
+        />
+        <button
+          type="button"
+          onclick={saveCurrentFont}
+          class="shrink-0 rounded bg-accent px-2 py-1 text-xs font-medium text-accent-fg transition hover:opacity-90"
+        >
+          Save
+        </button>
+      </div>
+    {/if}
   </div>
 {/if}
 
