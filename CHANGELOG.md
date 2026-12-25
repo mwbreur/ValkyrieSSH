@@ -7,6 +7,22 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.6 (2026-12-25)
+
+### Added
+- **Opt-in session restore (#305):** recent-host strip and persisted sessions across restarts, with e2e coverage for desktop and mobile flows.
+- **Host groups & favorites (#307):** group-by-label fleet view and a favorites filter on the dashboard.
+- **Maintenance mode (#304):** planned-work alert suppression with badge/banner/filter surfacing in-flight state.
+- **Transfer wave (#293):** GUI transfer-history panel, live throughput readout, SHA-256 checksum tier for transfers, and a resume ledger persisted across restarts so interrupted downloads/uploads continue where they left off (per-host namespaced, atomic writes).
+- **Fleet exports & matrix drill-down (#296):** status-bar export of healthy/warning/critical rows, an Export button on the desktop fleet matrix, and group drill-down chips.
+- **Saved terminal profiles (#296):** named font/size presets applied from the terminal context menu, persisted locally and in settings.
+- **Capability matrix & Android qualification docs (#295, #289):** four-status capability legend with artifact citations; device-qualification checklist feeding release-gate rules.
+
+### Fixed
+- **Android local-network permission lifecycle (#286–#288):** deferred runtime prompt for Android 17/HyperOS, per-instance dedup, safe retry after denial, and denial-result routing — re-prompt toast when retriable, Settings deep-link otherwise (grant-wins in `PermissionPolicy.decideDenial`).
+
+---
+
 ## 2.9.5 (2026-12-22)
 
 ### Fixed
