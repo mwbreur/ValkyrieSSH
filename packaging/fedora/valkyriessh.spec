@@ -11,7 +11,7 @@
 %global crate valkyriessh-gui
 
 Name:           valkyriessh
-Version:        2.9.5
+Version:        2.9.6
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
 
@@ -103,6 +103,9 @@ EOF
 %{_datadir}/applications/valkyriessh.desktop
 
 %changelog
+
+* Fri Dec 25 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.6-1
+- Release v2.9.6: opt-in session restore (#305), host groups & favorites (#307), maintenance mode (#304), durable transfer history/resume ledger/SHA-256 tier (#293), fleet exports & saved terminal profiles (#296), Android 17 local-network permission lifecycle (#286-#288).
 
 * Tue Dec 22 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.5-1
 - Release v2.9.5: defer Android 17 ACCESS_LOCAL_NETWORK runtime prompt until activity window is attached (#287); publish Windows/Linux/Android releases immediately without waiting on macOS.

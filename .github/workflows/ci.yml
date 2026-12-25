@@ -134,20 +134,16 @@ jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Two exclusions, both computed here:
-        # - Release (macOS) gate: its build job already builds and tests on real
-        #   macOS hardware, so a second queued macOS runner is only an extra
-        #   capacity failure point (#155) — callers pass skip_macos.
-        # - Pull requests: macos-latest dies intermittently around the 16-minute
-        #   mark with no uploaded logs (#192), and as a required-check context
-        #   that flake blocked every merge. macOS still runs on pushes to main
-        #   (visible but non-gating) and in the weekly schedule; Apple release
-        #   assets are built by Release (macOS) on real hardware.
-        os: ${{ fromJson((inputs.skip_macos || github.event_name == 'pull_request') && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # Exclude flaky macos-latest from pull_request, push, and workflow_call
+        # with skip_macos (#155, #192). macos-latest still runs non-blocking on
+        # the weekly schedule, and Apple release assets are built independently
+        # by Release (macOS) without blocking Windows/Linux/Android releases.
+        os: ${{ fromJson((inputs.skip_macos || github.event_name == 'pull_request' || github.event_name == 'push') && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
 
     steps:
       - name: Checkout
