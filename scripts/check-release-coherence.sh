@@ -8,10 +8,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-cargo_ver=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-tauri_ver=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' crates/valkyriessh-gui/tauri.conf.json | head -1)
-changelog_ver=$(sed -n 's/^## \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' CHANGELOG.md | head -1)
-man_ver=$(sed -n 's/^\.TH valkyriessh 1 .*"valkyriessh \([^"]*\)".*/\1/p' doc/valkyriessh.1 | head -1)
+cargo_ver=$(tr -d '\r' < Cargo.toml | sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' | head -1)
+tauri_ver=$(tr -d '\r' < crates/valkyriessh-gui/tauri.conf.json | sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+changelog_ver=$(tr -d '\r' < CHANGELOG.md | sed -n 's/^## \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
+man_ver=$(tr -d '\r' < doc/valkyriessh.1 | sed -n 's/^\.TH valkyriessh 1 .*"valkyriessh \([^"]*\)".*/\1/p' | head -1)
 
 fail=0
 for pair in "tauri.conf.json:$tauri_ver" "CHANGELOG.md:$changelog_ver" "doc/valkyriessh.1:$man_ver"; do
