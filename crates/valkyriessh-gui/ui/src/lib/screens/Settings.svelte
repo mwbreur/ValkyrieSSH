@@ -28,6 +28,7 @@
   import {
     FONT_PRESETS,
     MAX_TERMINAL_FONT_SIZE,
+    MIN_COLS_OPTIONS,
     MIN_TERMINAL_FONT_SIZE,
     terminalFont
   } from '#lib/stores/terminalFont';
@@ -878,6 +879,32 @@ async function saveGeneral() {
             >
               +
             </button>
+          </div>
+        </div>
+
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-4 max-sm:gap-2">
+          <div class="min-w-0">
+            <p class="text-sm">{tr('settings.minCols')}</p>
+            <p class="text-xs text-muted">{tr('settings.minColsHint')}</p>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label={tr('settings.minCols')}
+            class="inline-flex min-w-0 max-w-full flex-wrap rounded-lg bg-surface-inset p-0.5"
+          >
+            {#each MIN_COLS_OPTIONS as cols (cols)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={$terminalFont.minCols === cols}
+                class="rounded-md px-2.5 py-1 text-xs transition max-[320px]:px-1.5 max-[320px]:text-[10px] {$terminalFont.minCols === cols
+                  ? 'bg-accent text-accent-fg'
+                  : 'text-muted hover:text-fg'}"
+                onclick={() => terminalFont.setMinCols(cols)}
+              >
+                {cols === 0 ? tr('settings.minColsOff') : `${cols}`}
+              </button>
+            {/each}
           </div>
         </div>
       </div>

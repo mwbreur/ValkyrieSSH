@@ -4,8 +4,11 @@ import { get, writable } from 'svelte/store';
 // Persisted via tauri-plugin-store (`settings.json`) and mirrored to localStorage.
 
 export const DEFAULT_TERMINAL_FONT_SIZE = 13;
-export const MIN_TERMINAL_FONT_SIZE = 10;
+export const MIN_TERMINAL_FONT_SIZE = 6;
 export const MAX_TERMINAL_FONT_SIZE = 24;
+export const DEFAULT_MIN_COLS = 0;
+export const MIN_COLS_OPTIONS = [0, 60, 80] as const;
+export type MinColsOption = (typeof MIN_COLS_OPTIONS)[number];
 
 export const DEFAULT_MONO_CHAIN =
   'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace, ' +
@@ -25,8 +28,10 @@ export const FONT_PRESETS = [
 export interface TerminalFontPrefs {
   /** Custom primary font family name; empty string uses the built-in default chain. */
   fontFamily: string;
-  /** Terminal font size in px (10..24, default 13). */
+  /** Terminal font size in px (6..24, default 13). */
   fontSize: number;
+  /** Minimum column floor on narrow screens (0 = off, 60, or 80). */
+  minCols: MinColsOption;
 }
 
 const LOCAL_KEY = 'valkyriessh-terminal-font';
@@ -36,6 +41,43 @@ const STORE_KEY = 'terminalFont';
 export function clampFontSize(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_TERMINAL_FONT_SIZE;
   return Math.max(MIN_TERMINAL_FONT_SIZE, Math.min(MAX_TERMINAL_FONT_SIZE, Math.round(raw)));
+}
+
+export function normalizeMinCols(raw: unknown): MinColsOption {
+  if (raw === 60 || raw === 80) return raw;
+  return DEFAULT_MIN_COLS;
+}
+
+/**
+ * Compute an auto-scaled font size so narrow viewports (e.g. mobile portrait)
+ * still reach at least `minCols` columns for TUI apps. Never scales above `baseFontSize`.
+ */
+export function computeScaledFontSize(
+  baseFontSize: number,
+  colsAtBase: number,
+  minCols: number
+): number {
+  const base = clampFontSize(baseFontSize);
+  if (minCols <= 0 || colsAtBase <= 0 || colsAtBase >= minCols) return base;
+  const scaled = Math.floor(base * (colsAtBase / minCols));
+  return Math.max(MIN_TERMINAL_FONT_SIZE, Math.min(base, scaled));
+}
+
+/** Compute the new terminal font size from a two-finger pinch gesture ratio. */
+export function pinchFontSize(
+  startFontSize: number,
+  startDistance: number,
+  currentDistance: number
+): number {
+  if (
+    !Number.isFinite(startDistance) ||
+    !Number.isFinite(currentDistance) ||
+    startDistance <= 0 ||
+    currentDistance <= 0
+  ) {
+    return clampFontSize(startFontSize);
+  }
+  return clampFontSize(startFontSize * (currentDistance / startDistance));
 }
 
 export function sanitizeFontFamily(raw: unknown): string {
@@ -62,7 +104,8 @@ function parsePrefs(raw: unknown): TerminalFontPrefs {
   const v = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
   return {
     fontFamily: sanitizeFontFamily(v.fontFamily),
-    fontSize: clampFontSize(v.fontSize)
+    fontSize: clampFontSize(v.fontSize),
+    minCols: normalizeMinCols(v.minCols)
   };
 }
 
@@ -71,7 +114,11 @@ function readLocal(): TerminalFontPrefs {
     const raw = localStorage.getItem(LOCAL_KEY);
     return parsePrefs(raw ? JSON.parse(raw) : null);
   } catch {
-    return { fontFamily: '', fontSize: DEFAULT_TERMINAL_FONT_SIZE };
+    return {
+      fontFamily: '',
+      fontSize: DEFAULT_TERMINAL_FONT_SIZE,
+      minCols: DEFAULT_MIN_COLS
+    };
   }
 }
 
@@ -117,8 +164,18 @@ function createTerminalFont() {
     setFontSize(fontSize: number): void {
       apply({ ...get(store), fontSize: clampFontSize(fontSize) }, true);
     },
+    setMinCols(minCols: MinColsOption): void {
+      apply({ ...get(store), minCols: normalizeMinCols(minCols) }, true);
+    },
     reset(): void {
-      apply({ fontFamily: '', fontSize: DEFAULT_TERMINAL_FONT_SIZE }, true);
+      apply(
+        {
+          fontFamily: '',
+          fontSize: DEFAULT_TERMINAL_FONT_SIZE,
+          minCols: DEFAULT_MIN_COLS
+        },
+        true
+      );
     },
     async hydrate(): Promise<void> {
       try {

@@ -60,7 +60,7 @@ export function parseProfiles(raw: unknown): TerminalProfile[] {
 export function addProfile(
   list: TerminalProfile[],
   name: string,
-  prefs: TerminalFontPrefs
+  prefs: Pick<TerminalFontPrefs, 'fontFamily' | 'fontSize'>
 ): TerminalProfile[] {
   const clean = sanitizeProfileName(name);
   if (!clean) return list;

@@ -65,7 +65,7 @@ describe('terminalProfiles', () => {
   it('updateProfile patches known profiles through the clamps and no-ops otherwise', () => {
     const base = [{ name: 'Alpha', fontFamily: '', fontSize: 13 }];
     expect(updateProfile(base, 'Alpha', { fontSize: 5 })).toEqual([
-      { name: 'Alpha', fontFamily: '', fontSize: 10 }
+      { name: 'Alpha', fontFamily: '', fontSize: 6 }
     ]);
     expect(updateProfile(base, 'Missing', { fontSize: 20 })).toEqual(base);
     expect(updateProfile(base, '', { fontSize: 20 })).toBe(base);
@@ -94,7 +94,7 @@ describe('terminalProfiles', () => {
     terminalProfiles.save('Saved-Beta');
     terminalProfiles.update('Saved-Beta', { fontFamily: 'JetBrains Mono', fontSize: 20 });
     expect(terminalProfiles.apply('Saved-Beta')).toBe(true);
-    expect(terminalFont.get()).toEqual({ fontFamily: 'JetBrains Mono', fontSize: 20 });
+    expect(terminalFont.get()).toEqual({ fontFamily: 'JetBrains Mono', fontSize: 20, minCols: 0 });
 
     expect(terminalProfiles.apply('No-Such-Name')).toBe(false);
     expect(terminalFont.get().fontSize).toBe(20);
