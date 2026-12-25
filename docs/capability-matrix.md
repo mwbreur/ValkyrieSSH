@@ -1,6 +1,6 @@
 # Capability matrix (#295)
 
-Status map for the post-audit workstreams, verified against `main` at `0c87967` (2026-12-25).
+Status map for the post-audit workstreams, verified against `main` at `e66fee0` (2026-12-25).
 This is the index deliverable of [#295](https://github.com/mwbreur/ValkyrieSSH/issues/295): one place
 that separates **shipped and verified**, **shipped but unverified**, **planned** and **not supported**.
 Every row cites a concrete artifact (source file, PR number, or doc). Enterprise rows follow the
@@ -65,7 +65,7 @@ were closed after being squash-merged into main, so their content is on `main` b
 
 | Capability | Status | Artifact |
 |---|---|---|
-| Single authoritative version source (Cargo/Tauri/packaged) | shipped-and-verified | PR #297 merged; `crates/valkyriessh-gui/tauri.conf.json` = 2.9.7 matches workspace (#290), checked by `scripts/check-release-coherence.sh` (#340) |
+| Single authoritative version source (Cargo/Tauri/packaged) | shipped-and-verified | PR #297 merged; `crates/valkyriessh-gui/tauri.conf.json` = 2.9.8 matches workspace (#290), checked by `scripts/check-release-coherence.sh` (#340) |
 | CI gates: cargo test, Playwright e2e, Android cross-compile + dex verify | shipped-and-verified | `.github/workflows/ci.yml`, `android.yml`; PR #300 Kotlin unit tests (CI) |
 | Durable SFTP transfer history panel (#293 slice) | shipped-and-verified | `ui/src/lib/transferHistory.ts`; PR #316 closed-after-squash; e2e `sftp.spec.ts` |
 | SHA-256 checksum tier + integrity verdicts (#293) | shipped-and-verified | commit `9606f0b` = main tip (PR #319); PR #303 merged for core verdicts |

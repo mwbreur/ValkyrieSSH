@@ -1,7 +1,7 @@
 # Release checklist (#330)
 
 Repeatable gate for cutting a release. Every step names the artifact that proves it;
-a release may not claim more than its evidence shows. Verified basis: `main` at `0c87967`
+a release may not claim more than its evidence shows. Verified basis: `main` at `e66fee0`
 (2026-12-25), release tag `v2.9.7` (`4f7c504`; previous published tag `v2.9.6` at `7a62623`).
 Post-tag maintenance commits (e.g. WinGet manifest refresh, `#345`/`#346`) live on `main`
 ahead of the tag and are not retroactively attributed to earlier tags.

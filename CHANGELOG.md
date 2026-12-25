@@ -7,6 +7,17 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.8 (2026-12-25)
+
+### Added
+- **Valkyrie Cloud (Zero-Knowledge) sync backend:** new `valkyrie_cloud` transport in `valkyriessh-core` (`/api/v1/sync/{namespace}` with Bearer auth, TLS enforcement for non-loopback hosts, and native `ETag` / `If-Match` / `If-None-Match` optimistic concurrency) plus **Valkyrie Cloud** selection and an in-app **Valkyrie Cloud Token** session input in **Settings → Cloud Sync**.
+- **In-app Licenses & Notices & Apache-2.0 `NOTICE`:** added root `NOTICE` file, collapsible **Licenses & Notices** panel in the Support/About modal, and `deny.toml` + `cargo deny check licenses` in CI.
+
+### Changed
+- **Branding cleanup:** removed upstream Telegram/promo links from `SupportModal.svelte`, `capabilities/default.json`, and `README.md`; Support modal now links directly to the ValkyrieSSH repository and GitHub Discussions.
+
+---
+
 ## 2.9.7 (2026-12-25)
 
 ### Added
