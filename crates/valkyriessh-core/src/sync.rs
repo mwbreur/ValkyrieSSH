@@ -1145,8 +1145,32 @@ impl SyncBackend for WebDAVBackend {
 /// run time (`vsk_live_...`). Never persisted in `config.toml`.
 pub const VALKYRIE_CLOUD_TOKEN_ENV: &str = "VALKYRIESSH_CLOUD_TOKEN";
 
-/// The Valkyrie Cloud bearer token from the environment, if set and non-blank.
+/// In-memory session token set via the GUI/Android Settings screen so desktop and
+/// mobile users can authenticate without exporting environment variables. Never
+/// persisted to `config.toml`.
+static VALKYRIE_CLOUD_SESSION_TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Store or clear the in-memory Valkyrie Cloud session bearer token.
+pub fn set_valkyrie_cloud_session_token(token: Option<String>) {
+    let clean = token
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let mut slot = VALKYRIE_CLOUD_SESSION_TOKEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = clean;
+}
+
+/// The Valkyrie Cloud bearer token: prefers the in-memory session token set in
+/// Settings, falling back to [`VALKYRIE_CLOUD_TOKEN_ENV`].
 pub fn valkyrie_cloud_token_from_env() -> Option<String> {
+    if let Some(tok) = VALKYRIE_CLOUD_SESSION_TOKEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return Some(tok);
+    }
     std::env::var(VALKYRIE_CLOUD_TOKEN_ENV)
         .ok()
         .map(|v| v.trim().to_string())

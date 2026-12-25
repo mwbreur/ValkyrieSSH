@@ -1112,6 +1112,17 @@ async syncConfigure(enabled: boolean, backend: string, url: string, username: st
 }
 },
 /**
+ * Set or clear the in-memory Valkyrie Cloud bearer token (`vsk_live_...`) for this session.
+ */
+async syncSetCloudToken(token: string) : Promise<Result<CloudSyncStatusDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_set_cloud_token", { token }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Opt-in Keystore persistence of the session key (#169 remainder, #182). When
  * enabled on Android, the session key currently held in `GuiState` memory is sealed
  * into the device's Keystore-backed store under [`PERSISTED_SESSION_KEY_NAME`] so

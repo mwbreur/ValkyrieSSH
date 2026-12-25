@@ -60,6 +60,7 @@
     previewRestore,
     applyRestore,
     saveSyncConfig,
+    setCloudSyncToken,
     loadUpdateConfig,
     saveUpdateConfig,
     saveGeneralConfig
@@ -145,6 +146,7 @@
   let syncBackend = $state('local');
   let syncUrl = $state('');
   let syncUsername = $state('');
+  let syncCloudTokenInput = $state('');
   // Selective per-entry sync (#98): which allowlisted entries this machine pushes.
   let syncEntriesHosts = $state(true);
   let syncEntriesSettings = $state(true);
@@ -1401,11 +1403,72 @@ async function saveGeneral() {
               app with that environment variable (the password is never stored in the config).
             </p>
           {/if}
-          {#if syncStatus.backend === 'valkyrie_cloud' && !syncStatus.valkyrieCloudTokenAvailable}
-            <p class="text-xs text-status-warn">
-              Valkyrie Cloud is selected but VALKYRIESSH_CLOUD_TOKEN is not exported — start the
-              app with your customer token (vsk_live_…) exported in that environment variable.
-            </p>
+          {#if syncBackend === 'valkyrie_cloud'}
+            <div class="space-y-2 rounded-lg border border-default bg-surface-inset/40 p-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <label for="sync-cloud-token" class="text-sm font-medium">
+                  Valkyrie Cloud Token
+                </label>
+                <span class="text-xs {syncStatus.valkyrieCloudTokenAvailable ? 'text-status-ok' : 'text-status-warn'}">
+                  {syncStatus.valkyrieCloudTokenAvailable ? 'Token active (in session memory)' : 'Not set'}
+                </span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  id="sync-cloud-token"
+                  type="password"
+                  bind:value={syncCloudTokenInput}
+                  disabled={syncBusy}
+                  placeholder="vsk_live_..."
+                  class="min-w-0 flex-1 rounded-lg border border-default bg-surface px-3 py-1.5 font-mono text-xs text-fg"
+                />
+                <button
+                  type="button"
+                  disabled={syncBusy || !syncCloudTokenInput.trim()}
+                  class="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg transition disabled:opacity-40"
+                  onclick={async () => {
+                    syncBusy = true;
+                    try {
+                      const next = await setCloudSyncToken(syncCloudTokenInput.trim());
+                      applySyncStatus(next);
+                      syncCloudTokenInput = '';
+                      syncNotice = 'Valkyrie Cloud token saved in session memory.';
+                    } catch (e) {
+                      syncError = e instanceof Error ? e.message : String(e);
+                    } finally {
+                      syncBusy = false;
+                    }
+                  }}
+                >
+                  Save Token
+                </button>
+                {#if syncStatus.valkyrieCloudTokenAvailable}
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    class="rounded-lg border border-default px-2.5 py-1.5 text-xs text-muted transition hover:text-fg disabled:opacity-40"
+                    onclick={async () => {
+                      syncBusy = true;
+                      try {
+                        const next = await setCloudSyncToken('');
+                        applySyncStatus(next);
+                        syncNotice = 'Valkyrie Cloud session token cleared.';
+                      } catch (e) {
+                        syncError = e instanceof Error ? e.message : String(e);
+                      } finally {
+                        syncBusy = false;
+                      }
+                    }}
+                  >
+                    Clear
+                  </button>
+                {/if}
+              </div>
+              <p class="text-xs text-muted">
+                Held in memory only (never written to config.toml). You can also set
+                <code>VALKYRIESSH_CLOUD_TOKEN</code> in the environment.
+              </p>
+            </div>
           {/if}
 
           <!-- Periodic sync (issues 99, 169): opt-in periodic push of this device's selected

@@ -937,6 +937,13 @@ export async function setKeyPersistence(enabled: boolean): Promise<CloudSyncStat
   return res.data;
 }
 
+/** Set or clear the in-memory Valkyrie Cloud bearer token (`vsk_live_...`) for this session. */
+export async function setCloudSyncToken(token: string): Promise<CloudSyncStatusDto> {
+  const res = await commands.syncSetCloudToken(token);
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
 /** Preview what an import would do locally — pure, nothing is written. */
 export async function previewSync(masterKey: string): Promise<SyncPreviewDto> {
   const res = await commands.syncPreview(masterKey);

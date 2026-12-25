@@ -342,6 +342,22 @@ pub fn sync_configure(
     Ok(status_from_config(&next))
 }
 
+/// Set or clear the in-memory Valkyrie Cloud bearer token (`vsk_live_...`) for
+/// this app session so GUI and Android users do not need environment variables.
+/// Passing an empty string clears the in-memory token. Never written to config.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_set_cloud_token(token: String) -> Result<CloudSyncStatusDto, String> {
+    let trimmed = token.trim().to_string();
+    valkyriessh_core::sync::set_valkyrie_cloud_session_token(if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    });
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    Ok(status_from_config(&app.cloud_sync))
+}
+
 /// Opt-in Keystore persistence of the session key (#169 remainder, #182). When
 /// enabled on Android, the session key currently held in `GuiState` memory is sealed
 /// into the device's Keystore-backed store under [`PERSISTED_SESSION_KEY_NAME`] so

@@ -56,7 +56,7 @@ use commands::snippets::{
 };
 use commands::sync::{
     sync_apply, sync_clear_local_data, sync_configure, sync_force_import, sync_key_persistence_set,
-    sync_preview, sync_push, sync_push_apply, sync_push_preview, sync_status,
+    sync_preview, sync_push, sync_push_apply, sync_push_preview, sync_set_cloud_token, sync_status,
 };
 use commands::sync_conflicts::{sync_conflicts_list, sync_resolve_conflict};
 use commands::sync_history::{sync_history_apply, sync_history_list, sync_history_preview};
@@ -236,6 +236,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             // never stored — see commands/sync.rs.
             sync_status,
             sync_configure,
+            sync_set_cloud_token,
             sync_key_persistence_set,
             sync_preview,
             sync_apply,
