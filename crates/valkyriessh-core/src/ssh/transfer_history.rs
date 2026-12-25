@@ -327,6 +327,7 @@ fn acquire_ledger_lock(path: &Path) -> anyhow::Result<std::fs::File> {
     let lock_path = path.with_file_name(format!("{stem}.lock"));
     let lock_file = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&lock_path)?;
