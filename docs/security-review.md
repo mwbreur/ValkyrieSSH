@@ -1,7 +1,7 @@
 # Security review — SSH, vault, sync and update paths (#331)
 
 Threat-model-driven internal review of the security-sensitive paths before any enterprise
-scope expands. Basis: `main` at `12ffdb2` (2026-12-25). This is a **code-and-design review,
+scope expands. Basis: `main` at `0c87967` (2026-12-25). This is a **code-and-design review,
 not a penetration test**; nothing here claims external adversarial validation.
 
 ## Trust boundaries
