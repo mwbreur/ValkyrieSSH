@@ -1361,41 +1361,52 @@ async function saveGeneral() {
                 disabled={syncBusy}
                 aria-label="Cloud-sync backend"
                 class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm min-w-0 max-w-full max-[320px]:px-1.5"
-                onchange={() => void saveSyncPrefs()}
+                onchange={() => {
+                  if (syncBackend === 'valkyrie_cloud' && syncUrl.trim() === '') {
+                    syncUrl = 'https://sync.valkyriessh.dev';
+                  }
+                  void saveSyncPrefs();
+                }}
               >
                 <option value="local">Local directory (offline)</option>
                 <option value="webdav">WebDAV</option>
                 <option value="valkyrie_cloud">Valkyrie Cloud (Zero-Knowledge)</option>
               </Select>
             </div>
-            <div>
-              <label for="sync-url" class="mb-1 block text-sm">
-                {syncBackend === 'valkyrie_cloud' ? 'Valkyrie Cloud URL' : 'WebDAV URL'}
-              </label>
-              <input
-                id="sync-url"
-                type="text"
-                bind:value={syncUrl}
-                disabled={syncBusy || (syncBackend !== 'webdav' && syncBackend !== 'valkyrie_cloud')}
-                onchange={() => void saveSyncPrefs()}
-                placeholder={syncBackend === 'valkyrie_cloud'
-                  ? 'https://sync.valkyriessh.dev'
-                  : 'https://dav.example.org/valkyrie'}
-                class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm disabled:opacity-50 min-w-0 max-w-full max-[320px]:px-1.5"
-              />
-            </div>
-            <div>
-              <label for="sync-username" class="mb-1 block text-sm">WebDAV username</label>
-              <input
-                id="sync-username"
-                type="text"
-                bind:value={syncUsername}
-                disabled={syncBusy || syncBackend !== 'webdav'}
-                onchange={() => void saveSyncPrefs()}
-                placeholder="empty = anonymous"
-                class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm disabled:opacity-50 min-w-0 max-w-full max-[320px]:px-1.5"
-              />
-            </div>
+            {#if syncBackend === 'webdav' || syncBackend === 'valkyrie_cloud'}
+              <div>
+                <label for="sync-url" class="mb-1 block text-sm">
+                  {syncBackend === 'valkyrie_cloud'
+                    ? 'Valkyrie Cloud URL (default: managed cloud)'
+                    : 'WebDAV URL'}
+                </label>
+                <input
+                  id="sync-url"
+                  type="text"
+                  bind:value={syncUrl}
+                  disabled={syncBusy}
+                  onchange={() => void saveSyncPrefs()}
+                  placeholder={syncBackend === 'valkyrie_cloud'
+                    ? 'https://sync.valkyriessh.dev'
+                    : 'https://dav.example.org/valkyrie'}
+                  class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm disabled:opacity-50 min-w-0 max-w-full max-[320px]:px-1.5"
+                />
+              </div>
+            {/if}
+            {#if syncBackend === 'webdav'}
+              <div>
+                <label for="sync-username" class="mb-1 block text-sm">WebDAV username</label>
+                <input
+                  id="sync-username"
+                  type="text"
+                  bind:value={syncUsername}
+                  disabled={syncBusy}
+                  onchange={() => void saveSyncPrefs()}
+                  placeholder="empty = anonymous"
+                  class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm disabled:opacity-50 min-w-0 max-w-full max-[320px]:px-1.5"
+                />
+              </div>
+            {/if}
           </div>
           {#if syncStatus.backend === 'webdav' && syncStatus.username !== '' && !syncStatus.webdavPasswordAvailable}
             <p class="text-xs text-status-warn">
