@@ -313,17 +313,60 @@ pub fn load_resume_ledger(path: &Path) -> anyhow::Result<ResumeLedgerFile> {
     }
 }
 
+/// Acquire an exclusive OS-level inter-process file lock beside `path` (#342).
+/// Bounded wait prevents indefinite hangs; the OS kernel releases the lock
+/// automatically if the holder exits or crashes.
+fn acquire_ledger_lock(path: &Path) -> anyhow::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "ledger".to_string());
+    let lock_path = path.with_file_name(format!("{stem}.lock"));
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match lock_file.try_lock() {
+            Ok(()) => return Ok(lock_file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    anyhow::bail!(
+                        "timed out waiting for resume-ledger lock '{}'",
+                        lock_path.display()
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "acquire resume-ledger lock '{}'",
+                    lock_path.display()
+                )));
+            }
+        }
+    }
+}
+
+static LEDGER_IN_PROC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Replace one host's entries and rewrite the ledger atomically (temp + rename), so a
 /// crash mid-write leaves either the old file or the new one. Every other host's
 /// namespace survives; entries are sorted so rewrites stay byte-stable.
 pub fn save_resume_ledger(path: &Path, host: &str, entries: &[ResumeEntry]) -> anyhow::Result<()> {
+    let _in_proc = LEDGER_IN_PROC_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _os_lock = acquire_ledger_lock(path)?;
     let mut file = load_resume_ledger(path)?;
     let mut sorted = entries.to_vec();
     sorted.sort_by(|x, y| (&x.a, &x.b).cmp(&(&y.a, &y.b)));
     file.hosts.insert(host.to_string(), sorted);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     write_ledger_unique(path, &file)
 }
 
@@ -345,13 +388,13 @@ pub enum LedgerOp {
 }
 
 pub fn mutate_resume_ledger(path: &Path, host: &str, ops: &[LedgerOp]) -> anyhow::Result<()> {
-    // Serialize read-modify-write inside this process (#326): two ResumeLog
-    // handles persisting concurrently would otherwise each write from their own
-    // stale read and the last rename silently drops the other's keys. Unique
-    // temp names stop file collisions across processes; this lock stops lost
-    // updates within one. Poisoned locks are recovered, not propagated.
-    static PERSIST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = PERSIST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Serialize read-modify-write both inside this process (Mutex) AND across
+    // independent processes (OS-level file lock via File::try_lock, #342), so
+    // concurrent GUI/TUI instances never overwrite each other's ledger updates.
+    let _guard = LEDGER_IN_PROC_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _os_lock = acquire_ledger_lock(path)?;
     let mut file = load_resume_ledger(path)?;
     let ns = file.hosts.entry(host.to_string()).or_default();
     for op in ops {
@@ -740,5 +783,85 @@ mod tests {
             load_resume_ledger(&path).unwrap().hosts.get("web").unwrap(),
             &vec![entry("/r/f", "/l/f", 1, 2)]
         );
+    }
+
+    #[test]
+    fn multi_process_ledger_worker() {
+        // Child worker invoked by `multi_process_ledger_writers_preserve_both_keys` (#342).
+        let Ok(ledger_path) = std::env::var("VSK_LEDGER_TEST_PATH") else {
+            return;
+        };
+        let worker = std::env::var("VSK_LEDGER_TEST_WORKER").unwrap_or_default();
+        let path = PathBuf::from(ledger_path);
+        for i in 0..8u64 {
+            mutate_resume_ledger(
+                &path,
+                "web",
+                &[LedgerOp::Insert {
+                    a: format!("/r/{worker}-{i}"),
+                    b: format!("/l/{worker}-{i}"),
+                    held: i + 1,
+                    seen: 100,
+                    fp: Some(sha256_bytes(format!("{worker}-{i}").as_bytes())),
+                }],
+            )
+            .expect("child mutate");
+        }
+        // Also exercise an insert/remove race on a worker-owned transient key.
+        mutate_resume_ledger(
+            &path,
+            "web",
+            &[LedgerOp::Remove {
+                a: format!("/r/{worker}-0"),
+                b: format!("/l/{worker}-0"),
+            }],
+        )
+        .expect("child remove");
+    }
+
+    #[test]
+    fn multi_process_ledger_writers_preserve_both_keys() {
+        // Real multi-process contention test (#342 / W6): spawn two independent OS
+        // processes mutating the same resume-ledger file concurrently and verify every
+        // surviving key from both processes is preserved without lost updates.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sftp-resume-ledger.json");
+        let exe = std::env::current_exe().expect("current test exe");
+        let mut child_a = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "ssh::transfer_history::tests::multi_process_ledger_worker",
+                "--nocapture",
+            ])
+            .env("VSK_LEDGER_TEST_PATH", &path)
+            .env("VSK_LEDGER_TEST_WORKER", "procA")
+            .spawn()
+            .expect("spawn child A");
+        let mut child_b = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "ssh::transfer_history::tests::multi_process_ledger_worker",
+                "--nocapture",
+            ])
+            .env("VSK_LEDGER_TEST_PATH", &path)
+            .env("VSK_LEDGER_TEST_WORKER", "procB")
+            .spawn()
+            .expect("spawn child B");
+        assert!(child_a.wait().expect("wait A").success(), "child A failed");
+        assert!(child_b.wait().expect("wait B").success(), "child B failed");
+        let ledger = load_resume_ledger(&path).expect("load ledger");
+        let ns = ledger.hosts.get("web").expect("web namespace");
+        for worker in ["procA", "procB"] {
+            assert!(
+                !ns.iter().any(|e| e.a == format!("/r/{worker}-0")),
+                "{worker}-0 removal must stick"
+            );
+            for i in 1..8u64 {
+                assert!(
+                    ns.iter().any(|e| e.a == format!("/r/{worker}-{i}")),
+                    "missing surviving key /r/{worker}-{i} after concurrent multi-process writes"
+                );
+            }
+        }
     }
 }

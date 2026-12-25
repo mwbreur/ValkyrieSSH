@@ -8,7 +8,7 @@ a release may not claim more than its evidence shows. Verified basis: `main` at
 
 | Check | How |
 |---|---|
-| `Cargo.toml` workspace version == CHANGELOG top entry == tag `vX.Y.Z` | `grep '^version' Cargo.toml`; compare with `CHANGELOG.md` head and `git tag --points-at HEAD` |
+| `Cargo.toml` workspace version == CHANGELOG top entry == `tauri.conf.json` == `doc/valkyriessh.1` | `bash scripts/check-release-coherence.sh` (#340, #344) |
 | Man page / winget manifest versions match | `doc/valkyriessh.1`, `packaging/winget/mwbreur.ValkyrieSSH.yaml` (refreshed to 2.9.6 in `e4ea8c0`) |
 | Capability matrix verification SHA points at a real commit on `main` | [capability-matrix.md](capability-matrix.md) header line vs `git rev-parse origin/main` |
 | README feature claims match CHANGELOG entries | spot-check each bullet against the changelog section for that version |
@@ -28,7 +28,7 @@ Release notes must distinguish:
 2. **Published release assets** — APK/winget manifests actually attached/published.
 3. **CI-proven behaviour** — covered by tests that ran green on that commit.
 4. **Device-verified behaviour** — recorded in [android-device-qualification.md](android-device-qualification.md)
-   (rows 1–5 and 10 on POCO F9 Ultra, Android 17, `v2.9.6`; rows 6–9 Keystore remain outstanding).
+   (on POCO F9 Ultra, Android 17, `v2.9.6`: Row 10 **PASS**, Rows 1–5 **PARTIAL** with sync off, Rows 6–9 **NOT RUN**; #341).
 
 Never let a note upgrade category 3/4 wording beyond its evidence (e.g. no "hardware-backed
 vault" claim while rows 6–9 are unrun; no "durable sync everywhere" beyond the recorded device).

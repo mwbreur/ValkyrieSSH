@@ -65,15 +65,15 @@ were closed after being squash-merged into main, so their content is on `main` b
 
 | Capability | Status | Artifact |
 |---|---|---|
-| Single authoritative version source (Cargo/Tauri/packaged) | shipped-and-verified | PR #297 merged; `crates/valkyriessh-gui/tauri.conf.json` = 2.9.6 matches workspace (#290) |
+| Single authoritative version source (Cargo/Tauri/packaged) | shipped-and-verified | PR #297 merged; `crates/valkyriessh-gui/tauri.conf.json` = 2.9.7 matches workspace (#290), checked by `scripts/check-release-coherence.sh` (#340) |
 | CI gates: cargo test, Playwright e2e, Android cross-compile + dex verify | shipped-and-verified | `.github/workflows/ci.yml`, `android.yml`; PR #300 Kotlin unit tests (CI) |
 | Durable SFTP transfer history panel (#293 slice) | shipped-and-verified | `ui/src/lib/transferHistory.ts`; PR #316 closed-after-squash; e2e `sftp.spec.ts` |
 | SHA-256 checksum tier + integrity verdicts (#293) | shipped-and-verified | commit `9606f0b` = main tip (PR #319); PR #303 merged for core verdicts |
 | Live throughput readout on transfer strip | shipped-and-verified | commit `78c3b9e` (PR #318); `stores/sftp.ts`, `throughput.test.ts` |
-| Resumable transfers across restarts | shipped-and-verified | `ssh/sftp.rs` guarded resume + persistent ledger, hardened with the content-identity guard (#325) and serialized persistence (#326) in PR #338 (main `93cd924`, CI green); unit tests cover identity refusal, concurrent writers and zero-byte/directory verdicts |
-| Android WorkManager background sync (code side) | shipped-but-unverified | `gui/src/headless.rs`, `android_init.rs`; Kotlin `sync/BackgroundSync.kt`, `SyncWorker.kt`; rows 1–5 and 10 recorded on POCO F9 Ultra (`e4ea8c0`) in [android-device-qualification.md](android-device-qualification.md) |
+| Resumable transfers across restarts | shipped-and-verified | `ssh/sftp.rs` guarded resume + persistent ledger, hardened in PR #338 (#325/#326), #339 (local-partial download fingerprint + remote-partial upload verification), and #342 (cross-process `File::try_lock` with multi-process contention test) |
+| Android WorkManager background sync (code side) | shipped-but-unverified | `gui/src/headless.rs`, `android_init.rs`; Kotlin `sync/BackgroundSync.kt`, `SyncWorker.kt`; POCO F9 Ultra run recorded in [android-device-qualification.md](android-device-qualification.md) (#341: rows 1–5 **PARTIAL** — scheduler/JNI/reboot verified with sync off; end-to-end sync rounds outstanding) |
 | Keystore-persisted sync key (`DeviceVaultLayer`) | shipped-but-unverified | JNI bridge in `android_init.rs`; physical-device proof outstanding (qualification rows 6–9 NOT RUN) |
-| Android local-network permission lifecycle | shipped-but-unverified (OS enforcement) | `PermissionPolicy` unit tests in CI; real-device Android 17 dialog/denial/retry verification tracked in #329 |
+| Android local-network permission lifecycle | shipped-and-verified (Android 17 device + unit tests) | `PermissionPolicy` unit tests in CI + POCO F9 Ultra Android 17 physical-device Row 10 **PASS** in [android-device-qualification.md](android-device-qualification.md) |
 | Android physical-device qualification checklist | shipped (doc) — evidence pending | [android-device-qualification.md](android-device-qualification.md); physical-device execution and evidence tracked in #329 |
 | macOS artifact completeness (.dmg assets) | shipped-but-unverified | CHANGELOG 2.9.5: macOS leg attaches `.dmg` when it completes but is not a gating check since #192 (CI 2.9.1 entry) |
 | Reproducible release checks / build provenance / SBOM | not supported | No artifact on `main`; Enterprise-Roadmap cross-cutting #236 only |

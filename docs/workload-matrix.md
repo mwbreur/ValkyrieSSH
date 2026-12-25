@@ -13,7 +13,7 @@ every target below is a *test budget*, not a measured claim, until a run is reco
 | W3 | Large dirs, deep paths, Unicode names, odd permissions | Fixture tree: depth-8 nesting, emoji/CJK names, 0o600/0o400 modes | SFTP listing tests cover basics | **pending** |
 | W4 | Network interruption / server restart / DNS change mid-transfer | Kill sshd mid-stream; assert ledger partial + guarded resume | Guarded resume unit-tested incl. identity refusal (PR #338) | partial: live-drop integration pending |
 | W5 | Sleep/resume, app crash, forced termination + restart | Simulated crash between journal writes; ledger sidecar reload | Resume ledger persistence tested across "restart" (#293 wave) | partial |
-| W6 | Concurrent GUI/TUI access to shared settings/vault/history | Two processes on one config dir; unique temp renames (#326) | In-process lock tested; cross-process renames collision-free by design | **pending** cross-process e2e |
+| W6 | Concurrent GUI/TUI access to shared settings/vault/history | Two processes on one config dir; OS file lock (`File::try_lock`) + unique temp renames (#342) | Real multi-process resume-ledger contention test (`multi_process_ledger_writers_preserve_both_keys`) passing in CI | partial: resume ledger covered cross-process; settings/vault e2e pending |
 | W7 | Upgrade from previous config/vault formats + rollback | Old-format fixtures (2.9.x vault blobs) loaded by current code | Migration tests exist in vault/sync suites | covered at unit level |
 | W8 | Slow/unresponsive servers; cancellation, timeouts | Stall fixture server; `Cancel` token paths | Cancel/timeout checks in transfer loops | covered at unit level |
 

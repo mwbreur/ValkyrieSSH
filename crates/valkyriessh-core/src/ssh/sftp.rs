@@ -1507,14 +1507,18 @@ fn guarded_upload_resume(
     }
 }
 
-/// Streams the first `n` bytes of a remote file and hashes them (#325 identity for
-/// download partials). None when the file cannot be opened or read; callers cap `n`.
+/// Streams the first `n` bytes of a remote file and hashes them (#325/#339).
+/// Returns `None` when `n` exceeds `MAX_CHECKSUM_BYTES`, when the file cannot be opened
+/// or read, or when EOF arrives before `n` bytes (exact prefix length required).
 async fn remote_prefix_digest(
     sftp: &russh_sftp::client::SftpSession,
     path: &str,
     n: u64,
 ) -> Option<String> {
     use sha2::{Digest, Sha256};
+    if n > transfer_history::MAX_CHECKSUM_BYTES {
+        return None;
+    }
     let mut file = sftp.open(path).await.ok()?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -1522,7 +1526,7 @@ async fn remote_prefix_digest(
     while left > 0 {
         let want = usize::try_from(left.min(buf.len() as u64)).ok()?;
         match tokio::io::AsyncReadExt::read(&mut file, &mut buf[..want]).await {
-            Ok(0) => break,
+            Ok(0) => return None,
             Ok(r) => {
                 hasher.update(&buf[..r]);
                 left -= r as u64;
@@ -1537,6 +1541,19 @@ async fn remote_prefix_digest(
             .map(|b| format!("{b:02x}"))
             .collect(),
     )
+}
+
+/// Pure identity gate for upload resume (#339): requires BOTH that the local source
+/// prefix still matches the recorded fingerprint AND that the retained remote partial's
+/// prefix independently matches that same local source prefix. Fails closed on any
+/// missing, unreadable, or mismatched digest.
+fn upload_resume_identities_ok(
+    recorded: Option<&str>,
+    local_prefix: Option<&str>,
+    remote_prefix: Option<&str>,
+) -> bool {
+    transfer_history::fingerprint_ok(recorded, local_prefix)
+        && transfer_history::fingerprint_ok(local_prefix, remote_prefix)
 }
 
 /// Downloads a remote file or, recursively, a remote folder to `local`.
@@ -1660,28 +1677,38 @@ async fn download_file(
         .await
         .context("open remote file for download")?;
     if let Some(offset) = append_at {
-        // Drain the already-held prefix from the stream itself; server-side seek is
-        // not trusted to position reads.
-        let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
-        remote_file
-            .read_exact(&mut prefix)
-            .await
-            .context("drain held prefix of remote file")?;
-        // Identity (#325): the drained prefix must be what was recorded at failure.
-        let computed = transfer_history::sha256_bytes(&prefix);
-        if !transfer_history::fingerprint_ok(identity.as_deref(), Some(&computed)) {
+        // Oversized or missing/legacy fingerprints fail closed before reading (#339).
+        if offset > transfer_history::MAX_CHECKSUM_BYTES || identity.is_none() {
             tracing::warn!(
                 remote = remote,
                 local = local,
-                "resume refused: prefix identity changed — restarting fresh"
+                "resume refused: missing or oversized local-partial fingerprint — restarting fresh"
             );
             append_at = None;
-            // The drained stream sits mid-file; a fresh rewrite must cover the whole
-            // remote content, so reopen from zero (#325 acceptance).
-            remote_file = sftp
-                .open(remote)
-                .await
-                .context("reopen remote after identity refusal")?;
+        } else {
+            // Drain the already-held prefix from the stream itself; server-side seek is
+            // not trusted to position reads.
+            let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
+            let computed = match remote_file.read_exact(&mut prefix).await {
+                Ok(_) => Some(transfer_history::sha256_bytes(&prefix)),
+                Err(_) => None,
+            };
+            // Identity (#325/#339): the remote prefix must match the fingerprint of the
+            // actual local partial bytes recorded at failure.
+            if !transfer_history::fingerprint_ok(identity.as_deref(), computed.as_deref()) {
+                tracing::warn!(
+                    remote = remote,
+                    local = local,
+                    "resume refused: remote prefix does not match local partial — restarting fresh"
+                );
+                append_at = None;
+                // The drained stream sits mid-file; a fresh rewrite must cover the whole
+                // remote content, so reopen from zero (#325 acceptance).
+                remote_file = sftp
+                    .open(remote)
+                    .await
+                    .context("reopen remote after identity refusal")?;
+            }
         }
     }
     let result = write_local(
@@ -1706,10 +1733,11 @@ async fn download_file(
                     .ok()
                     .and_then(|m| m.size)
                     .unwrap_or(held.len());
-                // Identity (#325): fingerprint the held prefix from the remote source;
-                // over-cap partials record no fingerprint and resume fails closed.
+                // Identity (#339): fingerprint the ACTUAL local partial bytes on disk,
+                // never a fresh remote read after failure; over-cap partials record no
+                // fingerprint and resume fails closed.
                 let fp = if held.len() <= transfer_history::MAX_CHECKSUM_BYTES {
-                    remote_prefix_digest(sftp, remote, held.len()).await
+                    transfer_history::sha256_prefix(local, held.len())
                 } else {
                     None
                 };
@@ -2226,26 +2254,44 @@ async fn upload_file(
     let mut local_file = tokio::fs::File::open(local)
         .await
         .context("open local file for upload")?;
-    // Identity (#325) is settled before the open mode is chosen: the drained source
-    // prefix must hash to what was recorded at failure, else the attempt restarts.
+    // Identity (#325/#339) is settled before the open mode is chosen: BOTH the local
+    // source prefix AND the retained remote partial prefix must hash to the recorded
+    // fingerprint, else the attempt fails closed and restarts from zero.
     if let Some(offset) = resume_at {
-        let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
-        local_file
-            .read_exact(&mut prefix)
-            .await
-            .context("drain sent prefix")?;
-        let computed = transfer_history::sha256_bytes(&prefix);
-        if !transfer_history::fingerprint_ok(identity.as_deref(), Some(&computed)) {
+        if offset > transfer_history::MAX_CHECKSUM_BYTES || identity.is_none() {
             tracing::warn!(
                 local = local,
                 remote = remote,
-                "resume refused: source identity changed — restarting fresh"
+                "resume refused: missing or oversized fingerprint — restarting fresh"
             );
             resume_at = None;
-            // The drained source sits mid-file; the fresh attempt re-reads from zero.
-            local_file = tokio::fs::File::open(local)
-                .await
-                .context("reopen local file after identity refusal")?;
+        } else {
+            let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
+            let local_computed = match local_file.read_exact(&mut prefix).await {
+                Ok(_) => Some(transfer_history::sha256_bytes(&prefix)),
+                Err(_) => None,
+            };
+            let remote_computed = if local_computed.is_some() {
+                remote_prefix_digest(sftp, remote, offset).await
+            } else {
+                None
+            };
+            if !upload_resume_identities_ok(
+                identity.as_deref(),
+                local_computed.as_deref(),
+                remote_computed.as_deref(),
+            ) {
+                tracing::warn!(
+                    local = local,
+                    remote = remote,
+                    "resume refused: local or remote partial identity mismatch — restarting fresh"
+                );
+                resume_at = None;
+                // The drained source sits mid-file; the fresh attempt re-reads from zero.
+                local_file = tokio::fs::File::open(local)
+                    .await
+                    .context("reopen local file after identity refusal")?;
+            }
         }
     }
     // A new file gets the source's mode less the server's umask, owner write included
@@ -3945,6 +3991,89 @@ mod tests {
                 .expect("read back"),
             "XYZWUV",
             "the identity guard refused the append; the remote was rewritten whole"
+        );
+    }
+
+    #[test]
+    fn upload_resume_identity_gate_verifies_both_local_and_remote_prefixes() {
+        let good = transfer_history::sha256_bytes(b"abcd");
+        let bad = transfer_history::sha256_bytes(b"WXYZ");
+        // Normal resume: recorded == local == remote.
+        assert!(upload_resume_identities_ok(
+            Some(&good),
+            Some(&good),
+            Some(&good)
+        ));
+        // Remote partial modified in place to same-length different bytes (#339).
+        assert!(!upload_resume_identities_ok(
+            Some(&good),
+            Some(&good),
+            Some(&bad)
+        ));
+        // Unsupported / unreadable remote read fails closed (#339).
+        assert!(!upload_resume_identities_ok(Some(&good), Some(&good), None));
+        // Local source changed fails closed.
+        assert!(!upload_resume_identities_ok(
+            Some(&good),
+            Some(&bad),
+            Some(&bad)
+        ));
+        // Missing/legacy recorded fingerprint fails closed.
+        assert!(!upload_resume_identities_ok(None, Some(&good), Some(&good)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_modified_remote_upload_partial_of_same_size_never_appends() {
+        let Some(sftp) = local_sftp(&[]).await else {
+            eprintln!("no sftp-server on this machine; skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let str_of = |rel: &str| {
+            tmp.path()
+                .join(rel)
+                .to_str()
+                .expect("utf-8 temp dir")
+                .to_string()
+        };
+        // Local source is unchanged ("abcdef"), recorded fingerprint matches local ("abcd"),
+        // and remote partial has the exact recorded length (4 bytes), BUT its bytes were
+        // replaced by another actor ("WXYZ"). Upload MUST refuse append and rewrite whole (#339).
+        std::fs::write(tmp.path().join("src"), "abcdef").expect("source");
+        let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
+        let mut part = sftp
+            .open_with_flags_and_attributes(str_of("remote.txt"), flags, FileAttributes::empty())
+            .await
+            .expect("open corrupt remote partial");
+        part.write_all(b"WXYZ")
+            .await
+            .expect("write corrupt partial");
+        part.shutdown().await.expect("close corrupt partial");
+
+        let resumes = resume_log();
+        resumes.insert(
+            (str_of("src"), str_of("remote.txt")),
+            (4, 6, Some(transfer_history::sha256_bytes(b"abcd"))),
+        );
+        let cancels = Cancels::default();
+        do_upload(
+            &str_of("src"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&cancels),
+            &resumes,
+        )
+        .await
+        .expect("guarded fresh upload after corrupt remote partial");
+        assert_eq!(
+            do_read_file(&sftp, &str_of("remote.txt"))
+                .await
+                .expect("read back"),
+            "abcdef",
+            "remote partial corruption must trigger full rewrite, never WXYZef splice"
         );
     }
 
