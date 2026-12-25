@@ -21,6 +21,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 - **Android local-network permission lifecycle (#286–#288):** deferred runtime prompt for Android 17/HyperOS, per-instance dedup, safe retry after denial, and denial-result routing — re-prompt toast when retriable, Settings deep-link otherwise (grant-wins in `PermissionPolicy.decideDenial`).
 
+### CI
+- **Non-blocking macOS CI:** excluded flaky `macos-latest` from `push` runs in `ci.yml` (alongside `pull_request` and `skip_macos`) and marked it `continue-on-error` on the weekly schedule so `main` stays green and Windows/Linux/Android releases publish immediately while `Release (macOS)` builds Apple bundles independently.
+
 ---
 
 ## 2.9.5 (2026-12-22)
