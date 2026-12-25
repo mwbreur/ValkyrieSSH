@@ -39,14 +39,14 @@ pub enum RecordedState {
 }
 
 /// Integrity verdict for a journaled transfer. `Verified` means the *local*
-/// side of the transfer exists and is non-empty at record time — an honest
-/// size-level check. The cryptographic tier lives beside it in
+/// side of the transfer exists and is readable at record time — including
+/// zero-byte files; this is an honest size-level check. The cryptographic tier lives beside it in
 /// [`HistoryRecord::checksum`]: a SHA-256 of the local side, computed when the
 /// file is small enough to hash at journal time, else null.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", tag = "kind")]
 pub enum IntegrityState {
-    /// Local side present with a confirmed byte count.
+    /// Local side exists and is readable, including a valid zero-byte file.
     Verified { bytes: u64 },
     /// The local side could not be stat'd (missing, permission) — unverified,
     /// explicitly NOT failed.
@@ -101,8 +101,8 @@ pub fn classify_integrity(
         TransferDirection::Upload => source,
     };
     match std::fs::metadata(local) {
-        Ok(m) if m.len() > 0 => IntegrityState::Verified { bytes: m.len() },
-        _ => IntegrityState::Unavailable,
+        Ok(m) => IntegrityState::Verified { bytes: m.len() },
+        Err(_) => IntegrityState::Unavailable,
     }
 }
 
@@ -385,6 +385,24 @@ mod tests {
         assert_eq!(st, IntegrityState::Unavailable);
         let err = classify_integrity(TransferDirection::Upload, "/l", "/r", Err("boom".into()));
         assert_eq!(err, IntegrityState::Failed);
+    }
+
+    #[test]
+    fn integrity_verified_accepts_existing_zero_byte_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("empty.bin");
+        std::fs::write(&local, b"").unwrap();
+        let st = classify_integrity(
+            TransferDirection::Download,
+            "/r",
+            local.to_str().unwrap(),
+            Ok(()),
+        );
+        assert_eq!(st, IntegrityState::Verified { bytes: 0 });
+        assert_eq!(
+            sha256_file(local.to_str().unwrap(), MAX_CHECKSUM_BYTES).as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
     }
 
     #[test]
