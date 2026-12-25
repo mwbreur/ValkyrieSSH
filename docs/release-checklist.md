@@ -1,15 +1,17 @@
 # Release checklist (#330)
 
 Repeatable gate for cutting a release. Every step names the artifact that proves it;
-a release may not claim more than its evidence shows. Verified basis: `main` at
-`ca3d03d` (2026-12-25), release tag `v2.9.7` (previous published tag `v2.9.6` at `7a62623`).
+a release may not claim more than its evidence shows. Verified basis: `main` at `12ffdb2`
+(2026-12-25), release tag `v2.9.7` (`4f7c504`; previous published tag `v2.9.6` at `7a62623`).
+Post-tag maintenance commits (e.g. WinGet manifest refresh, `#345`/`#346`) live on `main`
+ahead of the tag and are not retroactively attributed to earlier tags.
 
 ## 1. Version coherence (catches drift)
 
 | Check | How |
 |---|---|
 | `Cargo.toml` workspace version == CHANGELOG top entry == `tauri.conf.json` == `doc/valkyriessh.1` | `bash scripts/check-release-coherence.sh` (#340, #344) |
-| Man page / winget manifest versions match | `doc/valkyriessh.1`, `packaging/winget/mwbreur.ValkyrieSSH.yaml` (refreshed to 2.9.6 in `e4ea8c0`) |
+| Man page / winget manifest versions match | `doc/valkyriessh.1` matches tag pre-publish; `packaging/winget/mwbreur.ValkyrieSSH.yaml` is refreshed **post-publish** via `scripts/winget-manifest.sh` once the GitHub Release publishes `SHA256SUMS` (#346) |
 | Capability matrix verification SHA points at a real commit on `main` | [capability-matrix.md](capability-matrix.md) header line vs `git rev-parse origin/main` |
 | README feature claims match CHANGELOG entries | spot-check each bullet against the changelog section for that version |
 
@@ -42,7 +44,8 @@ vault" claim while rows 6–9 are unrun; no "durable sync everywhere" beyond the
 
 ## 5. After tagging
 
-- Verify the release workflow attached the signed APK (asset list on the release page).
-- Update the matrix verification SHA/date to the tagged commit in a follow-up docs commit.
+- Verify the release workflow attached the signed APK and `SHA256SUMS` (asset list on the release page).
+- Run `bash scripts/winget-manifest.sh && bash scripts/winget-manifest.sh --check`, commit the refreshed manifest, and verify the `Winget manifest` workflow passes green (#346).
+- Refresh all 4 audit-doc basis SHAs together and verify `bash scripts/check-release-coherence.sh --expected-basis <sha>` passes green (#344, #346).
 - gh-pages site: version numbers are JS-driven from `releases/latest`; cards need manual
   refresh only when a feature wave changes the card text.

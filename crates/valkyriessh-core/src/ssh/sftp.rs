@@ -1543,11 +1543,11 @@ async fn remote_prefix_digest(
     )
 }
 
-/// Pure identity gate for upload resume (#339): requires BOTH that the local source
-/// prefix still matches the recorded fingerprint AND that the retained remote partial's
-/// prefix independently matches that same local source prefix. Fails closed on any
-/// missing, unreadable, or mismatched digest.
-fn upload_resume_identities_ok(
+/// Pure 3-way identity gate for both download and upload resume (#339, #345):
+/// requires that the recorded ledger fingerprint, the current local partial/source
+/// prefix, AND the current remote prefix ALL match. Fails closed on any missing,
+/// unreadable, or mismatched digest.
+fn resume_identities_ok(
     recorded: Option<&str>,
     local_prefix: Option<&str>,
     remote_prefix: Option<&str>,
@@ -1686,28 +1686,43 @@ async fn download_file(
             );
             append_at = None;
         } else {
-            // Drain the already-held prefix from the stream itself; server-side seek is
-            // not trusted to position reads.
-            let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
-            let computed = match remote_file.read_exact(&mut prefix).await {
-                Ok(_) => Some(transfer_history::sha256_bytes(&prefix)),
-                Err(_) => None,
-            };
-            // Identity (#325/#339): the remote prefix must match the fingerprint of the
-            // actual local partial bytes recorded at failure.
-            if !transfer_history::fingerprint_ok(identity.as_deref(), computed.as_deref()) {
+            // Re-validate the CURRENT local partial on disk before touching remote (#345):
+            // if local bytes were altered/replaced between attempts, fail closed immediately.
+            let local_computed = transfer_history::sha256_prefix(local, offset);
+            if !transfer_history::fingerprint_ok(identity.as_deref(), local_computed.as_deref()) {
                 tracing::warn!(
                     remote = remote,
                     local = local,
-                    "resume refused: remote prefix does not match local partial — restarting fresh"
+                    "resume refused: current local partial does not match recorded fingerprint — restarting fresh"
                 );
                 append_at = None;
-                // The drained stream sits mid-file; a fresh rewrite must cover the whole
-                // remote content, so reopen from zero (#325 acceptance).
-                remote_file = sftp
-                    .open(remote)
-                    .await
-                    .context("reopen remote after identity refusal")?;
+            } else {
+                // Drain the already-held prefix from the stream itself; server-side seek is
+                // not trusted to position reads.
+                let mut prefix = vec![0u8; usize::try_from(offset).context("resume offset")?];
+                let remote_computed = match remote_file.read_exact(&mut prefix).await {
+                    Ok(_) => Some(transfer_history::sha256_bytes(&prefix)),
+                    Err(_) => None,
+                };
+                // 3-way identity (#325/#339/#345): recorded == current local == current remote.
+                if !resume_identities_ok(
+                    identity.as_deref(),
+                    local_computed.as_deref(),
+                    remote_computed.as_deref(),
+                ) {
+                    tracing::warn!(
+                        remote = remote,
+                        local = local,
+                        "resume refused: remote prefix does not match local partial — restarting fresh"
+                    );
+                    append_at = None;
+                    // The drained stream sits mid-file; a fresh rewrite must cover the whole
+                    // remote content, so reopen from zero (#325 acceptance).
+                    remote_file = sftp
+                        .open(remote)
+                        .await
+                        .context("reopen remote after identity refusal")?;
+                }
             }
         }
     }
@@ -2276,7 +2291,7 @@ async fn upload_file(
             } else {
                 None
             };
-            if !upload_resume_identities_ok(
+            if !resume_identities_ok(
                 identity.as_deref(),
                 local_computed.as_deref(),
                 remote_computed.as_deref(),
@@ -3995,31 +4010,80 @@ mod tests {
     }
 
     #[test]
-    fn upload_resume_identity_gate_verifies_both_local_and_remote_prefixes() {
+    fn resume_identity_gate_verifies_recorded_local_and_remote_prefixes() {
         let good = transfer_history::sha256_bytes(b"abcd");
         let bad = transfer_history::sha256_bytes(b"WXYZ");
         // Normal resume: recorded == local == remote.
-        assert!(upload_resume_identities_ok(
-            Some(&good),
-            Some(&good),
-            Some(&good)
-        ));
+        assert!(resume_identities_ok(Some(&good), Some(&good), Some(&good)));
         // Remote partial modified in place to same-length different bytes (#339).
-        assert!(!upload_resume_identities_ok(
-            Some(&good),
-            Some(&good),
-            Some(&bad)
-        ));
+        assert!(!resume_identities_ok(Some(&good), Some(&good), Some(&bad)));
+        // Local download partial modified in place to same-length different bytes (#345).
+        assert!(!resume_identities_ok(Some(&good), Some(&bad), Some(&good)));
+        // Unreadable / missing local partial fails closed (#345).
+        assert!(!resume_identities_ok(Some(&good), None, Some(&good)));
         // Unsupported / unreadable remote read fails closed (#339).
-        assert!(!upload_resume_identities_ok(Some(&good), Some(&good), None));
+        assert!(!resume_identities_ok(Some(&good), Some(&good), None));
         // Local source changed fails closed.
-        assert!(!upload_resume_identities_ok(
-            Some(&good),
-            Some(&bad),
-            Some(&bad)
-        ));
+        assert!(!resume_identities_ok(Some(&good), Some(&bad), Some(&bad)));
         // Missing/legacy recorded fingerprint fails closed.
-        assert!(!upload_resume_identities_ok(None, Some(&good), Some(&good)));
+        assert!(!resume_identities_ok(None, Some(&good), Some(&good)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_modified_local_download_partial_of_same_size_never_appends() {
+        let Some(sftp) = local_sftp(&[]).await else {
+            eprintln!("no sftp-server on this machine; skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let str_of = |rel: &str| {
+            tmp.path()
+                .join(rel)
+                .to_str()
+                .expect("utf-8 temp dir")
+                .to_string()
+        };
+        // Remote file is unchanged ("abcdef"), recorded fingerprint matches remote ("abcd"),
+        // and local partial has the exact recorded length (4 bytes), BUT its bytes were
+        // altered locally ("WXYZ"). Download MUST refuse append and rebuild whole (#345).
+        std::fs::write(tmp.path().join("seed"), "abcdef").expect("seed");
+        do_upload(
+            &str_of("seed"),
+            &sftp,
+            &str_of("remote.txt"),
+            1,
+            &mpsc::channel(8).0,
+            &no_cancel(&Cancels::default()),
+            &resume_log(),
+        )
+        .await
+        .expect("seed uploaded");
+
+        let resumes = resume_log();
+        resumes.insert(
+            (str_of("remote.txt"), str_of("local.bin")),
+            (4, 6, Some(transfer_history::sha256_bytes(b"abcd"))),
+        );
+        std::fs::write(tmp.path().join("local.bin"), "WXYZ").expect("altered local partial");
+        let (tx, _rx) = mpsc::channel(8);
+        let mut progress = Progress::start(1, 6, &tx).await;
+        download_file(
+            &sftp,
+            &str_of("remote.txt"),
+            &str_of("local.bin"),
+            None,
+            &mut progress,
+            &no_cancel(&Cancels::default()),
+            &resumes,
+        )
+        .await
+        .expect("guarded fresh download after altered local partial");
+        assert_eq!(
+            std::fs::read(tmp.path().join("local.bin")).expect("read"),
+            b"abcdef",
+            "local partial modification must trigger full rewrite, never WXYZef splice"
+        );
     }
 
     #[cfg(unix)]
