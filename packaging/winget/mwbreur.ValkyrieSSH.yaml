@@ -13,7 +13,7 @@
 #     script fills it automatically. See packaging/winget/README.md for the
 #     winget-pkgs submission steps (the actual PR is still pending).
 PackageIdentifier: mwbreur.ValkyrieSSH
-PackageVersion: 2.9.7
+PackageVersion: 2.9.8
 PackageName: ValkyrieSSH
 PackageLocale: en-US
 Publisher: mwbreur
@@ -40,11 +40,11 @@ Tags:
   - dashboard
   - sysadmin
 ReleaseNotes: https://github.com/mwbreur/ValkyrieSSH/blob/main/CHANGELOG.md
-ReleaseNotesUrl: https://github.com/mwbreur/ValkyrieSSH/releases/tag/v2.9.7
+ReleaseNotesUrl: https://github.com/mwbreur/ValkyrieSSH/releases/tag/v2.9.8
 Installers:
   - Architecture: x64
     InstallerType: nsis
-    InstallerUrl: https://github.com/mwbreur/ValkyrieSSH/releases/download/v2.9.7/ValkyrieSSH-x86_64-setup.exe
-    InstallerSha256: b16d6ad7212295f7e1fc083001dc4bd6db9801d68ab41d30abf4e982a8ede386
+    InstallerUrl: https://github.com/mwbreur/ValkyrieSSH/releases/download/v2.9.8/ValkyrieSSH-x86_64-setup.exe
+    InstallerSha256: 5c99f61ee795e40eb50419c14bb3eb56094dcf683f4864ba74345c709bbc02ac
 ManifestType: installer
 ManifestVersion: 1.6.0

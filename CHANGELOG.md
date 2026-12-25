@@ -7,6 +7,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## Unreleased
+
+### Fixed
+- **Cloud Sync Settings UI:** hides the `WebDAV username` field when **Valkyrie Cloud** is selected (and hides URL when **Local** is selected), and auto-fills `https://sync.valkyriessh.dev` as the editable default URL for **Valkyrie Cloud** (`11c7abd`).
+
+---
+
 ## 2.9.8 (2026-12-25)
 
 ### Added
