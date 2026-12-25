@@ -185,3 +185,73 @@ export function worstState(rows: FleetRow[]): HostStateDto | null {
   }
   return worst;
 }
+
+/** Status vocabulary for the fleet export (#296 slice): did the scan prove the host
+ *  reachable? A probed host — healthy, warning, critical alike — is online;
+ *  unreachable reads offline; cancelled never probed, so it stays unknown. */
+export type FleetExportStatus = 'online' | 'offline' | 'unknown';
+
+export function exportStatusOf(state: HostStateDto): FleetExportStatus {
+  switch (state) {
+    case 'healthy':
+    case 'warning':
+    case 'critical':
+      return 'online';
+    case 'unreachable':
+      return 'offline';
+    case 'cancelled':
+      return 'unknown';
+  }
+}
+
+/** One exported status row. The group falls back to UNASSIGNED_GROUP exactly like the
+ *  drill-down chips; maintenance stays null for names the saved list doesn't know —
+ *  the flag is optional on HostDto, so "as available" means blank, never a false. */
+export interface FleetStatusRow {
+  name: string;
+  group: string;
+  tags: string[];
+  status: FleetExportStatus;
+  maintenance: boolean | null;
+}
+
+/** Map every scan result to an export row, keeping request order and resolving group,
+ *  tags and the maintenance flag from the hosts store by name (first entry wins). */
+export function toExportRows(
+  report: FleetReportDto,
+  meta: ReadonlyMap<string, { group?: string | null; tags?: string[]; maintenance?: boolean }>
+): FleetStatusRow[] {
+  return report.results.map((r) => {
+    const h = meta.get(r.name);
+    return {
+      name: r.name,
+      group: (h?.group ?? '').trim() || UNASSIGNED_GROUP,
+      tags: [...(h?.tags ?? [])],
+      status: exportStatusOf(r.state),
+      maintenance: h?.maintenance ?? null,
+    };
+  });
+}
+
+const CSV_HEADER = 'name,group,tags,status,maintenance';
+
+/** One CSV cell: minimal quoting — only commas, quotes and newlines force it, and an
+ *  inner quote doubles. Unicode passes through untouched (UTF-8 bytes in, UTF-8 out). */
+function csvCell(value: string): string {
+  return /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+/** The fleet as CSV text: tags join with '|', maintenance prints true/false (blank
+ *  when the host has no saved record). An empty fleet exports the header alone — never
+ *  an empty string, so a spreadsheet always sees the column set. */
+export function fleetCsv(rows: FleetStatusRow[]): string {
+  const lines = [CSV_HEADER];
+  for (const r of rows) {
+    lines.push(
+      [r.name, r.group, r.tags.join('|'), r.status, r.maintenance === null ? '' : String(r.maintenance)]
+        .map(csvCell)
+        .join(',')
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
