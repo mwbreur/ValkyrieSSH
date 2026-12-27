@@ -1,0 +1,9 @@
+# Temporary cargo-audit advisory ignores for upstream-pinned transitive crates.
+# Remove each entry as soon as the upstream Tauri plugins release a patched version.
+[advisories]
+ignore = [
+    # zbus 5.19.0 (Linux local session D-Bus only): transitively pinned by
+    # tauri-plugin-opener v2.7.3 and tauri-plugin-single-instance v2.5.5
+    # (both already at latest crates.io versions). No remote attack surface.
+    "RUSTSEC-2026-0724",
+]
