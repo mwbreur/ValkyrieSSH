@@ -74,6 +74,12 @@ impl SessionRegistry {
         self.pty_by_public.remove(&public);
         Some(public)
     }
+
+    /// Number of currently open terminal sessions.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn terminal_count(&self) -> usize {
+        self.pty_by_public.len()
+    }
 }
 
 /// A streamed snippet execution the frontend may stop while it runs (issue #153).
@@ -661,6 +667,36 @@ impl GuiState {
             statuses.insert(host_name.to_string(), status.clone());
         }
         emit();
+        drop(statuses);
+        self.sync_android_keepalive();
+    }
+
+    /// Total active network sessions (open terminals + SFTP sessions + live tunnels).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn active_session_count(&self) -> usize {
+        let terms = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .terminal_count();
+        let sftps = self
+            .sftp
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len();
+        let tunnels = self
+            .tunnel_statuses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len();
+        terms + sftps + tunnels
+    }
+
+    /// Keeps Android's Foreground Service in sync with active sessions so
+    /// switching apps doesn't drop live SSH/SFTP/tunnel sockets. No-op on desktop.
+    fn sync_android_keepalive(&self) {
+        #[cfg(target_os = "android")]
+        crate::android_init::notify_active_sessions(self.active_session_count());
     }
 
     /// `emit` the last status of every tunnel of a host still in the list — the
@@ -713,11 +749,13 @@ impl GuiState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(inner, channel);
-        Ok(self
+        let public = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .register_terminal(inner))
+            .register_terminal(inner);
+        self.sync_android_keepalive();
+        Ok(public)
     }
 
     /// Resolve a public id to its live PTY inner id and run `f` on the manager. The
@@ -791,6 +829,7 @@ impl GuiState {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .remove(&inner);
         }
+        self.sync_android_keepalive();
     }
 
     /// Route a raw PTY chunk (keyed by inner id) into its tab's channel. Called by
@@ -826,6 +865,7 @@ impl GuiState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&inner);
+        self.sync_android_keepalive();
         public
     }
 
@@ -841,6 +881,7 @@ impl GuiState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(id, manager);
+        self.sync_android_keepalive();
         id
     }
 
@@ -1184,6 +1225,7 @@ impl GuiState {
         {
             manager.disconnect();
         }
+        self.sync_android_keepalive();
         let owned: Vec<TransferId> = self
             .transfer_owner
             .lock()

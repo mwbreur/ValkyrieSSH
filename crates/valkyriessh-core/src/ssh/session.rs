@@ -1168,9 +1168,10 @@ fn client_config(host: &Host) -> Arc<client::Config> {
         // No inactivity timeout: russh skips resetting it on the iteration that
         // sends a keepalive, so a peer that never answers `keepalive@openssh.com`
         // (common in appliance SSH stacks) was torn down after 30 s even while
-        // its commands still ran. Liveness stays bounded by `keepalive_max`.
+        // its commands still ran. Liveness stays bounded by `keepalive_max`
+        // (15s × 6 = 90s tolerance for brief Wi-Fi/mobile app-switch handoffs).
         keepalive_interval: Some(Duration::from_secs(15)),
-        keepalive_max: 3,
+        keepalive_max: 6,
         channel_buffer_size: CHANNEL_QUEUE,
         ..Default::default()
     })

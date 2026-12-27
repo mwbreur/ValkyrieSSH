@@ -283,6 +283,32 @@ jobs:
           fi
           grep -qF 'LocalNetworkPermission.requestIfNeeded' "$MA" || { echo "LocalNetworkPermission wiring failed"; exit 1; }
 
+      # Android background keep-alive: install SessionKeepAliveService so active
+      # SSH terminals, SFTP sessions, and tunnels survive switching apps on
+      # Android/HyperOS without the OS freezing background network sockets.
+      - name: Install SessionKeepAliveService into scaffold (Android keep-alive)
+        run: |
+          mkdir -p crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile
+          cp mobile/android/session/SessionKeepAliveService.kt \
+             crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/SessionKeepAliveService.kt
+          MANIFEST=crates/valkyriessh-gui/gen/android/app/src/main/AndroidManifest.xml
+          test -f "$MANIFEST" || { echo "AndroidManifest.xml not found"; exit 1; }
+          for PERM in \
+            android.permission.FOREGROUND_SERVICE \
+            android.permission.FOREGROUND_SERVICE_DATA_SYNC \
+            android.permission.WAKE_LOCK \
+            android.permission.POST_NOTIFICATIONS
+          do
+            if ! grep -qF "$PERM" "$MANIFEST"; then
+              sed -i "/android\.permission\.INTERNET/a\\    <uses-permission android:name=\"$PERM\" />" "$MANIFEST"
+            fi
+            grep -qF "$PERM" "$MANIFEST" || { echo "$PERM manifest injection failed"; exit 1; }
+          done
+          if ! grep -qF 'dev.valkyruessh.mobile.SessionKeepAliveService' "$MANIFEST"; then
+            sed -i '/<\/application>/i\        <service android:name="dev.valkyruessh.mobile.SessionKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync" />' "$MANIFEST"
+          fi
+          grep -qF 'dev.valkyruessh.mobile.SessionKeepAliveService' "$MANIFEST" || { echo "SessionKeepAliveService manifest injection failed"; exit 1; }
+
       # Issue #288 follow-up: lifecycle-aware cancellation + denial routing hooks.
       # Inject onDestroy (cancelPending — removes the pending delayed callback and
       # releases its guard, so a destroy inside the delay window can neither fire

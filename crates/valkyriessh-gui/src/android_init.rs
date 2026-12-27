@@ -16,9 +16,69 @@
 //! outcome-returning export, and the (still empty) capture slot for the
 //! Unit-returning one, whose pinned `V` descriptor leaves no room for a code.
 
-use jni::{sys, EnvUnowned};
+use jni::objects::{JObject, JValue};
+use jni::refs::Global;
+use jni::signature::RuntimeMethodSignature;
+use jni::strings::JNIString;
+use jni::{sys, Env, EnvUnowned, JavaVM};
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::OnceLock;
 use valkyriessh_core::secrets;
+
+/// Process-wide JVM + application Context reference captured once at startup
+/// for invoking Android's `SessionKeepAliveService.updateActiveSessions`.
+struct KeepAliveBridge {
+    vm: JavaVM,
+    context: Global<JObject<'static>>,
+}
+
+static KEEPALIVE_BRIDGE: OnceLock<KeepAliveBridge> = OnceLock::new();
+
+fn capture_keepalive(env: &mut Env<'_>, context: sys::jobject) {
+    if KEEPALIVE_BRIDGE.get().is_some() {
+        return;
+    }
+    let Ok(vm) = env.get_java_vm() else {
+        return;
+    };
+    // SAFETY: `context` is a valid local reference for the duration of nativeInit;
+    // `new_global_ref` pins it via NewGlobalRef so it outlives this JNI frame.
+    let local_ctx: JObject<'_> = unsafe { JObject::from_raw(env, context) };
+    if let Ok(global_ctx) = env.new_global_ref(&local_ctx) {
+        let _ = KEEPALIVE_BRIDGE.set(KeepAliveBridge {
+            vm,
+            context: global_ctx,
+        });
+    }
+}
+
+/// Notify Android's `SessionKeepAliveService` of the current active session
+/// count (open terminals + SFTP sessions + live tunnels). Starts/updates the
+/// Foreground Service when `count > 0` so Android/HyperOS doesn't freeze
+/// sockets while switching apps, and stops it immediately when `count == 0`.
+pub fn notify_active_sessions(count: usize) {
+    let Some(bridge) = KEEPALIVE_BRIDGE.get() else {
+        return;
+    };
+    let count_i32 = i32::try_from(count).unwrap_or(i32::MAX);
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        let res = bridge
+            .vm
+            .attach_current_thread(|env| -> Result<(), jni::errors::Error> {
+                let class_name = JNIString::from("dev/valkyruessh/mobile/SessionKeepAliveService");
+                let class = env.find_class(&class_name)?;
+                let method = JNIString::from("updateActiveSessions");
+                let sig = RuntimeMethodSignature::from_str("(Landroid/content/Context;I)V")?;
+                let ctx_obj = bridge.context.as_obj();
+                let args: [JValue<'_>; 2] = [ctx_obj.into(), JValue::Int(count_i32)];
+                env.call_static_method(&class, &method, sig.method_signature(), &args)?;
+                Ok(())
+            });
+        if let Err(err) = res {
+            eprintln!("[vsk-keepalive] notify_active_sessions({count_i32}) failed: {err}");
+        }
+    }));
+}
 
 /// JNI export backing Kotlin's `@JvmStatic external fun
 /// dev.valkyruessh.mobile.KeystoreBridge.nativeInit(context)`.
@@ -54,6 +114,7 @@ pub unsafe extern "system" fn Java_dev_valkyruessh_mobile_KeystoreBridge_nativeI
                 // surfaces a typed error later if capture never succeeded.
                 eprintln!("KeystoreBridge.nativeInit capture failed: {err}");
             }
+            capture_keepalive(env, context);
             Ok(())
         });
         let _ = outcome.into_outcome();
