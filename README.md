@@ -121,8 +121,12 @@ Declare `LocalForward` and `DynamicForward` in `~/.ssh/config`, `hosts.toml`, or
 - **Private config files:** Local host/snippet/app config files are written atomically with owner-only permissions (`0700` dir / `0600` file, `O_NOFOLLOW`) from creation time.
 - **Hardened desktop webview:** Ships with a restrictive Content Security Policy (CSP) and zero remote telemetry.
 
-### Optional AI troubleshooting assistant
-Disabled by default — nothing is downloaded, started, or sent anywhere until you turn it on. Point it at a **keyless OpenAI-compatible endpoint** you run yourself (loopback HTTP for local models; HTTPS for remote endpoints), and it helps explain SSH configuration problems, key setup, and connection errors. It never changes settings on its own, connects to hosts, or executes commands. It can propose allowlisted settings changes as a reviewable diff; nothing is applied unless you approve that specific change in the UI. A privacy guard scrubs recognized secrets from your text **before** anything can enter a prompt, user-provided content is treated as untrusted data (prompt-injection posture), and every network call happens only inside an explicitly invoked request to the endpoint you configured — no bundled model, no background pollers.
+### Optional AI troubleshooting assistant & internal Ops Agent
+Disabled by default — nothing is downloaded, started, or sent anywhere until you turn it on. Point it at any **OpenAI-compatible endpoint** you choose (loopback HTTP for local models like Ollama/LM Studio, or HTTPS for remote endpoints with an optional API key stored in the encrypted Vault).
+- **Chat Mode:** Helps explain SSH configuration problems, key setup, and connection errors, and can suggest allowlisted settings changes as reviewable diffs.
+- **Agent Mode (Tools):** Clean-room native Rust tool loop strictly scoped to ValkyrieSSH. Read-only inspection tools (`list_hosts`, `get_settings_summary`, `list_snippets`, `read_diagnostics`, `diagnose_host_network`, `get_app_help`) run automatically with secret redaction and output caps — including cross-platform DNS/TCP/SSH-banner/ICMP probes that separate OS/network/VPN issues from ValkyrieSSH auth/config issues. Mutating and remote tools (`update_setting`, `set_host_maintenance`, `run_ssh_command`) **always pause for an explicit Approve / Deny card** before anything is written or executed (`read_only` hosts are hard-blocked from SSH execution).
+- **System Tray shortcut:** Right-click the desktop tray icon → **Open AI Assistant** to jump straight into Agent Mode.
+- A privacy guard scrubs recognized secrets from text **before** anything enters a prompt, all host/config/tool outputs are treated as untrusted data, and every network call is bounded and user-triggered — no bundled model, no background pollers.
 
 ### Search everything
 Hit ⌘K and start typing. Every host you have, plus every session already open. Enter drops you into a terminal on the host you picked, or back into the session you left.
@@ -209,13 +213,17 @@ Memory and CPU measured on an M4 Mac with both apps open and idle.
 | RAM at idle | ~130 MB | ~649 MB | tiny |
 | Processes | 4 | 9 | 1 |
 | Live metrics dashboard | ✅ | ✅ | ❌ |
-| Two panel SFTP | ✅ | ✅ | ❌ |
-| Snippets and broadcast | ✅ | ✅ | ❌ |
+| Two panel SFTP & directory sync | ✅ | ✅ | ❌ |
+| Snippets & broadcast | ✅ | ✅ | ❌ |
+| Docker / Podman & systemd Ops | ✅ | ❌ | ❌ |
 | One click key setup | ✅ | ❌ | ❌ |
+| Zero-knowledge E2E sync | ✅ (Valkyrie Cloud, WebDAV, Local) | ✅ (paid cloud only) | ❌ |
+| Internal AI Ops Agent (BYO LLM) | ✅ (opt-in, approval-gated) | 💰 (cloud AI) | ❌ |
+| Android companion (APK) | ✅ | ✅ | ❌ |
 | Account required | ❌ | ✅ | ❌ |
 | Telemetry | ❌ | ✅ | ❌ |
-| Open source | ✅ | ❌ | ✅ |
-| Price | free | 💰 | free |
+| Open source | ✅ (Apache-2.0) | ❌ | ✅ |
+| Price | Free app · optional Pro/Team Cloud Sync | 💰 Subscription | Free |
 
 tmux stays in the table because it is what most of us actually use. It wins on weight and loses on everything visual.
 
