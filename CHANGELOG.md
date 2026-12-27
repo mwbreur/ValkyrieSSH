@@ -7,6 +7,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.10 (2026-12-27)
+
+### Fixed
+- **Android background session keep-alive:** added `SessionKeepAliveService` (`FOREGROUND_SERVICE_TYPE_DATA_SYNC` + `PARTIAL_WAKE_LOCK` + silent ongoing notification showing active session count) wired via Rust JNI to every terminal, SFTP, and tunnel lifecycle event so switching apps on Android/HyperOS no longer freezes sockets or drops live sessions. Automatically stops when all sessions close or the app is swiped away.
+- **SSH keepalive tolerance:** raised `keepalive_max` from `3` to `6` (`15s × 6 = 90s`) to survive brief Wi-Fi/mobile handoffs without premature disconnects.
+
+---
+
 ## 2.9.9 (2026-12-27)
 
 ### Added
