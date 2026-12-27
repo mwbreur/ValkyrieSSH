@@ -10,11 +10,13 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuEvent, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
+use tauri_specta::Event;
 
 use crate::dto::TraySupportDto;
 
 const TRAY_ID: &str = "main";
 const SHOW_ID: &str = "tray-show";
+const ASSISTANT_ID: &str = "tray-assistant";
 const QUIT_ID: &str = "tray-quit";
 
 /// What closing and minimizing the window do, and whether the icon is up.
@@ -209,8 +211,9 @@ fn hide_icon(app: &AppHandle) {
 
 fn build_icon(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, SHOW_ID, "Show ValkyrieSSH", true, None::<&str>)?;
+    let assistant = MenuItem::with_id(app, ASSISTANT_ID, "Open AI Assistant", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_ID, "Quit ValkyrieSSH", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &assistant, &quit])?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("ValkyrieSSH")
         .menu(&menu)
@@ -354,6 +357,10 @@ fn close_unless_page_answers(window: &Window) {
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         SHOW_ID => reveal(app),
+        ASSISTANT_ID => {
+            reveal(app);
+            let _ = crate::events::TrayOpenAssistant.emit(app);
+        }
         QUIT_ID => request_quit(app),
         #[cfg(target_os = "macos")]
         crate::menu::QUIT_ID => request_quit(app),

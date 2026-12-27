@@ -161,7 +161,9 @@ describe('pure reducers', () => {
       diagnostics: null,
       diagnosticsError: null,
       proposals: [],
-      proposalsError: null
+      proposalsError: null,
+      agentMode: false,
+      pendingActions: []
     });
   });
 

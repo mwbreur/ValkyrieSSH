@@ -7,11 +7,15 @@ import { commands } from "#lib/bindings";
 import type {
   ContainerListDto,
   AddressProbeDto,
+  AiAgentActionResultDto,
+  AiAgentHistoryMessageDto,
+  AiAgentTurnDto,
   AiChatDto,
   AiCommandError,
   AiConnectionTestDto,
   AiDiagnosticsDto,
   AiHealthDto,
+  AiPendingActionKindDto,
   AiProposalApplyDto,
   AiProposalDto,
   ConfirmationsConfigDto,
@@ -885,6 +889,43 @@ export async function applyApprovedProposal(
   expectedCurrent: string | null,
 ): Promise<AiProposalApplyDto> {
   const res = await commands.aiApplyApproved(path, proposedJson, expectedCurrent);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+export type AiAgentOutcome =
+  | { status: "ok"; data: AiAgentTurnDto }
+  | { status: "error"; error: AiCommandError };
+
+/** Run one bounded Ops Agent turn with ValkyrieSSH's strictly scoped tools.
+ * Read-only inspection tools execute automatically (redacted & capped);
+ * mutating tools return `pendingActions` for explicit user approval. */
+export async function runAiAgent(
+  message: string,
+  history: AiAgentHistoryMessageDto[],
+): Promise<AiAgentOutcome> {
+  try {
+    const res = await commands.aiAgentRun(message, history);
+    return res.status === "ok"
+      ? { status: "ok", data: res.data }
+      : { status: "error", error: res.error };
+  } catch (e) {
+    return {
+      status: "error",
+      error: { kind: "provider", message: e instanceof Error ? e.message : String(e) },
+    };
+  }
+}
+
+/** Execute ONE user-approved mutating action proposed by the Ops Agent.
+ * Re-validates server-side against live config/host state before writing. */
+export async function executeAgentAction(
+  kind: AiPendingActionKindDto,
+  target: string,
+  proposedValue: string,
+  expectedCurrent: string | null,
+): Promise<AiAgentActionResultDto> {
+  const res = await commands.aiAgentExecuteAction(kind, target, proposedValue, expectedCurrent);
   if (res.status === "error") throw new Error(res.error.message);
   return res.data;
 }

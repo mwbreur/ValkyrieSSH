@@ -46,10 +46,9 @@ async recentSessions() : Promise<Result<string[], CommandError>> {
  * Toggle a host's maintenance flag (issue #304 slice 1): persists the sidecar beside
  * hosts.toml and echoes the refreshed list so badges/filters land without a reload.
  */
-async setMaintenance(name: string, on: boolean) : Promise<Result<void, CommandError>> {
+async setMaintenance(name: string, on: boolean) : Promise<Result<null, CommandError>> {
     try {
-    await TAURI_INVOKE("set_maintenance", { name, on });
-    return { status: "ok", data: undefined as any };
+    return { status: "ok", data: await TAURI_INVOKE("set_maintenance", { name, on }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1112,7 +1111,9 @@ async syncConfigure(enabled: boolean, backend: string, url: string, username: st
 }
 },
 /**
- * Set or clear the in-memory Valkyrie Cloud bearer token (`vsk_live_...`) for this session.
+ * Set or clear the in-memory Valkyrie Cloud bearer token (`vsk_live_...`) for
+ * this app session so GUI and Android users do not need environment variables.
+ * Passing an empty string clears the in-memory token. Never written to config.
  */
 async syncSetCloudToken(token: string) : Promise<Result<CloudSyncStatusDto, string>> {
     try {
@@ -1532,6 +1533,32 @@ async aiApplyApproved(path: string, proposedJson: string, expectedCurrent: strin
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Run one bounded Ops Agent turn with ValkyrieSSH's strictly scoped tools.
+ * Read-only inspection tools execute automatically (with secret redaction and
+ * byte caps); mutating tools pause and return `pending_actions` for explicit
+ * user approval in the UI.
+ */
+async aiAgentRun(message: string, history: AiAgentHistoryMessageDto[]) : Promise<Result<AiAgentTurnDto, AiCommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_agent_run", { message, history }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Execute ONE user-approved mutating action proposed by the Ops Agent.
+ * Re-validates every parameter against live config/host state before writing.
+ */
+async aiAgentExecuteAction(kind: AiPendingActionKindDto, target: string, proposedValue: string, expectedCurrent: string | null) : Promise<Result<AiAgentActionResultDto, AiCommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_agent_execute_action", { kind, target, proposedValue, expectedCurrent }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1568,6 +1595,7 @@ snippetOutput: SnippetOutput,
 snippetResult: SnippetResult,
 terminalExited: TerminalExited,
 transferProgress: TransferProgress,
+trayOpenAssistant: TrayOpenAssistant,
 tunnelStatusChanged: TunnelStatusChanged,
 updateAvailable: UpdateAvailable
 }>({
@@ -1600,6 +1628,7 @@ snippetOutput: "snippet-output",
 snippetResult: "snippet-result",
 terminalExited: "terminal-exited",
 transferProgress: "transfer-progress",
+trayOpenAssistant: "tray-open-assistant",
 tunnelStatusChanged: "tunnel-status-changed",
 updateAvailable: "update-available"
 })
@@ -1615,6 +1644,22 @@ export type AddressProbeDto = { address: string; dns: StageOutcomeDto;
  * Resolved public addresses as strings; safe to render.
  */
 resolved: string[]; tcp: StageOutcomeDto; elapsedMs: number }
+/**
+ * Result of approving and executing one Ops Agent pending action.
+ */
+export type AiAgentActionResultDto = { target: string; applied: boolean; detail: string }
+/**
+ * One prior user/assistant message forwarded into `ai_agent_run` for context.
+ */
+export type AiAgentHistoryMessageDto = { role: string; text: string }
+/**
+ * One tool execution step recorded during an Ops Agent turn.
+ */
+export type AiAgentStepDto = { toolName: string; access: string; summary: string; ok: boolean }
+/**
+ * Complete outcome of one Ops Agent turn (`ai_agent_run`).
+ */
+export type AiAgentTurnDto = { reply: string; model: string; steps: AiAgentStepDto[]; pendingActions: AiPendingActionDto[] }
 /**
  * What the configured AI provider can do right now (#17, Phase-2a). Mirrors the core
  * `Capabilities`; null in `ai_health` while the assistant is disabled or unconfigured.
@@ -1712,6 +1757,14 @@ endpointDisplay: string;
  */
 model: string }
 /**
+ * One validated mutating action awaiting explicit user approval in the GUI.
+ */
+export type AiPendingActionDto = { id: string; kind: AiPendingActionKindDto; target: string; currentValue: string; proposedValue: string; risk: string; reason: string }
+/**
+ * Kind of mutating or remote action requested by the Ops Agent (requires explicit approval).
+ */
+export type AiPendingActionKindDto = "updateSetting" | "setHostMaintenance" | "runSshCommand"
+/**
  * Result of one approved apply (`ai_apply_approved`, issue 107). One setting per
  * call — batch application does not exist on this surface. `saved` confirms the
  * revalidated value was persisted through the section's existing save path.
@@ -1790,7 +1843,8 @@ username: string;
  */
 webdavPasswordAvailable: boolean; 
 /**
- * Whether `VALKYRIESSH_CLOUD_TOKEN` is set in this process for the `valkyrie_cloud` backend.
+ * Whether `VALKYRIESSH_CLOUD_TOKEN` is set in this process for the
+ * `valkyrie_cloud` backend.
  */
 valkyrieCloudTokenAvailable: boolean; 
 /**
@@ -2036,6 +2090,26 @@ runtimes: string[];
  */
 failedServices: string[] }
 /**
+ * One checksum re-check verdict (#293 tier): re-hash the local side now and
+ * compare against the baseline recorded at journal time. `match` = untouched
+ * since journaling, `mismatch` = changed after the transfer, `absent` = cannot
+ * be hashed now, `no-baseline` = nothing was ever recorded. Read-only; never
+ * touches the network or a session.
+ */
+export type HistoryRecheckDto = { 
+/**
+ * `match` | `mismatch` | `absent` | `no-baseline`.
+ */
+verdict: string; 
+/**
+ * Freshly computed SHA-256 of the local side now, else null.
+ */
+digest: string | null; 
+/**
+ * The checksum recorded at journal time, else null.
+ */
+stored: string | null }
+/**
  * A host as the frontend sees it — password and private-key material omitted
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;
  * the key path itself never crosses the boundary.
@@ -2048,7 +2122,7 @@ group?: string | null;
 /**
  * Favourite pin (issue #307).
  */
-favourite?: boolean; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean;
+favourite?: boolean; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; 
 /**
  * Command a terminal runs instead of a login shell (issue #163); `None` means a plain shell.
  */
@@ -2060,7 +2134,12 @@ forceTty?: boolean; environment?: HostEnvironmentDto; readOnly?: boolean; defaul
 /**
  * Optional connection-default terminal background (color + opacity).
  */
-terminalBackground?: TerminalBackgroundDto | null ; maintenance?: boolean}
+terminalBackground?: TerminalBackgroundDto | null; 
+/**
+ * Under maintenance (issue #304 slice 1): a presentation-level suppression marker
+ * carried beside hosts.toml. `serde(default)` keeps old configs and clients whole.
+ */
+maintenance?: boolean }
 /**
  * Host environment tier for production safeguards (issue 16).
  */
@@ -2270,29 +2349,10 @@ integrity: string;
  */
 verified_bytes: number | null; 
 /**
- * SHA-256 of the local side at journal time, else null (too large, or hashing failed).
+ * SHA-256 hex of the local side at journal time (#293 checksum tier),
+ * else null when the file was too large to hash or hashing failed.
  */
 checksum: string | null }
-/**
- * One checksum re-check verdict (#293 tier): re-hash the local side now and
- * compare against the baseline recorded at journal time. `match` = untouched
- * since journaling, `mismatch` = changed after the transfer, `absent` = cannot
- * be hashed now, `no-baseline` = nothing was ever recorded. Read-only; never
- * touches the network or a session.
- */
-export type HistoryRecheckDto = { 
-/**
- * `match` | `mismatch` | `absent` | `no-baseline`.
- */
-verdict: string; 
-/**
- * Freshly computed SHA-256 of the local side now, else null.
- */
-digest: string | null; 
-/**
- * The checksum recorded at journal time, else null.
- */
-stored: string | null }
 /**
  * A mutating SFTP op (upload/download/mkdir/rename/delete) finished (tech-gui.md
  * §4.3). The core's `Result<(), String>` is flattened to `ok` + an optional `error`;
@@ -2611,6 +2671,10 @@ target: string;
  * `queued` | `active` | `done` | `failed` | `cancelled`.
  */
 state: string; attempt: number; max_attempts: number; last_error: string | null }
+/**
+ * System-tray shortcut asking the UI to switch directly to the AI Assistant screen.
+ */
+export type TrayOpenAssistant = null
 /**
  * What this desktop allows the tray (tech-gui.md §4.2 `set_tray_behavior`): an icon
  * at all, and hiding a minimized window into it.

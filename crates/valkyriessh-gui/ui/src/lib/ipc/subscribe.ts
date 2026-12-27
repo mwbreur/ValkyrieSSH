@@ -4,6 +4,8 @@
 
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { events } from '#lib/bindings';
+import { activeEntity } from '#lib/stores/activeEntity';
+import { assistant } from '#lib/stores/assistant';
 import {
   applyBackgroundSyncDone,
   applyBackgroundSyncConfigWarning,
@@ -80,6 +82,12 @@ export async function startEventBridge(): Promise<() => void> {
       )
     );
     offs.push(await events.error.listen((e) => applyError(e.payload.message)));
+    offs.push(
+      await events.trayOpenAssistant.listen(() => {
+        activeEntity.selectAssistant();
+        assistant.setAgentMode(true);
+      })
+    );
   } catch (err) {
     offs.forEach((off) => off());
     throw err;

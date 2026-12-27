@@ -7,10 +7,17 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## Unreleased
+## 2.9.9 (2026-12-27)
+
+### Added
+- **Clean-room internal Ops Agent (`Agent Mode (Tools)`):** native async Rust OpenAI-compatible tool-calling loop in `valkyriessh-core` + `valkyriessh-gui` with zero new dependencies and strict ValkyrieSSH sandboxing.
+  - **Read-only tools (auto-run, secret-redacted, byte-capped):** `list_hosts`, `get_settings_summary`, `list_snippets`, `read_diagnostics`, `get_app_help` (11 built-in ValkyrieSSH topic guides), and cross-platform `diagnose_host_network` (OS DNS, TCP RTT, SSH banner, and safe ICMP fallback across Windows/Linux/macOS to separate OS/network/VPN issues from ValkyrieSSH auth/config issues).
+  - **Approval-gated actions (explicit Approve / Deny card — never auto-executed):** `update_setting` (allowlisted settings with drift check), `set_host_maintenance`, and `run_ssh_command` (hard-blocked on `read_only` hosts, 30s timeout, redacted output with one-click **Send output to Agent**).
+- **System Tray AI Assistant shortcut:** added **Open AI Assistant** to the desktop system tray menu (Windows/Linux/macOS), restoring/focusing the window, switching straight to the AI Assistant screen, and enabling Agent Mode.
 
 ### Fixed
 - **Cloud Sync Settings UI:** hides the `WebDAV username` field when **Valkyrie Cloud** is selected (and hides URL when **Local** is selected), and auto-fills `https://sync.valkyriessh.dev` as the editable default URL for **Valkyrie Cloud** (`11c7abd`).
+- **Specta bindings optionality:** marked `HostDto::favourite` with `#[specta(optional)]` so auto-exported `bindings.ts` stays in sync with frontend type checks.
 
 ---
 

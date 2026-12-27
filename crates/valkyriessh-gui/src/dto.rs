@@ -104,7 +104,7 @@ pub struct HostDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     /// Favourite pin (issue #307).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub favourite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -1164,6 +1164,117 @@ pub struct AiProposalDto {
 pub struct AiProposalApplyDto {
     pub path: String,
     pub saved: bool,
+}
+
+/// One prior user/assistant message forwarded into `ai_agent_run` for context.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAgentHistoryMessageDto {
+    pub role: String,
+    pub text: String,
+}
+
+/// One tool execution step recorded during an Ops Agent turn.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAgentStepDto {
+    pub tool_name: String,
+    pub access: String,
+    pub summary: String,
+    pub ok: bool,
+}
+
+impl From<valkyriessh_core::ai::agent::AgentStep> for AiAgentStepDto {
+    fn from(s: valkyriessh_core::ai::agent::AgentStep) -> Self {
+        Self {
+            tool_name: s.tool_name,
+            access: s.access.as_str().to_string(),
+            summary: s.summary,
+            ok: s.ok,
+        }
+    }
+}
+
+/// Kind of mutating or remote action requested by the Ops Agent (requires explicit approval).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AiPendingActionKindDto {
+    UpdateSetting,
+    SetHostMaintenance,
+    RunSshCommand,
+}
+
+impl From<valkyriessh_core::ai::agent::PendingActionKind> for AiPendingActionKindDto {
+    fn from(k: valkyriessh_core::ai::agent::PendingActionKind) -> Self {
+        match k {
+            valkyriessh_core::ai::agent::PendingActionKind::UpdateSetting => Self::UpdateSetting,
+            valkyriessh_core::ai::agent::PendingActionKind::SetHostMaintenance => {
+                Self::SetHostMaintenance
+            }
+            valkyriessh_core::ai::agent::PendingActionKind::RunSshCommand => Self::RunSshCommand,
+        }
+    }
+}
+
+/// One validated mutating action awaiting explicit user approval in the GUI.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPendingActionDto {
+    pub id: String,
+    pub kind: AiPendingActionKindDto,
+    pub target: String,
+    pub current_value: String,
+    pub proposed_value: String,
+    pub risk: String,
+    pub reason: String,
+}
+
+impl From<valkyriessh_core::ai::agent::PendingAction> for AiPendingActionDto {
+    fn from(a: valkyriessh_core::ai::agent::PendingAction) -> Self {
+        Self {
+            id: a.id,
+            kind: a.kind.into(),
+            target: a.target,
+            current_value: a.current_value,
+            proposed_value: a.proposed_value,
+            risk: a.risk,
+            reason: a.reason,
+        }
+    }
+}
+
+/// Complete outcome of one Ops Agent turn (`ai_agent_run`).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAgentTurnDto {
+    pub reply: String,
+    pub model: String,
+    pub steps: Vec<AiAgentStepDto>,
+    pub pending_actions: Vec<AiPendingActionDto>,
+}
+
+impl From<valkyriessh_core::ai::agent::AgentTurnResult> for AiAgentTurnDto {
+    fn from(r: valkyriessh_core::ai::agent::AgentTurnResult) -> Self {
+        Self {
+            reply: r.reply,
+            model: r.model,
+            steps: r.steps.into_iter().map(AiAgentStepDto::from).collect(),
+            pending_actions: r
+                .pending_actions
+                .into_iter()
+                .map(AiPendingActionDto::from)
+                .collect(),
+        }
+    }
+}
+
+/// Result of approving and executing one Ops Agent pending action.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAgentActionResultDto {
+    pub target: String,
+    pub applied: bool,
+    pub detail: String,
 }
 #[cfg(test)]
 mod tests {

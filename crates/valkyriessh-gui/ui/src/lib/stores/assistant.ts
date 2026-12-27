@@ -1,15 +1,24 @@
 import { writable } from 'svelte/store';
-import type { AiDiagnosticsDto, AiErrorKindDto, AiHealthDto } from '#lib/bindings';
+import type {
+  AiAgentStepDto,
+  AiDiagnosticsDto,
+  AiErrorKindDto,
+  AiHealthDto,
+  AiPendingActionDto,
+  AiProposalDto
+} from '#lib/bindings';
 import {
   askAssistant,
   applyApprovedProposal,
   checkAssistantProposals,
+  executeAgentAction,
   getAiDiagnostics,
   getAiHealth,
+  runAiAgent,
   saveAiProviderSettings,
+  type AiAgentOutcome,
   type AiChatOutcome
 } from '#lib/ipc/commands';
-import type { AiProposalDto } from '#lib/bindings';
 
 // The assistant screen's state (#17, Phase-2b). It mirrors exactly what the
 // foundation exposes: `ai_health` says whether the assistant is enabled and
@@ -23,6 +32,15 @@ export interface AssistantMessage {
   text: string;
   /** Model that produced an assistant reply (from `AiChatDto.model`). */
   model?: string;
+  /** Tool steps executed by the Ops Agent during this turn (Agent Mode only). */
+  steps?: AiAgentStepDto[];
+}
+
+/** One pending mutating action from the Ops Agent awaiting explicit approval. */
+export interface PendingActionRow {
+  dto: AiPendingActionDto;
+  status: 'pending' | 'applying' | 'applied' | 'denied' | 'failed';
+  detail: string | null;
 }
 
 /** A typed refusal from `ai_chat`, kept whole so the UI can switch on `kind`. */
@@ -49,6 +67,10 @@ export interface AssistantState {
   proposals: ProposalRow[];
   /** Why the last proposal check failed, if it did. */
   proposalsError: string | null;
+  /** Whether Ops Agent Mode (scoped read-only + approval-gated tools) is enabled. */
+  agentMode: boolean;
+  /** Mutating tool actions requested by the Ops Agent awaiting user approval. */
+  pendingActions: PendingActionRow[];
 }
 
 export function initialState(): AssistantState {
@@ -61,7 +83,9 @@ export function initialState(): AssistantState {
     diagnostics: null,
     diagnosticsError: null,
     proposals: [],
-    proposalsError: null
+    proposalsError: null,
+    agentMode: false,
+    pendingActions: []
   };
 }
 
@@ -178,6 +202,29 @@ export const reduceChatSuccess = (s: AssistantState, outcome: Extract<AiChatOutc
   ]
 });
 
+export const reduceAgentSuccess = (
+  s: AssistantState,
+  outcome: Extract<AiAgentOutcome, { status: 'ok' }>
+): AssistantState => ({
+  ...s,
+  pending: false,
+  failure: null,
+  messages: [
+    ...s.messages,
+    {
+      role: 'assistant',
+      text: outcome.data.reply,
+      model: outcome.data.model,
+      steps: outcome.data.steps
+    }
+  ],
+  pendingActions: outcome.data.pendingActions.map((dto) => ({
+    dto,
+    status: 'pending',
+    detail: null
+  }))
+});
+
 export const reduceChatFailure = (s: AssistantState, failure: AssistantFailure): AssistantState => ({
   ...s,
   pending: false,
@@ -288,7 +335,53 @@ function createAssistant() {
     /** Forget everything, including health — e.g. on app reset in tests. */
     reset: () => set(initialState()),
     /** Drop the transcript but keep the health snapshot. */
-    clearMessages: () => update((s) => ({ ...s, messages: [], failure: null })),
+    clearMessages: () =>
+      update((s) => ({ ...s, messages: [], failure: null, proposals: [], pendingActions: [] })),
+    /** Toggle Ops Agent Mode (scoped read-only tools + approval-gated mutations). */
+    setAgentMode: (enabled: boolean) => update((s) => ({ ...s, agentMode: enabled })),
+    /** Approve and execute ONE pending Ops Agent action. */
+    async approveAction(index: number): Promise<boolean> {
+      const row = snapshot.pendingActions[index];
+      if (row === undefined || row.status === 'applying' || row.status === 'applied') return false;
+      update((s) => ({
+        ...s,
+        pendingActions: s.pendingActions.map((r, i) =>
+          i === index ? { ...r, status: 'applying', detail: null } : r
+        )
+      }));
+      try {
+        const res = await executeAgentAction(
+          row.dto.kind,
+          row.dto.target,
+          row.dto.proposedValue,
+          row.dto.currentValue
+        );
+        update((s) => ({
+          ...s,
+          pendingActions: s.pendingActions.map((r, i) =>
+            i === index ? { ...r, status: 'applied', detail: res.detail } : r
+          )
+        }));
+        return true;
+      } catch (e) {
+        update((s) => ({
+          ...s,
+          pendingActions: s.pendingActions.map((r, i) =>
+            i === index ? { ...r, status: 'failed', detail: messageOf(e) } : r
+          )
+        }));
+        return false;
+      }
+    },
+    /** Deny ONE pending Ops Agent action without applying anything. */
+    denyAction(index: number): void {
+      update((s) => ({
+        ...s,
+        pendingActions: s.pendingActions.map((r, i) =>
+          i === index ? { ...r, status: 'denied', detail: 'Denied by user.' } : r
+        )
+      }));
+    },
     /** Re-read `ai_health` (deterministic, no network). Safe at any time. */
     async refreshHealth(): Promise<void> {
       try {
@@ -329,15 +422,27 @@ function createAssistant() {
       const trimmed = text.trim();
       if (trimmed === '' || busy) return false;
       busy = true;
+      const useAgent = snapshot.agentMode;
+      const priorHistory = snapshot.messages.map((m) => ({ role: m.role, text: m.text }));
       update((s) => reduceChatStart(s, trimmed));
       try {
-        const outcome = await askAssistant(trimmed);
-        update((s) =>
-          outcome.status === 'ok'
-            ? reduceChatSuccess(s, outcome)
-            : reduceChatFailure(s, { kind: outcome.error.kind, message: outcome.error.message })
-        );
-        if (outcome.status === 'ok') void reviewProposals(outcome.data.reply);
+        if (useAgent) {
+          const outcome = await runAiAgent(trimmed, priorHistory);
+          update((s) =>
+            outcome.status === 'ok'
+              ? reduceAgentSuccess(s, outcome)
+              : reduceChatFailure(s, { kind: outcome.error.kind, message: outcome.error.message })
+          );
+          if (outcome.status === 'ok') void reviewProposals(outcome.data.reply);
+        } else {
+          const outcome = await askAssistant(trimmed);
+          update((s) =>
+            outcome.status === 'ok'
+              ? reduceChatSuccess(s, outcome)
+              : reduceChatFailure(s, { kind: outcome.error.kind, message: outcome.error.message })
+          );
+          if (outcome.status === 'ok') void reviewProposals(outcome.data.reply);
+        }
       } finally {
         busy = false;
       }

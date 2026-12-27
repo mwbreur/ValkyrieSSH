@@ -42,6 +42,7 @@ vi.mock('#lib/bindings', () => {
       hostKeyVerificationRequired: channel('hostKeyVerificationRequired'),
       backgroundSyncDone: channel('backgroundSyncDone'),
       backgroundSyncConfigWarning: channel('backgroundSyncConfigWarning'),
+      trayOpenAssistant: channel('trayOpenAssistant'),
       error: channel('error')
     }
   };

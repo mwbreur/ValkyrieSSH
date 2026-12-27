@@ -229,6 +229,20 @@
         <Chip variant="outline">{caps.timeoutSecs}s timeout · {caps.maxOutputTokens} max tokens</Chip>
       {/if}
     {/if}
+    {#if usable}
+      <label
+        class="flex cursor-pointer items-center gap-1.5 rounded-full border border-default bg-surface-inset px-2.5 py-1 text-xs font-medium text-fg transition hover:border-accent"
+        title="Enable scoped ValkyrieSSH tools: read-only inspection runs automatically; settings and host changes require your approval"
+      >
+        <input
+          type="checkbox"
+          checked={$assistant.agentMode}
+          onchange={(e) => assistant.setAgentMode((e.currentTarget as HTMLInputElement).checked)}
+          class="h-3.5 w-3.5 accent-current"
+        />
+        <span>Agent Mode (Tools)</span>
+      </label>
+    {/if}
     <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5 max-sm:gap-1 max-[480px]:ml-0 max-[480px]:w-full max-[480px]:justify-start">
       {#if $assistant.messages.length > 0}
         <Button variant="ghost" title="Clear conversation" onclick={() => assistant.clearMessages()}>
@@ -442,6 +456,20 @@
           class:bg-surface={msg.role === 'assistant'}
         >
           <div class="whitespace-pre-wrap break-words">{msg.text}</div>
+          {#if msg.steps !== undefined && msg.steps.length > 0 && msg.role === 'assistant'}
+            <div class="mt-2 space-y-1 border-t border-default/60 pt-1.5 text-xs">
+              <div class="font-medium text-muted">Agent tool activity ({msg.steps.length})</div>
+              {#each msg.steps as step, si (si)}
+                <div class="flex flex-wrap items-center gap-1.5 text-muted">
+                  <span
+                    class="inline-block h-1.5 w-1.5 rounded-full {step.ok ? 'bg-status-ok' : 'bg-status-crit'}"
+                  ></span>
+                  <code class="text-[11px] text-fg">{step.toolName}</code>
+                  <span class="break-words">{step.summary}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
           {#if msg.model !== undefined && msg.role === 'assistant'}
             <div class="mt-1 text-[11px] opacity-60">{msg.model}</div>
           {/if}
@@ -452,6 +480,94 @@
       <p class="text-sm text-muted" role="status">Thinking…</p>
     {/if}
   </div>
+
+  <!-- Pending Ops Agent actions (human-in-the-loop approval gate). Mutating tools
+       never execute automatically inside the agent loop — each requested change
+       appears here for explicit Approve / Deny and is re-validated server-side. -->
+  {#if $assistant.pendingActions.length > 0}
+    <div class="mt-3 min-w-0 rounded-lg border border-accent/50 bg-surface p-4 max-sm:p-2" aria-label="Pending agent actions">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <p class="text-sm font-medium">Agent action approval required</p>
+        <Chip variant="solid">approval gate</Chip>
+      </div>
+      <p class="mt-1 text-xs text-muted">
+        The Ops Agent paused before making changes. Approve or deny each action below — nothing is written until you approve.
+      </p>
+      <ul class="mt-3 space-y-2">
+        {#each $assistant.pendingActions as row, i (row.dto.id + '-' + i)}
+          <li class="rounded-md border border-default bg-surface-inset px-3 py-2 text-sm">
+            <div class="flex flex-wrap items-center gap-2">
+              <Chip variant="outline">
+                {row.dto.kind === 'updateSetting'
+                  ? 'Setting'
+                  : row.dto.kind === 'runSshCommand'
+                    ? 'SSH command'
+                    : 'Host maintenance'}
+              </Chip>
+              <span class="font-medium">{row.dto.target}</span>
+              <Chip variant={row.dto.risk === 'low' ? 'outline' : 'solid'}>{row.dto.risk} risk</Chip>
+              {#if row.status === 'applied'}
+                <span class="text-xs text-status-ok" role="status">
+                  {row.dto.kind === 'runSshCommand' ? 'Executed' : 'Applied'}
+                </span>
+              {:else if row.status === 'applying'}
+                <span class="text-xs text-muted" role="status">
+                  {row.dto.kind === 'runSshCommand' ? 'Running…' : 'Applying…'}
+                </span>
+              {:else if row.status === 'denied'}
+                <span class="text-xs text-muted" role="status">Denied</span>
+              {/if}
+            </div>
+            {#if row.dto.kind === 'runSshCommand'}
+              <p class="mt-1 text-xs text-muted">Target: <code>{row.dto.currentValue}</code></p>
+              <pre class="mt-1.5 overflow-x-auto rounded border border-default bg-surface px-2.5 py-1.5 font-mono text-xs text-fg">{row.dto.proposedValue}</pre>
+            {:else}
+              <p class="mt-1 text-muted">
+                <code>{row.dto.currentValue}</code> → <code>{row.dto.proposedValue}</code>
+              </p>
+            {/if}
+            {#if row.dto.reason !== ''}
+              <p class="mt-1 text-xs text-muted">{row.dto.reason}</p>
+            {/if}
+            {#if row.detail !== null}
+              {#if row.dto.kind === 'runSshCommand' && row.status === 'applied'}
+                <pre class="mt-1.5 max-h-48 overflow-auto rounded border border-default bg-surface px-2.5 py-1.5 font-mono text-xs text-fg whitespace-pre-wrap">{row.detail}</pre>
+                <div class="mt-1.5">
+                  <Button
+                    variant="secondary"
+                    disabled={$assistant.pending}
+                    onclick={() =>
+                      void assistant.send(
+                        `Output from running \`${row.dto.proposedValue}\` on ${row.dto.target}:\n\`\`\`\n${row.detail}\n\`\`\``
+                      )}
+                  >
+                    Send output to Agent
+                  </Button>
+                </div>
+              {:else}
+                <p
+                  role={row.status === 'failed' ? 'alert' : 'status'}
+                  class="mt-1 text-xs {row.status === 'failed' ? 'text-status-crit' : 'text-muted'}"
+                >
+                  {row.detail}
+                </p>
+              {/if}
+            {/if}
+            {#if row.status === 'pending' || row.status === 'failed'}
+              <div class="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+                <Button variant="primary" onclick={() => void assistant.approveAction(i)}>
+                  {row.dto.kind === 'runSshCommand' ? 'Approve & Run' : 'Approve'}
+                </Button>
+                <Button variant="ghost" onclick={() => assistant.denyAction(i)}>
+                  Deny
+                </Button>
+              </div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
 
   <!-- Proposed changes (issue 107). Review rows only: model output is data here — it
        can suggest a settings change but never applies one. Each row needs an explicit

@@ -320,3 +320,7 @@ pub struct BackgroundSyncDone {
 pub struct BackgroundSyncConfigWarning {
     pub warning: Option<String>,
 }
+
+/// System-tray shortcut asking the UI to switch directly to the AI Assistant screen.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+pub struct TrayOpenAssistant;

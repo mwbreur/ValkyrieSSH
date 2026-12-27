@@ -12,6 +12,10 @@
 //! part of the synced config), is injected only as a Bearer header at request time, and
 //! is never logged or echoed back — status surfaces answer yes/no only.
 
+use valkyriessh_core::ai::agent::{
+    run_agent_turn, AgentEnvironment, AgentHistoryMessage, AgentHostSummary, AgentSnippetSummary,
+    OpenAiAgentModel,
+};
 use valkyriessh_core::ai::proposals::{
     check_reply, current_display, section_for, set_field, validate_proposal, ProposalSection,
 };
@@ -23,14 +27,20 @@ use valkyriessh_core::config::app_config::{
     load_app_config, save_ai_config as core_save_ai_config, save_confirmations_config,
     save_general_config, save_theme_to_config, save_threshold_config, AiConfig, AppConfig,
 };
+use valkyriessh_core::config::save_maintenance;
+use valkyriessh_core::config::snippets::load_snippets;
+use valkyriessh_core::ssh::session::SshSession;
 
 use crate::dto::{
-    AiCapabilitiesDto, AiChatDto, AiCommandError, AiConnectionTestDto, AiDiagnosticsDto,
-    AiErrorKindDto, AiHealthDto, AiProposalApplyDto, AiProposalDto,
+    AiAgentActionResultDto, AiAgentHistoryMessageDto, AiAgentTurnDto, AiCapabilitiesDto, AiChatDto,
+    AiCommandError, AiConnectionTestDto, AiDiagnosticsDto, AiErrorKindDto, AiHealthDto,
+    AiPendingActionKindDto, AiProposalApplyDto, AiProposalDto,
 };
 use crate::error::CommandError;
+use crate::events;
 use crate::state::GuiState;
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_specta::Event;
 
 /// Pure mapping from the persisted `[ai]` section to the `ai_health` answer — testable
 /// without a Tauri runtime. Deterministic: no socket is read and nothing is spawned.
@@ -573,6 +583,290 @@ pub async fn ai_apply_approved(
         )
     })?;
     Ok(AiProposalApplyDto { path, saved: true })
+}
+
+// -- Clean-room internal Ops Agent (tool-calling loop + explicit approval) ----
+
+/// Run one bounded Ops Agent turn with ValkyrieSSH's strictly scoped tools.
+/// Read-only inspection tools execute automatically (with secret redaction and
+/// byte caps); mutating tools pause and return `pending_actions` for explicit
+/// user approval in the UI.
+#[tauri::command]
+#[specta::specta]
+pub async fn ai_agent_run(
+    message: String,
+    history: Vec<AiAgentHistoryMessageDto>,
+    state: State<'_, GuiState>,
+) -> Result<AiAgentTurnDto, AiCommandError> {
+    if message.trim().is_empty() {
+        return Err(AiCommandError::new(
+            AiErrorKindDto::InvalidInput,
+            "Message is empty.",
+        ));
+    }
+
+    let (config, snippets) = tauri::async_runtime::spawn_blocking(|| {
+        let cfg = load_app_config(None).map_err(|e| e.to_string())?;
+        let snips = load_snippets().unwrap_or_default();
+        Ok::<_, String>((cfg, snips))
+    })
+    .await
+    .map_err(|e| {
+        AiCommandError::new(
+            AiErrorKindDto::Provider,
+            format!("config load task failed: {e}"),
+        )
+    })?
+    .map_err(|e| AiCommandError::new(AiErrorKindDto::Provider, e))?;
+
+    if !config.ai.enabled {
+        return Err(AiCommandError::new(
+            AiErrorKindDto::Disabled,
+            "The AI assistant is disabled. Enable it before using Agent Mode.",
+        ));
+    }
+
+    let key_state = resolve_session_key_state(&state, config.ai.api_key_stored).await;
+    let model = OpenAiAgentModel::new(&config.ai, key_state).map_err(AiCommandError::from)?;
+
+    let hosts: Vec<AgentHostSummary> = state
+        .host_dtos()
+        .into_iter()
+        .map(|h| {
+            let production = h
+                .tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("prod") || t.eq_ignore_ascii_case("production"));
+            AgentHostSummary {
+                name: h.name,
+                hostname: h.hostname,
+                user: h.user,
+                port: h.port,
+                group: h.group,
+                tags: h.tags,
+                source: format!("{:?}", h.source),
+                maintenance: h.maintenance,
+                read_only: h.read_only,
+                production,
+            }
+        })
+        .collect();
+
+    let snippet_summaries: Vec<AgentSnippetSummary> = snippets
+        .into_iter()
+        .map(|s| {
+            let risk = format!("{:?}", s.risk_level()).to_ascii_lowercase();
+            let scope = match s.host.as_deref() {
+                Some(h) if !h.is_empty() => format!("host:{h}"),
+                _ => format!("{:?}", s.scope).to_ascii_lowercase(),
+            };
+            AgentSnippetSummary {
+                name: s.name,
+                description: format!("scope={scope}, risk={risk}"),
+                params: s.params.unwrap_or_default(),
+            }
+        })
+        .collect();
+
+    let env = AgentEnvironment {
+        config,
+        hosts,
+        snippets: snippet_summaries,
+        diagnostics_override: None,
+    };
+
+    let core_history: Vec<AgentHistoryMessage> = history
+        .into_iter()
+        .map(|h| AgentHistoryMessage {
+            role: h.role,
+            text: h.text,
+        })
+        .collect();
+
+    let result = run_agent_turn(&model, &message, &core_history, &env)
+        .await
+        .map_err(AiCommandError::from)?;
+
+    Ok(AiAgentTurnDto::from(result))
+}
+
+/// Execute ONE user-approved mutating action proposed by the Ops Agent.
+/// Re-validates every parameter against live config/host state before writing.
+#[tauri::command]
+#[specta::specta]
+pub async fn ai_agent_execute_action(
+    app: AppHandle,
+    state: State<'_, GuiState>,
+    kind: AiPendingActionKindDto,
+    target: String,
+    proposed_value: String,
+    expected_current: Option<String>,
+) -> Result<AiAgentActionResultDto, AiCommandError> {
+    match kind {
+        AiPendingActionKindDto::UpdateSetting => {
+            let config = tauri::async_runtime::spawn_blocking(|| load_app_config(None))
+                .await
+                .map_err(|e| {
+                    AiCommandError::new(
+                        AiErrorKindDto::Provider,
+                        format!("config load task failed: {e}"),
+                    )
+                })?
+                .map_err(|e| AiCommandError::new(AiErrorKindDto::Provider, e.to_string()))?;
+
+            let (section, value) = approved_change(
+                &target,
+                &proposed_value,
+                expected_current.as_deref(),
+                &config,
+            )?;
+
+            let mut next = config.clone();
+            set_field(&mut next, &target, &value)
+                .map_err(|e| AiCommandError::new(AiErrorKindDto::InvalidInput, e.to_string()))?;
+            let persisted = tauri::async_runtime::spawn_blocking(move || match section {
+                ProposalSection::General => save_general_config(&next.general),
+                ProposalSection::Thresholds => save_threshold_config(&next.thresholds),
+                ProposalSection::Confirmations => save_confirmations_config(&next.confirmations),
+                ProposalSection::Theme => save_theme_to_config(next.ui.theme.as_str()),
+            })
+            .await
+            .map_err(|e| {
+                AiCommandError::new(
+                    AiErrorKindDto::Provider,
+                    format!("config save task failed: {e}"),
+                )
+            })?;
+            persisted.map_err(|e| {
+                AiCommandError::new(
+                    AiErrorKindDto::Provider,
+                    format!("could not save '{target}': {e}"),
+                )
+            })?;
+
+            Ok(AiAgentActionResultDto {
+                target: target.clone(),
+                applied: true,
+                detail: format!("Updated setting '{target}' to {proposed_value}."),
+            })
+        }
+        AiPendingActionKindDto::SetHostMaintenance => {
+            let on: bool = proposed_value.trim().parse().map_err(|_| {
+                AiCommandError::new(
+                    AiErrorKindDto::InvalidInput,
+                    format!("Invalid maintenance value '{proposed_value}' (expected true/false)."),
+                )
+            })?;
+
+            let current_host = state
+                .host_dtos()
+                .into_iter()
+                .find(|h| h.name == target)
+                .ok_or_else(|| {
+                    AiCommandError::new(
+                        AiErrorKindDto::InvalidInput,
+                        format!("Unknown host '{target}'."),
+                    )
+                })?;
+
+            if let Some(expected) = expected_current.as_deref() {
+                let actual = current_host.maintenance.to_string();
+                if actual != expected {
+                    return Err(AiCommandError::new(
+                        AiErrorKindDto::InvalidInput,
+                        format!(
+                            "Host '{target}' maintenance is now '{actual}' — it changed since review."
+                        ),
+                    ));
+                }
+            }
+
+            let set = state.toggle_maintenance(&target, on);
+            tauri::async_runtime::spawn_blocking(move || save_maintenance(&set))
+                .await
+                .map_err(|e| {
+                    AiCommandError::new(
+                        AiErrorKindDto::Provider,
+                        format!("maintenance save task failed: {e}"),
+                    )
+                })?
+                .map_err(|e| AiCommandError::new(AiErrorKindDto::Provider, e.to_string()))?;
+            let _ = events::HostsLoaded(state.host_dtos()).emit(&app);
+
+            Ok(AiAgentActionResultDto {
+                target: target.clone(),
+                applied: true,
+                detail: if on {
+                    format!("Enabled maintenance mode on '{target}'.")
+                } else {
+                    format!("Disabled maintenance mode on '{target}'.")
+                },
+            })
+        }
+        AiPendingActionKindDto::RunSshCommand => {
+            let cmd = proposed_value.trim();
+            if cmd.is_empty() || cmd.len() > 2000 || cmd.contains('\0') {
+                return Err(AiCommandError::new(
+                    AiErrorKindDto::InvalidInput,
+                    "SSH command must be non-empty, <= 2000 bytes, and contain no NUL characters.",
+                ));
+            }
+            let host = state.host_by_name(&target).ok_or_else(|| {
+                AiCommandError::new(
+                    AiErrorKindDto::InvalidInput,
+                    format!("Unknown host '{target}'."),
+                )
+            })?;
+            if host.read_only {
+                return Err(AiCommandError::new(
+                    AiErrorKindDto::InvalidInput,
+                    format!(
+                        "Host '{target}' is marked read-only — agent SSH command execution is blocked."
+                    ),
+                ));
+            }
+            let session = SshSession::connect(&host).await.map_err(|e| {
+                AiCommandError::new(
+                    AiErrorKindDto::Provider,
+                    format!(
+                        "SSH connect to '{target}' failed: {}",
+                        redact(&e.to_string())
+                    ),
+                )
+            })?;
+            let exec_res = session.run_command(cmd).await;
+            session.disconnect().await;
+            let raw_out = exec_res.map_err(|e| {
+                AiCommandError::new(
+                    AiErrorKindDto::Provider,
+                    format!(
+                        "SSH command on '{target}' failed: {}",
+                        redact(&e.to_string())
+                    ),
+                )
+            })?;
+            let safe_out = redact(&raw_out);
+            let mut clipped = safe_out;
+            if clipped.len() > 8192 {
+                let mut end = 8192;
+                while end > 0 && !clipped.is_char_boundary(end) {
+                    end -= 1;
+                }
+                clipped.truncate(end);
+                clipped.push_str("\n...[output truncated]");
+            }
+            let detail = if clipped.trim().is_empty() {
+                format!("Command completed on '{target}' with no output.")
+            } else {
+                clipped
+            };
+            Ok(AiAgentActionResultDto {
+                target,
+                applied: true,
+                detail,
+            })
+        }
+    }
 }
 
 #[cfg(test)]

@@ -22,8 +22,9 @@ mod state;
 mod tray;
 
 use commands::ai::{
-    ai_api_key_configured, ai_apply_approved, ai_chat, ai_check_proposals, ai_clear_api_key,
-    ai_diagnostics, ai_health, ai_save_config, ai_set_api_key, ai_test_connection,
+    ai_agent_execute_action, ai_agent_run, ai_api_key_configured, ai_apply_approved, ai_chat,
+    ai_check_proposals, ai_clear_api_key, ai_diagnostics, ai_health, ai_save_config,
+    ai_set_api_key, ai_test_connection,
 };
 use commands::auth::{answer_host_key, answer_kbd_challenge, answer_password, unlock_identity};
 use commands::clipboard::{clipboard_read_text, clipboard_write_text};
@@ -280,6 +281,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             // review rows from model output; ONE setting applies per approved call.
             ai_check_proposals,
             ai_apply_approved,
+            // Clean-room internal Ops Agent: read-only tools auto-run; mutating
+            // actions pause for explicit user approval via `ai_agent_execute_action`.
+            ai_agent_run,
+            ai_agent_execute_action,
         ])
         .events(collect_events![
             events::HostsLoaded,
@@ -312,7 +317,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::HostKeyVerificationRequired,
             events::Error,
             events::BackgroundSyncDone,
-            events::BackgroundSyncConfigWarning
+            events::BackgroundSyncConfigWarning,
+            events::TrayOpenAssistant
         ])
 }
 
