@@ -1,6 +1,12 @@
 # Cloud configuration sync
 
-Cloud sync is optional and disabled by default. It supports a local folder backend and WebDAV. Remote WebDAV endpoints require HTTPS.
+Cloud sync is optional and disabled by default. It supports three backends: a local folder, WebDAV, and Valkyrie Cloud (zero-knowledge). Remote WebDAV and Valkyrie Cloud endpoints require HTTPS; plain HTTP is accepted only for loopback development/local endpoints.
+
+## Backends
+
+- **Local folder:** stores encrypted sync blobs in a user-selected local directory.
+- **WebDAV:** uses an HTTPS WebDAV collection with optional Basic authentication. The server stores opaque encrypted blobs; the client warns when the server ignores conditional-write preconditions.
+- **Valkyrie Cloud:** uses the Valkyrie Cloud `/api/v1/sync/{namespace}` API with a bearer token and conditional ETag writes. In the GUI, enter the token in Settings → Cloud Sync; it is held in session memory and is not written to `config.toml`. CLI/TUI users can provide `VALKYRIESSH_CLOUD_TOKEN` in the environment.
 
 ## What syncs
 
@@ -10,7 +16,7 @@ Depending on the selected categories, sync can include all host records — incl
 
 Payloads are encrypted client-side as opaque AES-256-GCM envelopes using the session sync key. The storage provider receives encrypted payloads, not the plaintext host configuration. The sync key is separate from the vault master password and must be the same on each participating device.
 
-The sync key is entered per operation and is not stored by the application. Do not share it through an untrusted channel.
+By default, the sync key is entered per operation and is not stored by the application. Android offers an opt-in **Keep the session key** setting that stores a device-protected copy through Android Keystore for WorkManager background pushes; physical-device Keystore qualification remains outstanding. Do not share the key through an untrusted channel.
 
 ## Push and pull workflow
 
@@ -24,6 +30,6 @@ Cloud sync is a configuration exchange mechanism, not remote execution. It does 
 
 ## Android limitation
 
-Manual preview, push and apply are available on Android. The optional periodic push currently uses an in-process timer; Android may suspend or kill the process, so it is not a reliable durable background schedule. WorkManager integration is deferred pending physical-device verification (assessment recorded in [#169](https://github.com/mwbreur/ValkyrieSSH/issues/169), closed; verification tracked in [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182)).
+Manual preview, push and apply are available on Android. Since v2.9.8, periodic pushes are scheduled through WorkManager with a network-connected constraint and Android's 15-minute minimum interval; the worker self-throttles to the configured cadence. The opt-in **Keep the session key** setting allows a headless round while the GUI is closed. This is implemented, but end-to-end physical-device qualification with sync enabled is still outstanding (see [the device qualification matrix](../android-device-qualification.md) and [#341](https://github.com/mwbreur/ValkyrieSSH/issues/341)). Imports are never silently applied: pulls remain preview-and-confirm.
 
 See the [cloud-sync engineering design](../design/cloud-sync.md) for implementation details.
