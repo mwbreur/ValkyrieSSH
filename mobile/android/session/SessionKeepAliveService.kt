@@ -18,51 +18,50 @@ import android.util.Log
  * Android when the user switches away to another app (e.g. copying text or
  * searching in a browser).
  *
- * Without a Foreground Service, Android (and aggressive OEMs like HyperOS/MIUI)
- * freezes background network sockets within seconds and tears down every active
- * SSH session. Rust calls [updateActiveSessions] whenever the live session count
- * changes: > 0 starts/updates the foreground notification and holds a partial
- * wake lock; 0 stops the service immediately so zero battery is used while idle.
+ * Uses `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` on Android 14+ (API 34+) with the
+ * required `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` manifest declaration (#365),
+ * avoiding Android 15's 6-hour-in-24-hour `dataSync` timeout cap while
+ * implementing `onTimeout(...)` defensively so any OS-initiated timeout shuts
+ * down cleanly without raising a fatal `RemoteServiceException`.
+ *
+ * Rust calls [updateActiveSessions] whenever the live session count changes:
+ * > 0 starts/updates the foreground notification and holds a partial wake lock;
+ * 0 stops the service immediately so zero battery is used while idle.
  */
 class SessionKeepAliveService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private val lifecycle = KeepAliveLifecycle(
+        onStartForeground = { count -> startForegroundWithNotification(count) },
+        onAcquireWakeLock = { acquireWakeLock() },
+        onReleaseWakeLock = { releaseWakeLock() },
+        onStopForeground = { stopForegroundCompat() },
+        onStopSelf = { stopSelf() },
+    )
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
+        val isStop = intent?.action == ACTION_STOP
         val count = intent?.getIntExtra(EXTRA_COUNT, 1) ?: 1
-        if (action == ACTION_STOP || count <= 0) {
-            stopCleanly()
-            return START_NOT_STICKY
-        }
-
-        ensureChannel()
-        val notification = buildNotification(count)
-        try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        } catch (err: Throwable) {
-            Log.w(TAG, "startForeground failed: ${err.message}")
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        acquireWakeLock()
+        lifecycle.handleCommand(isStopAction = isStop, activeCount = count)
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        Log.w(TAG, "onTimeout(startId=$startId) — stopping keep-alive service cleanly")
+        lifecycle.handleTimeout()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "onTimeout(startId=$startId, fgsType=$fgsType) — stopping keep-alive service cleanly")
+        lifecycle.handleTimeout()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // User swiped ValkyrieSSH away from Recents: stop cleanly so the
         // notification and wake lock are never left behind.
-        stopCleanly()
+        lifecycle.stopCleanly()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -71,15 +70,35 @@ class SessionKeepAliveService : Service() {
         super.onDestroy()
     }
 
-    private fun stopCleanly() {
-        releaseWakeLock()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+    private fun startForegroundWithNotification(count: Int): Boolean {
+        ensureChannel()
+        val notification = buildNotification(count)
+        return try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (err: Throwable) {
+            Log.w(TAG, "startForeground failed: ${err.message}")
+            false
         }
-        stopSelf()
+    }
+
+    private fun stopForegroundCompat() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        }
     }
 
     private fun acquireWakeLock() {

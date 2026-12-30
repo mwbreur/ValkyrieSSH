@@ -283,19 +283,22 @@ jobs:
           fi
           grep -qF 'LocalNetworkPermission.requestIfNeeded' "$MA" || { echo "LocalNetworkPermission wiring failed"; exit 1; }
 
-      # Android background keep-alive: install SessionKeepAliveService so active
-      # SSH terminals, SFTP sessions, and tunnels survive switching apps on
-      # Android/HyperOS without the OS freezing background network sockets.
+      # Android background keep-alive: install SessionKeepAliveService + KeepAlivePolicy
+      # using FOREGROUND_SERVICE_TYPE_SPECIAL_USE (#365) so active SSH terminals, SFTP
+      # sessions, and tunnels survive switching apps without Android 15's 6-hour dataSync
+      # timeout cap, while defensively handling onTimeout(...) cleanly.
       - name: Install SessionKeepAliveService into scaffold (Android keep-alive)
         run: |
           mkdir -p crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile
+          cp mobile/android/session/KeepAlivePolicy.kt \
+             crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/KeepAlivePolicy.kt
           cp mobile/android/session/SessionKeepAliveService.kt \
              crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/SessionKeepAliveService.kt
           MANIFEST=crates/valkyriessh-gui/gen/android/app/src/main/AndroidManifest.xml
           test -f "$MANIFEST" || { echo "AndroidManifest.xml not found"; exit 1; }
           for PERM in \
             android.permission.FOREGROUND_SERVICE \
-            android.permission.FOREGROUND_SERVICE_DATA_SYNC \
+            android.permission.FOREGROUND_SERVICE_SPECIAL_USE \
             android.permission.WAKE_LOCK \
             android.permission.POST_NOTIFICATIONS
           do
@@ -305,9 +308,25 @@ jobs:
             grep -qF "$PERM" "$MANIFEST" || { echo "$PERM manifest injection failed"; exit 1; }
           done
           if ! grep -qF 'dev.valkyruessh.mobile.SessionKeepAliveService' "$MANIFEST"; then
-            sed -i '/<\/application>/i\        <service android:name="dev.valkyruessh.mobile.SessionKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync" />' "$MANIFEST"
+            python3 - "$MANIFEST" <<'PYEOF'
+          import sys
+          path = sys.argv[1]
+          text = open(path).read()
+          svc = (
+              '        <service android:name="dev.valkyruessh.mobile.SessionKeepAliveService"\n'
+              '            android:exported="false"\n'
+              '            android:foregroundServiceType="specialUse">\n'
+              '            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"\n'
+              '                android:value="Maintains user-initiated interactive SSH terminals, SFTP transfers, and port-forwarding tunnels while switching apps." />\n'
+              '        </service>\n'
+          )
+          assert '</application>' in text, '</application> anchor missing'
+          text = text.replace('</application>', svc + '    </application>', 1)
+          open(path, 'w').write(text)
+          PYEOF
           fi
           grep -qF 'dev.valkyruessh.mobile.SessionKeepAliveService' "$MANIFEST" || { echo "SessionKeepAliveService manifest injection failed"; exit 1; }
+          grep -qF 'PROPERTY_SPECIAL_USE_FGS_SUBTYPE' "$MANIFEST" || { echo "PROPERTY_SPECIAL_USE_FGS_SUBTYPE manifest injection failed"; exit 1; }
 
       # Issue #288 follow-up: lifecycle-aware cancellation + denial routing hooks.
       # Inject onDestroy (cancelPending — removes the pending delayed callback and
@@ -570,6 +589,8 @@ jobs:
           mkdir -p "$APP/src/test/java/dev/valkyruessh/mobile"
           cp mobile/android/network/LocalNetworkPermissionTest.kt \
              "$APP/src/test/java/dev/valkyruessh/mobile/LocalNetworkPermissionTest.kt"
+          cp mobile/android/session/SessionKeepAliveTest.kt \
+             "$APP/src/test/java/dev/valkyruessh/mobile/SessionKeepAliveTest.kt"
           cd crates/valkyriessh-gui/gen/android
           # Flavor-qualified: the Tauri scaffold defines arm/universal product
           # flavors, so bare testDebugUnitTest is ambiguous (Gradle error).
