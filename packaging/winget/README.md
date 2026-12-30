@@ -31,7 +31,7 @@ manifests/m/mwbreur/ValkyrieSSH/2.7.1/
 Steps:
 
 1. Fork `microsoft/winget-pkgs`, create the version folder above from this file
-   (`wingetcreate new https://github.com/mwbreur/ValkyrieSSH/releases/download/v2.7.1/ValkyrieSSH-x86_64-setup.exe`
+   (`wingetcreate new https://github.com/mwbreur/ValkyrieSSH/releases/download/v<version>/ValkyrieSSH-x86_64-setup.exe`
    splits/validates it automatically if you prefer that route).
 2. Run `winget validate --manifest <folder>` (or let the CI bots do it).
 3. Open the PR; the winget-pkgs validation pipeline runs automated checks, a
