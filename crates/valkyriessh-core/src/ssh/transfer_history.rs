@@ -247,10 +247,8 @@ pub fn record(path: &Path, rec: &HistoryRecord) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, lines.join("\n") + "\n")?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let journal = lines.join("\n") + "\n";
+    write_unique_atomic_file(path, journal.as_bytes(), "history journal")
 }
 
 /// Read the journal oldest-first. Unparseable lines are warned and skipped —
@@ -456,6 +454,13 @@ fn write_ledger_temp_exclusive(path: &Path, json: &[u8]) -> std::io::Result<()> 
 /// Bounded retries cover a transient or a pre-existing temp-name collision.
 fn write_ledger_unique(path: &Path, file: &ResumeLedgerFile) -> anyhow::Result<()> {
     let json = serde_json::to_string(file)?;
+    write_unique_atomic_file(path, json.as_bytes(), "resume ledger")
+}
+
+/// Atomically replace a target through a unique, exclusively created sibling
+/// temp file. A pre-existing file or symlink is a collision: it is never opened,
+/// truncated, or removed by this operation.
+fn write_unique_atomic_file(path: &Path, bytes: &[u8], description: &str) -> anyhow::Result<()> {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -471,9 +476,8 @@ fn write_ledger_unique(path: &Path, file: &ResumeLedgerFile) -> anyhow::Result<(
             std::process::id(),
             nanos
         ));
-        if let Err(error) = write_ledger_temp_exclusive(&tmp, json.as_bytes()) {
-            // In particular, do not remove a pre-existing file or symlink when
-            // create_new reports a collision; another name is tried instead.
+        if let Err(error) = write_ledger_temp_exclusive(&tmp, bytes) {
+            // A create_new collision does not grant ownership of the path.
             last = Some(error);
             continue;
         }
@@ -486,8 +490,8 @@ fn write_ledger_unique(path: &Path, file: &ResumeLedgerFile) -> anyhow::Result<(
         }
     }
     match last {
-        Some(e) => Err(anyhow::anyhow!("ledger persistence failed: {e}")),
-        None => Err(anyhow::anyhow!("ledger persistence failed")),
+        Some(error) => Err(anyhow::anyhow!("{description} persistence failed: {error}")),
+        None => Err(anyhow::anyhow!("{description} persistence failed")),
     }
 }
 /// Journal one terminal outcome with integrity classification. Journal-write
