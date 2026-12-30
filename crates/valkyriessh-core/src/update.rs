@@ -5,7 +5,7 @@
 //! executable (manual / `install.sh` installs on Linux and macOS) or show the
 //! package-manager command the user should run instead.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -296,13 +296,16 @@ fn install_binary(binary: &[u8]) -> Result<()> {
     let dir = exe.parent().context("executable has no parent directory")?;
     let tmp = dir.join(format!(".valkyriessh-update-{}", std::process::id()));
 
-    std::fs::write(&tmp, binary).with_context(|| format!("failed to write {}", tmp.display()))?;
+    write_new_file(&tmp, binary)
+        .with_context(|| format!("failed to create update staging file {}", tmp.display()))?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-            .context("failed to mark binary executable")?;
+        if let Err(error) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error).context("failed to mark binary executable");
+        }
     }
 
     let result = self_replace::self_replace(&tmp).context("self-replace failed");
@@ -310,9 +313,27 @@ fn install_binary(binary: &[u8]) -> Result<()> {
     result
 }
 
+/// Create a new staging file without following or truncating an existing path.
+/// `create_new` is atomic with respect to other creators and fails for both
+/// existing files and symlinks.
+fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("could not exclusively create {}", path.display()))?;
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error).with_context(|| format!("failed to write {}", path.display()));
+    }
+    Ok(())
+}
+
 /// Checks whether the running executable's directory is writable by creating
-/// and removing a probe file. `self_replace` writes the replacement there
-/// before swapping it in, so a writable directory is required.
+/// and removing an exclusive probe file. `self_replace` writes the replacement
+/// there before swapping it in, so a writable directory is required. An
+/// existing file or symlink is treated as a collision, never opened or removed.
 fn binary_is_replaceable() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
@@ -321,13 +342,21 @@ fn binary_is_replaceable() -> bool {
         return false;
     };
     let probe = dir.join(format!(".valkyriessh-update-probe-{}", std::process::id()));
-    match std::fs::File::create(&probe) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+    can_create_probe(&probe)
+}
+
+/// Create and remove a probe without following or deleting an existing path.
+/// Returns false on collisions, including pre-existing symlinks.
+fn can_create_probe(path: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    else {
+        return false;
+    };
+    drop(file);
+    std::fs::remove_file(path).is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -438,6 +467,47 @@ mod tests {
     fn extract_fails_when_binary_absent() {
         let archive = make_targz(&[("readme.txt", b"hello")]);
         assert!(extract_binary(&archive).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn updater_temp_file_creation_does_not_follow_existing_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sentinel = dir.path().join("sentinel");
+        let probe = dir.path().join("probe");
+        let staging = dir.path().join("staging");
+        std::fs::write(&sentinel, b"keep me").expect("write sentinel");
+        symlink(&sentinel, &probe).expect("create probe symlink");
+        symlink(&sentinel, &staging).expect("create staging symlink");
+
+        // The probe must refuse the collision and leave both the link and its
+        // target untouched. The staging writer must behave the same way.
+        assert!(!can_create_probe(&probe));
+        assert!(write_new_file(&staging, b"replacement").is_err());
+        assert_eq!(std::fs::read(&sentinel).expect("read sentinel"), b"keep me");
+        assert!(std::fs::symlink_metadata(&probe)
+            .expect("probe link remains")
+            .file_type()
+            .is_symlink());
+        assert!(std::fs::symlink_metadata(&staging)
+            .expect("staging link remains")
+            .file_type()
+            .is_symlink());
+    }
+
+    #[test]
+    fn write_new_file_writes_fresh_path_and_refuses_existing_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("update-stage");
+        write_new_file(&path, b"binary").expect("write fresh staging file");
+        assert_eq!(std::fs::read(&path).expect("read staging file"), b"binary");
+        assert!(write_new_file(&path, b"overwrite").is_err());
+        assert_eq!(
+            std::fs::read(&path).expect("read unchanged staging file"),
+            b"binary"
+        );
     }
 
     #[test]
