@@ -5,6 +5,7 @@
 
 use serde::Serialize;
 use tauri::State;
+use zeroize::Zeroizing;
 
 use crate::state::GuiState;
 
@@ -41,6 +42,7 @@ pub async fn vault_unlock(
     master: String,
     state: State<'_, GuiState>,
 ) -> Result<VaultStatus, String> {
+    let master = Zeroizing::new(master);
     let vault = state.vault_handle();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let mut slot = vault
@@ -68,6 +70,7 @@ pub async fn vault_create(
     master: String,
     state: State<'_, GuiState>,
 ) -> Result<VaultStatus, String> {
+    let master = Zeroizing::new(master);
     if master.chars().count() < MIN_MASTER_LEN {
         return Err("Master password must be at least 8 characters".to_string());
     }

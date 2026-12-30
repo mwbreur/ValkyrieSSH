@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Blob magic prefix: "VSK1" (ValkyrieSSH vault, format version 1).
 const MAGIC: [u8; 4] = *b"VSK1";
@@ -125,14 +126,72 @@ impl SecretStore for MemoryStore {
     }
 }
 
+/// Zeroizing wrapper around a decrypted host-secret map (#367).
+///
+/// Best-effort memory scrubbing: when dropped, every secret value in the map is
+/// overwritten with zeroes via `zeroize::Zeroize` before deallocation. Note that
+/// this does not defend against a live privileged debugger or transient buffers
+/// inside third-party parsers (`toml`/`serde`), and callers that extract a
+/// `String` via `SecretStore::lookup` own their copy's lifetime.
+#[derive(Default)]
+struct SecretMap {
+    inner: BTreeMap<String, String>,
+}
+
+impl SecretMap {
+    fn from_map(inner: BTreeMap<String, String>) -> Self {
+        Self { inner }
+    }
+
+    fn get(&self, key: &str) -> Option<&String> {
+        self.inner.get(key)
+    }
+
+    fn insert(&mut self, key: String, value: String) {
+        if let Some(mut old) = self.inner.insert(key, value) {
+            old.zeroize();
+        }
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        if let Some(mut old) = self.inner.remove(key) {
+            old.zeroize();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.inner.keys()
+    }
+
+    fn as_map(&self) -> &BTreeMap<String, String> {
+        &self.inner
+    }
+}
+
+impl Drop for SecretMap {
+    fn drop(&mut self) {
+        for value in self.inner.values_mut() {
+            value.zeroize();
+        }
+    }
+}
+
 /// File-backed encrypted vault. One blob per instance at [`Self::path`];
 /// created lazily by [`Self::initialize`] with a caller-chosen master password.
+///
+/// Best-effort memory zeroization (#367): the derived 32-byte AES key is held in
+/// `Zeroizing<[u8; KEY_LEN]>` so locking, re-unlocking, or dropping the vault
+/// overwrites the key bytes before release. Decrypted secret maps and plaintext
+/// TOML buffers are similarly zeroized on drop.
 pub struct FileVault {
     path: PathBuf,
     /// Raw blob bytes as last written to disk (`None` until initialized).
     blob: Option<Vec<u8>>,
-    /// Derived key while unlocked; salt lives inside the blob header.
-    key: Option<[u8; KEY_LEN]>,
+    /// Derived key while unlocked (zeroized on lock/replace/drop); salt lives inside the blob header.
+    key: Option<Zeroizing<[u8; KEY_LEN]>>,
 }
 
 impl FileVault {
@@ -217,27 +276,31 @@ impl FileVault {
         let (salt, _) = split_header(&blob)?;
         let key = derive_key(master, salt)?;
         // Verify by actually opening the payload.
-        open_blob(&key, &blob)?;
-        self.key = Some(key);
+        let _verified = open_blob(&key, &blob)?;
+        if let Some(mut prev) = self.key.replace(key) {
+            prev.zeroize();
+        }
         Ok(())
     }
 
-    /// Drop the derived key; the blob stays on disk.
+    /// Zeroize and drop the derived key; the blob stays on disk.
     pub fn lock(&mut self) {
-        self.key = None;
+        if let Some(mut key) = self.key.take() {
+            key.zeroize();
+        }
     }
 
-    fn require_key(&self) -> Result<[u8; KEY_LEN], VaultError> {
-        self.key.ok_or(VaultError::Locked)
+    fn require_key(&self) -> Result<&[u8; KEY_LEN], VaultError> {
+        self.key.as_deref().ok_or(VaultError::Locked)
     }
 
     /// Decrypt the whole map (small data by design: it is a password list).
-    fn unlocked_map(&self) -> Result<BTreeMap<String, String>, VaultError> {
+    fn unlocked_map(&self) -> Result<SecretMap, VaultError> {
         // Blob absence means never initialized — a different state than
         // "locked"; callers branch on it (first-run vault setup).
         let blob = self.blob.clone().ok_or(VaultError::Uninitialized)?;
         let key = self.require_key()?;
-        open_blob(&key, &blob)
+        open_blob(key, &blob)
     }
 
     /// Re-seal the given map with a fresh nonce and persist it.
@@ -249,8 +312,7 @@ impl FileVault {
     /// verification read and the rename are not lock-covered — no advisory-lock
     /// primitive is available in std across unix + Windows, and the audit's
     /// recommended fix is exactly this re-read-and-abort.
-    fn write_map(&mut self, map: &BTreeMap<String, String>) -> Result<(), VaultError> {
-        let key = self.require_key()?;
+    fn write_map(&mut self, map: &SecretMap) -> Result<(), VaultError> {
         // Salt stays fixed for the vault's lifetime (it is in the header);
         // only the nonce changes per write.
         let blob = self.blob.clone().ok_or(VaultError::Uninitialized)?;
@@ -259,7 +321,8 @@ impl FileVault {
             return Err(VaultError::ConcurrentModification);
         }
         let (salt, _) = split_header(&blob)?;
-        let sealed = seal_blob(&key, salt, map)?;
+        let key = self.require_key()?;
+        let sealed = seal_blob(key, salt, map.as_map())?;
         crate::config::write_private_file(&self.path, &sealed).map_err(VaultError::Write)?;
         self.blob = Some(sealed);
         Ok(())
@@ -279,7 +342,7 @@ impl SecretStore for FileVault {
 
     fn remove(&mut self, host: &str) -> Result<bool, VaultError> {
         let mut map = self.unlocked_map()?;
-        let existed = map.remove(host).is_some();
+        let existed = map.remove(host);
         if existed {
             self.write_map(&map)?;
         }
@@ -363,14 +426,17 @@ fn create_private_file_if_absent(path: &Path, content: &[u8]) -> Result<(), Vaul
     }
 }
 
-/// argon2id KDF: master password + per-vault salt → 32-byte AES key.
-pub(crate) fn derive_key(master: &str, salt: &[u8]) -> Result<[u8; KEY_LEN], VaultError> {
+/// argon2id KDF: master password + per-vault salt → zeroizing 32-byte AES key (#367).
+pub(crate) fn derive_key(
+    master: &str,
+    salt: &[u8],
+) -> Result<Zeroizing<[u8; KEY_LEN]>, VaultError> {
     let params = argon2::Params::new(ARGON2_MIB_KB, ARGON2_T_COST, ARGON2_P_COST, Some(KEY_LEN))
         .map_err(|_| VaultError::UnlockFailed)?;
     let argon2 = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-    let mut key = [0u8; KEY_LEN];
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
     argon2
-        .hash_password_into(master.as_bytes(), salt, &mut key)
+        .hash_password_into(master.as_bytes(), salt, key.as_mut())
         .map_err(|_| VaultError::UnlockFailed)?;
     Ok(key)
 }
@@ -381,14 +447,14 @@ fn seal_blob(
     salt: &[u8],
     map: &BTreeMap<String, String>,
 ) -> Result<Vec<u8>, VaultError> {
-    let payload = toml::to_string(map).map_err(|_| VaultError::Corrupted)?;
+    let payload = Zeroizing::new(toml::to_string(map).map_err(|_| VaultError::Corrupted)?);
     let nonce_bytes = random_bytes::<NONCE_LEN>();
     let aead_key = ring_aead_key(key)?;
     let nonce = ring_nonce(&nonce_bytes)?;
 
-    let mut buf = payload.as_bytes().to_vec(); // plaintext, encrypted in place…
+    let mut buf = Zeroizing::new(payload.as_bytes().to_vec()); // plaintext, encrypted in place…
     aead_key
-        .seal_in_place_append_tag(nonce, ring::aead::Aad::empty(), &mut buf)
+        .seal_in_place_append_tag(nonce, ring::aead::Aad::empty(), &mut *buf)
         .map_err(|_| VaultError::Corrupted)?;
     // …and the tag was appended to `buf` (ct ‖ tag).
 
@@ -402,7 +468,7 @@ fn seal_blob(
 
 /// Decrypt and parse the sealed payload. A wrong key surfaces as
 /// [`VaultError::UnlockFailed`]; a structurally broken blob as Corrupted.
-fn open_blob(key: &[u8; KEY_LEN], blob: &[u8]) -> Result<BTreeMap<String, String>, VaultError> {
+fn open_blob(key: &[u8; KEY_LEN], blob: &[u8]) -> Result<SecretMap, VaultError> {
     let (_, ct) = split_header(blob)?;
     let aead_key = ring_aead_key(key)?;
 
@@ -410,12 +476,13 @@ fn open_blob(key: &[u8; KEY_LEN], blob: &[u8]) -> Result<BTreeMap<String, String
     let nonce_bytes = &blob[MAGIC.len() + SALT_LEN..MAGIC.len() + SALT_LEN + NONCE_LEN];
     let nonce = ring_nonce(nonce_bytes)?;
 
-    let mut buf = ct.to_vec();
+    let mut buf = Zeroizing::new(ct.to_vec());
     let plaintext = aead_key
         .open_in_place(nonce, ring::aead::Aad::empty(), &mut buf)
         .map_err(|_| VaultError::UnlockFailed)?;
     let text = std::str::from_utf8(plaintext).map_err(|_| VaultError::Corrupted)?;
-    toml::from_str(text).map_err(|_| VaultError::Corrupted)
+    let map: BTreeMap<String, String> = toml::from_str(text).map_err(|_| VaultError::Corrupted)?;
+    Ok(SecretMap::from_map(map))
 }
 
 /// Validate and split the blob header. Returns (salt, ciphertext‖tag).
@@ -687,6 +754,41 @@ mod tests {
         let mut fresh = FileVault::load(&path).unwrap();
         fresh.unlock("shared-master").unwrap();
         assert_eq!(fresh.lookup("from-tui").unwrap().as_deref(), Some("s3cret"));
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn vault_lock_and_reunlock_zeroize_key_and_secret_map() {
+        let path = temp_vault("zeroize-lifecycle");
+        std::fs::remove_file(&path).ok();
+        let mut vault = FileVault::load(&path).unwrap();
+        vault.initialize("master-pass-123").unwrap();
+        vault.store("prod-db", "top-secret-pw").unwrap();
+        assert!(vault.is_unlocked());
+        assert!(vault.require_key().is_ok());
+
+        // Re-unlocking replaces and zeroizes the previous key cleanly.
+        vault.unlock("master-pass-123").unwrap();
+        assert_eq!(
+            vault.lookup("prod-db").unwrap().as_deref(),
+            Some("top-secret-pw")
+        );
+
+        // Locking wipes the key and blocks subsequent access.
+        vault.lock();
+        assert!(!vault.is_unlocked());
+        assert!(matches!(vault.require_key(), Err(VaultError::Locked)));
+        assert!(matches!(vault.lookup("prod-db"), Err(VaultError::Locked)));
+
+        // SecretMap replaces and removes values without leaking errors.
+        let mut map = SecretMap::default();
+        map.insert("a".to_string(), "secret-1".to_string());
+        map.insert("a".to_string(), "secret-2".to_string());
+        assert_eq!(map.get("a").map(String::as_str), Some("secret-2"));
+        assert!(map.remove("a"));
+        assert!(!map.remove("a"));
+        drop(map);
 
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }

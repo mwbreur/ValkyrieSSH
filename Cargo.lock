@@ -7294,6 +7294,7 @@ dependencies = [
  "tracing",
  "vt100-omnyssh",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -7324,6 +7325,7 @@ dependencies = [
  "webkit2gtk",
  "x11-dl",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
