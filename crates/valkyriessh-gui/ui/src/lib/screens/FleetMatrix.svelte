@@ -7,8 +7,10 @@
   import { t } from '#lib/i18n';
   import Modal from '#lib/components/Modal.svelte';
   import { Button, Chip, StatusDot } from '#lib/theme';
+  import { activeEntity } from '#lib/stores/activeEntity';
   import { dashboardView } from '#lib/stores/dashboardView';
   import { hosts } from '#lib/stores/hosts';
+  import { support } from '#lib/stores/support';
   import { fleetScanCancel, fleetScanRun } from '#lib/ipc/commands';
   import type { FleetReportDto, HostDto } from '#lib/bindings';
   import {
@@ -183,10 +185,40 @@
   {/if}
 
   {#if report === null && !running}
-    <p class="text-sm text-muted">
-      No scan yet. Run one to probe every host in scope — a degraded host shows {DASH} per
-      missing section, an unreachable one shows its error.
-    </p>
+    {#if $hosts.length === 0}
+      <div class="flex flex-col items-start gap-2 rounded-lg border border-default bg-surface p-4 text-sm">
+        <p class="font-medium">No hosts configured yet</p>
+        <p class="text-muted">
+          Add a server on the Dashboard (or import your SSH config) before running a fleet health scan.
+        </p>
+        <div class="mt-1 flex flex-wrap gap-2">
+          <Button variant="primary" onclick={() => activeEntity.selectDashboard()}>Go to Dashboard</Button>
+          <Button variant="secondary" onclick={() => support.open()}>Diagnostics &amp; Support</Button>
+        </div>
+      </div>
+    {:else if inScope.length === 0}
+      <div class="flex flex-col items-start gap-2 rounded-lg border border-default bg-surface p-4 text-sm">
+        <p class="font-medium">No hosts match the active dashboard tag filter</p>
+        <p class="text-muted">
+          Clear the tag filter to scan all {$hosts.length} configured host{$hosts.length === 1 ? '' : 's'}.
+        </p>
+        <Button variant="secondary" onclick={() => dashboardView.clearTags()}>Clear tag filters</Button>
+      </div>
+    {:else}
+      <div class="flex flex-col items-start gap-2 text-sm text-muted">
+        <p>
+          No scan yet. Run one to probe every host in scope — a degraded host shows {DASH} per
+          missing section, an unreachable one shows its error.
+        </p>
+        <button
+          type="button"
+          class="text-xs underline transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          onclick={() => support.open()}
+        >
+          Need to troubleshoot connectivity? Open Diagnostics &amp; Support bundle
+        </button>
+      </div>
+    {/if}
   {/if}
 
   {#if report !== null}

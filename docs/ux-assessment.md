@@ -9,12 +9,12 @@ fleet or SFTP capabilities is proposed.
 
 | Flow | Shipped support | Friction identified | Priority |
 |---|---|---|---|
-| Find & act on many hosts | Search + groups/favourites (#307), fleet matrix drill-down + CSV export (#296) | Bulk selection across groups is implicit; no saved filters yet | P1 |
+| Find & act on many hosts | Search + groups/favourites (#307), persisted saved host filter presets + one-click reset (#370), fleet matrix drill-down + CSV export (#296) | Bulk selection across groups remains implicit | P1 (saved filters shipped in #370) |
 | Work that survives restarts | Opt-in session restore (#305); resume ledger across app restarts (#293 wave, hardened in PR #338) | Restore is opt-in and quiet — discoverability gap for new users | P2 |
 | Terminal daily use | Saved font profiles + scrollback search (#296), mobile pinch-zoom/auto-scale (#337) | Keyboard navigation discoverability on narrow layouts | P2 |
-| SFTP correctness trust | History panel with integrity verdicts + throughput (#293), guarded resume visibility (#325 wave) | Verdict wording ("Unavailable" vs "Failed") needs one plain-language gloss in UI | P1 (cheap) |
+| SFTP correctness trust | History panel with integrity verdicts + plain-language local-verification gloss & legend (#370), throughput (#293), guarded resume visibility (#325 wave) | None — `Verified (local)`, `Unavailable`, and `Failed` now carry explicit plain-language tooltips and legend | P1 (shipped in #370) |
 | Ops awareness | Maintenance/suppression mode (#304), metric alerts + history modal | Alert routing beyond local suppression is not wired | P3 |
-| First run / troubleshooting | Onboarding wizard, diagnostics centre + redacted support bundle (#294) | Empty states for fleet/SFTP surfaces could point at the bundle flow earlier | P3 |
+| First run / troubleshooting | Onboarding wizard, diagnostics centre + redacted support bundle (#294), actionable Fleet empty states linking to Dashboard & Diagnostics (#370) | SFTP session picker empty state remains minimal | P3 (Fleet empty states shipped in #370) |
 
 ## Prioritisation rule applied
 
