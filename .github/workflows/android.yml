@@ -652,7 +652,7 @@ jobs:
           print(f'badging OK: versionName={vn.group(1)} versionCode={vc.group(1)}')
           PYEOF
 
-      # Ship it under a human name: Valkyriessh(<workspace version>).apk — the
+      # Ship it under a human name: Valkyriessh.<workspace version>.apk — the
       # version comes from Cargo.toml so every bump renames automatically.
       # Tag pushes package the RELEASE output ONLY (a debug APK must never
       # masquerade as the release build — fail loudly instead of falling back);
@@ -669,7 +669,7 @@ jobs:
                 find crates/valkyriessh-gui/gen/android/app/build/outputs -type f || true
                 exit 1
               fi
-              cp "$SRC" "apk-out/Valkyriessh(${VER}).apk"
+              cp "$SRC" "apk-out/Valkyriessh.${VER}.apk"
               ;;
             *)
               SRC=$(ls crates/valkyriessh-gui/gen/android/app/build/outputs/apk/universal/debug/*.apk 2>/dev/null | head -1)
@@ -678,9 +678,19 @@ jobs:
                 find crates/valkyriessh-gui/gen/android/app/build/outputs -type f || true
                 exit 1
               fi
-              cp "$SRC" "apk-out/Valkyriessh-debug(${VER}).apk"
+              cp "$SRC" "apk-out/Valkyriessh-debug.${VER}.apk"
               ;;
           esac
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            EXPECTED="apk-out/Valkyriessh.${VER}.apk"
+          else
+            EXPECTED="apk-out/Valkyriessh-debug.${VER}.apk"
+          fi
+          if [ ! -f "$EXPECTED" ]; then
+            echo "Expected APK asset name was not created: $EXPECTED"
+            ls -la apk-out
+            exit 1
+          fi
           ls -la apk-out
 
       # Issue #171: prove WHICH certificate signed the APK, and fail on mismatch.
