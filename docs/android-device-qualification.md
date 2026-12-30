@@ -18,8 +18,7 @@ platform-dependent limits must be documented separately — never merge them int
 | APK build + dex verify gate | Packaging integrity, no stripped JNI surface | Scheduling, Keystore, permissions |
 | Kotlin unit tests (PR #300, extended for the #288 follow-up) | `PermissionPolicy.shouldRequest` / `classifyDenial` decision logic incl. Android 17 states and per-instance guard semantics | OS enforcement of the permission dialog |
 
-CI cannot exercise WorkManager timing, process death, Keystore invalidation or battery
-policy — those are manual-matrix items only.
+CI cannot exercise WorkManager timing, process death, Keystore invalidation, foreground-service lifetime, wake-lock behaviour or OEM battery policy — those are manual-matrix items only.
 
 ## Manual device matrix (run per release candidate)
 
@@ -38,13 +37,14 @@ Expected behaviour column cites the code that defines it, so a mismatch is diagn
 | 8 | Keystore invalidation / recovery | Invalidate Keystore entry (e.g. clear app data path for the secret) | Recovery path surfaces a clear prompt, not silent failure |
 | 9 | Retry/backoff sanity | Force repeated failures (bad URL), watch logcat `VSK-SYNC` | Exponential backoff on failures only; no battery drain loop; skips are logged as successes |
 | 10 | Android 17 local-network permission | Fresh install, deny/allow prompt interplay with sync + LAN connections | Prompt lifecycle per PR #300 + follow-up: destroy cancels the pending callback (guard released), denied prompts route to a reprompt toast or Settings deep-link copy when re-prompting is unavailable; state always re-read from the OS |
+| 11 | Active SSH session keep-alive (v2.9.10) | Open a terminal, SFTP session and tunnel; background the app and switch apps; close sessions one by one; finally swipe the app away from Recents | Foreground service starts while active-session count is above zero, updates the ongoing notification, and holds a partial wake lock; it stops at zero and on task removal. Confirm SSH/SFTP/tunnel sockets remain usable while backgrounded and that the notification/wake lock are released cleanly. Record OEM battery-policy behaviour. |
 
 ## Release checklist rule
 
 A release candidate is blocked from claiming "durable background sync" until rows 1–5
 pass on at least one physical device and are recorded with model/version/build. Claiming
 hardware-backed key recovery additionally requires rows 6–8. Row 10 must pass for any
-Android 17 build claim.
+Android 17 build claim. Row 11 must pass before claiming verified background preservation of live SSH/SFTP/tunnel sessions on a device.
 
 ## Documentation discipline
 
