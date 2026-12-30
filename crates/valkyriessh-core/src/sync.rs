@@ -3206,13 +3206,14 @@ mod tests {
         // The unique probe object is removed best-effort, while a pre-existing
         // object at the old fixed name is left byte-for-byte untouched.
         let probe_key = format!("{}.vsc1", backend.precondition_probe_id);
-        let store = mock.store.lock().expect("store");
-        assert!(
-            !store.contains_key(&probe_key),
-            "probe object must be cleaned up, found {probe_key} in the store"
-        );
-        assert_eq!(store.get(&fixed_probe_key), Some(&preexisting));
-        drop(store);
+        {
+            let store = mock.store.lock().expect("store");
+            assert!(
+                !store.contains_key(&probe_key),
+                "probe object must be cleaned up, found {probe_key} in the store"
+            );
+            assert_eq!(store.get(&fixed_probe_key), Some(&preexisting));
+        }
 
         // Cached verdict: a later round reports the same warning without
         // re-probing or disturbing the pre-existing object.
@@ -3221,9 +3222,11 @@ mod tests {
             .await
             .expect("cached warning");
         assert_eq!(again, warning);
-        let store = mock.store.lock().expect("store");
-        assert_eq!(store.len(), 1);
-        assert_eq!(store.get(&fixed_probe_key), Some(&preexisting));
+        {
+            let store = mock.store.lock().expect("store");
+            assert_eq!(store.len(), 1);
+            assert_eq!(store.get(&fixed_probe_key), Some(&preexisting));
+        }
     }
 
     #[tokio::test]
