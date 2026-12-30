@@ -343,15 +343,21 @@ fn binary_is_replaceable() -> bool {
         return false;
     };
     let probe = dir.join(format!(".valkyriessh-update-probe-{}", std::process::id()));
+    can_create_probe(&probe)
+}
+
+/// Create and remove a probe without following or deleting an existing path.
+/// Returns false on collisions, including pre-existing symlinks.
+fn can_create_probe(path: &Path) -> bool {
     let Ok(file) = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&probe)
+        .open(path)
     else {
         return false;
     };
     drop(file);
-    std::fs::remove_file(&probe).is_ok()
+    std::fs::remove_file(path).is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -479,13 +485,7 @@ mod tests {
 
         // The probe must refuse the collision and leave both the link and its
         // target untouched. The staging writer must behave the same way.
-        assert!(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&probe)
-                .is_err()
-        );
+        assert!(!can_create_probe(&probe));
         assert!(write_new_file(&staging, b"replacement").is_err());
         assert_eq!(std::fs::read(&sentinel).expect("read sentinel"), b"keep me");
         assert!(std::fs::symlink_metadata(&probe)
