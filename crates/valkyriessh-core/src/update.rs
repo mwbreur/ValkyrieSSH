@@ -302,8 +302,7 @@ fn install_binary(binary: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Err(error) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-        {
+        if let Err(error) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)) {
             let _ = std::fs::remove_file(&tmp);
             return Err(error).context("failed to mark binary executable");
         }
@@ -505,7 +504,10 @@ mod tests {
         write_new_file(&path, b"binary").expect("write fresh staging file");
         assert_eq!(std::fs::read(&path).expect("read staging file"), b"binary");
         assert!(write_new_file(&path, b"overwrite").is_err());
-        assert_eq!(std::fs::read(&path).expect("read unchanged staging file"), b"binary");
+        assert_eq!(
+            std::fs::read(&path).expect("read unchanged staging file"),
+            b"binary"
+        );
     }
 
     #[test]
