@@ -16,7 +16,7 @@ Depending on the selected categories, sync can include all host records — incl
 
 Payloads are encrypted client-side as opaque AES-256-GCM envelopes using the session sync key. The storage provider receives encrypted payloads, not the plaintext host configuration. The sync key is separate from the vault master password and must be the same on each participating device.
 
-The sync key is entered per operation and is not stored by the application. Do not share it through an untrusted channel.
+By default, the sync key is entered per operation and is not stored by the application. Android offers an opt-in **Keep the session key** setting that stores a device-protected copy through Android Keystore for WorkManager background pushes; physical-device Keystore qualification remains outstanding. Do not share the key through an untrusted channel.
 
 ## Push and pull workflow
 
