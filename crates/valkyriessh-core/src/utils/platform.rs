@@ -10,11 +10,16 @@ const LOG_FILE_PREFIX: &str = "valkyriessh.log";
 
 /// Marker files that switch the app into portable mode (issue #62).
 ///
-/// When either of these files exists next to the executable, all settings and
+/// When one of these files exists next to the executable, all settings and
 /// state (`config.toml`, `hosts.toml`, `snippets.toml`, `vault.bin` and the
 /// rolling log) are stored beside the executable instead of in the platform
-/// config directory — suitable for USB sticks and portable installs.
-pub const PORTABLE_MARKER_FILES: [&str; 2] = ["VSK-PORTRABLE.txt", "Portable.dat"];
+/// config directory — suitable for USB sticks and portable installs. The
+/// misspelled VSK-PORTRABLE.txt name remains as a compatibility alias.
+pub const PORTABLE_MARKER_FILES: [&str; 3] = [
+    "VSK-PORTABLE.txt",
+    "VSK-PORTRABLE.txt",
+    "Portable.dat",
+];
 
 /// Returns the path to the user's SSH config file.
 ///
@@ -266,10 +271,19 @@ mod portable_mode_tests {
     }
 
     #[test]
-    fn alternate_marker_also_enables_portable_mode() {
+    fn legacy_misspelled_marker_also_enables_portable_mode() {
         let tmp = tempfile::TempDir::new().unwrap();
         let exe_dir = make_dir(&tmp.path().join("exe"));
         File::create(exe_dir.join(PORTABLE_MARKER_FILES[1])).unwrap();
+
+        assert_eq!(portable_data_dir(&exe_dir), Some(exe_dir.clone()));
+    }
+
+    #[test]
+    fn portable_dat_marker_also_enables_portable_mode() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let exe_dir = make_dir(&tmp.path().join("exe"));
+        File::create(exe_dir.join(PORTABLE_MARKER_FILES[2])).unwrap();
 
         assert_eq!(portable_data_dir(&exe_dir), Some(exe_dir.clone()));
     }
