@@ -94,7 +94,7 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
 | Phase | Scope | Status |
 |---|---|---|
 | **1 — this change** | `sync.rs` engine: `VSC1` blob crypto (reusing vault helpers), manifest type + JSON staging persistence, `SyncBackend` trait + `LocalDirBackend`, newest-wins merge, unit tests (round-trip, GCM tamper detection, merge ordering). **No network, no GUI/IPC wiring.** | done |
-| 2 — transport & UI | WebDAV backend behind the shared trait; settings screen (sync key and backend URL); IPC bindings for TUI/GUI. | shipped (WebDAV + HTTPS guard #84; `[cloud-sync]` config persistence; no S3 backend) |
+| 2 — transport & UI | WebDAV and Valkyrie Cloud backends behind the shared trait; settings screen (sync key and backend URL/token); IPC bindings for TUI/GUI. | shipped (WebDAV + HTTPS guard #84; Valkyrie Cloud bearer-token backend + conditional ETag writes; `[cloud-sync]` config persistence; no S3 backend) |
 | 3 — user-facing sync | Tombstones/deletes, conflict surfacing with preview→confirm, GUI settings section, TUI status, remote manifest mirror, selective sync and push preview. | shipped (issues #66, #102, #150, #151, #170) |
 
 ### Phase-3 delivery (issue #66)
@@ -110,9 +110,11 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
   delete / reference-only), `apply_import` that refuses unconfirmed conflicts,
   and tombstone-aware reconcile.
 - **GUI** (#66): `sync_status` / `sync_configure` / `sync_preview` /
-  `sync_apply` / `sync_push` commands take the session sync key per call — it is
-  never stored in state, config, or logs. The Settings screen gained a cloud-sync
-  section with an enable toggle, backend select, URL/username fields, and a
+  `sync_apply` / `sync_push` commands take the session sync key per call; desktop
+  commands do not persist it in state, config, or logs. Android's explicit
+  **Keep the session key** opt-in stores a protected copy through the Keystore
+  layer for headless WorkManager rounds. The Settings screen has an enable toggle,
+  backend selection, URL/username or Valkyrie Cloud token fields, and a
   preview→confirm import flow with explicit conflict confirmation.
 - **TUI**: `--sync-status` prints the `[cloud-sync]` configuration and the local
   staging manifest (digests only) and exits — no sync key required.
@@ -127,19 +129,22 @@ The original deferred items have since been implemented:
 - **Vault-reference enumeration and selective sync (#151):** vault references
   are enumerated, and selected categories are enforced on push, pull, preview
   and apply. Deselected categories remain remote-only and are not downloaded.
-- **Background push (#99):** optional periodic pushes are implemented as an
-  in-process timer. It requires the session sync key to have been entered during
-  the current run; it never performs an unattended pull or apply. This is not a
-  durable Android schedule: Android can suspend or kill the process. WorkManager
-  integration and physical-device validation are tracked in [#182](https://github.com/mwbreur/ValkyrieSSH/issues/182) (issues #169 and #172 are closed; their device-proof remainders live there).
+- **Background push (#99):** desktop periodic pushes use the in-process scheduler
+  and never perform an unattended pull or apply. Android uses WorkManager with a
+  network-connected constraint and a 15-minute OS floor; the worker self-throttles
+  to the configured cadence. Android headless rounds require the explicit **Keep
+  the session key** opt-in, which uses the Keystore persistence layer. Scheduler
+  and boot/JNI behaviour have partial device evidence, but end-to-end sync with
+  sync enabled and Keystore recovery remain unqualified; see the [device matrix](../android-device-qualification.md)
+  and [#341](https://github.com/mwbreur/ValkyrieSSH/issues/341).
 - **Outgoing push preview (#170):** users can preview the exact outgoing plan;
   apply is bound to the preview fingerprint and refuses a changed plan.
 - **Encrypted restore history:** successful pushes can create bounded local
   encrypted generations that can be inspected before an explicit restore.
 
-The cloud-sync engine and desktop/TUI workflows are delivered. The Android
-background scheduler is the outstanding platform-specific limitation, not a
-missing cloud-sync phase.
+The cloud-sync engine and desktop/TUI workflows are delivered. Android's
+WorkManager scheduler is implemented, while end-to-end device qualification of
+background rounds and the opt-in Keystore key path remains outstanding.
 
 `LocalDirBackend` remains the offline reference path for regression tests: the
 engine pushes into a temporary directory and pulls back through digest
