@@ -105,8 +105,9 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
   local copy.
 - **User-facing orchestration** (`user_sync.rs`): allowlisted export (only
   `hosts`, `settings`, `vault-refs`; host/vault secrets are filtered out at the
-  only exit to a backend, proven by tests), per-session sync key borrowed never
-  stored, `plan_import` preview (create / unchanged / overwrite / conflict /
+  only exit to a backend, proven by tests), per-session sync key borrowed and
+  normally never stored (Android has a separate explicit Keystore-persistence
+  opt-in for WorkManager), `plan_import` preview (create / unchanged / overwrite / conflict /
   delete / reference-only), `apply_import` that refuses unconfirmed conflicts,
   and tombstone-aware reconcile.
 - **GUI** (#66): `sync_status` / `sync_configure` / `sync_preview` /
