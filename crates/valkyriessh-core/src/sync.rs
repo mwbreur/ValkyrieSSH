@@ -858,10 +858,13 @@ pub fn webdav_password_from_env() -> Option<String> {
 /// this backend has no knowledge of, and never sees, plaintext payloads.
 /// A missing object pulls as `Ok(None)`; any other non-success HTTP status is
 /// an error (404 means "no blob yet", nothing else is silently swallowed).
-/// Reserved object id for the issue #248 precondition probe. Not allowlisted,
-/// so it can never carry a user payload; the probe writes it and deletes it
-/// best-effort afterwards. Passes [`validate_entry_id`] like every remote key.
-const PRECONDITION_PROBE_ID: &str = "vsk-precondition-probe";
+/// Generate an unguessable, per-backend probe id so the temporary write cannot
+/// overwrite a pre-existing object in the user's WebDAV collection.
+fn precondition_probe_id() -> Result<String> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).context("generating WebDAV precondition probe id")?;
+    Ok(format!("vsk-precondition-probe-{}", hex_lower(&nonce)))
+}
 
 /// Entity-tag token no stored version can ever carry, so a precondition-aware
 /// server must refuse the probe write with HTTP 412 (RFC 4915).
@@ -887,6 +890,9 @@ pub struct WebDAVBackend {
     client: reqwest::Client,
     base_url: String,
     creds: Option<(String, String)>, // (username, password), Basic auth
+    /// Unique remote object id used only by this instance's issue #248 probe.
+    /// A random suffix prevents the probe from overwriting an unrelated object.
+    precondition_probe_id: String,
     /// Issue #248: cached verdict of the precondition probe — probing is an
     /// extra write round trip, so it runs at most once per backend instance
     /// (== once per configured host) and later rounds read the cache.
@@ -939,11 +945,13 @@ impl WebDAVBackend {
             .timeout(std::time::Duration::from_secs(timeout))
             .build()
             .context("failed to build cloud-sync HTTP client")?;
+        let precondition_probe_id = precondition_probe_id()?;
 
         Ok(Self {
             client,
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             creds,
+            precondition_probe_id,
             precondition_probe: std::sync::Mutex::new(None),
         })
     }
@@ -986,7 +994,7 @@ impl WebDAVBackend {
     }
 
     async fn run_precondition_probe(&self) -> PreconditionVerdict {
-        let Ok(url) = self.object_url(PRECONDITION_PROBE_ID) else {
+        let Ok(url) = self.object_url(&self.precondition_probe_id) else {
             return PreconditionVerdict::Inconclusive;
         };
         let builder = self
@@ -3172,6 +3180,12 @@ mod tests {
     #[tokio::test]
     async fn webdav_ignoring_server_surfaces_precondition_warning() {
         let mock = spawn_mock_webdav(None, None, None);
+        let fixed_probe_key = "vsk-precondition-probe.vsc1".to_string();
+        let preexisting = b"unrelated pre-existing object".to_vec();
+        mock.store
+            .lock()
+            .expect("store")
+            .insert(fixed_probe_key.clone(), preexisting.clone());
         let backend = WebDAVBackend::new(&mock.base_url, 30, None).expect("backend");
 
         let warning = backend
@@ -3189,21 +3203,30 @@ mod tests {
             "warning must name the remedy: {warning}"
         );
 
-        // The probe object is removed best-effort — no junk left on the host.
-        let probe_key = format!("{PRECONDITION_PROBE_ID}.vsc1");
-        assert!(
-            !mock.store.lock().expect("store").contains_key(&probe_key),
-            "probe object must be cleaned up, found {probe_key} in the store"
-        );
+        // The unique probe object is removed best-effort, while a pre-existing
+        // object at the old fixed name is left byte-for-byte untouched.
+        let probe_key = format!("{}.vsc1", backend.precondition_probe_id);
+        {
+            let store = mock.store.lock().expect("store");
+            assert!(
+                !store.contains_key(&probe_key),
+                "probe object must be cleaned up, found {probe_key} in the store"
+            );
+            assert_eq!(store.get(&fixed_probe_key), Some(&preexisting));
+        }
 
         // Cached verdict: a later round reports the same warning without
-        // re-probing (and without leaving a second junk object behind).
+        // re-probing or disturbing the pre-existing object.
         let again = backend
             .precondition_warning()
             .await
             .expect("cached warning");
         assert_eq!(again, warning);
-        assert!(mock.store.lock().expect("store").is_empty());
+        {
+            let store = mock.store.lock().expect("store");
+            assert_eq!(store.len(), 1);
+            assert_eq!(store.get(&fixed_probe_key), Some(&preexisting));
+        }
     }
 
     #[tokio::test]
