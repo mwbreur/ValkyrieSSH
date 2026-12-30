@@ -66,7 +66,7 @@ pub(crate) fn check(host: &str, port: u16, key: &PublicKey) -> Verdict {
 /// enough, as in ssh(1): a stale line next to the right one refuses nothing. A
 /// key of a type nobody saved is refused too, as ssh(1) does: else a server
 /// that shows only another type, as a man in the middle can, would pass for a
-/// new host. A file that cannot be opened counts as empty, as in ssh(1).
+/// new host. A file that cannot be read is reported as unreadable and fails closed.
 fn check_in(files: &[PathBuf], host: &str, port: u16, key: &PublicKey) -> Verdict {
     // No home: nothing to check against, and nowhere a key could be pinned.
     if files.is_empty() {
