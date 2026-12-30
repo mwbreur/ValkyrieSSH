@@ -1,6 +1,12 @@
 # Cloud configuration sync
 
-Cloud sync is optional and disabled by default. It supports a local folder backend and WebDAV. Remote WebDAV endpoints require HTTPS.
+Cloud sync is optional and disabled by default. It supports three backends: a local folder, WebDAV, and Valkyrie Cloud (zero-knowledge). Remote WebDAV and Valkyrie Cloud endpoints require HTTPS; plain HTTP is accepted only for loopback development/local endpoints.
+
+## Backends
+
+- **Local folder:** stores encrypted sync blobs in a user-selected local directory.
+- **WebDAV:** uses an HTTPS WebDAV collection with optional Basic authentication. The server stores opaque encrypted blobs; the client warns when the server ignores conditional-write preconditions.
+- **Valkyrie Cloud:** uses the Valkyrie Cloud `/api/v1/sync/{namespace}` API with a bearer token and conditional ETag writes. In the GUI, enter the token in Settings → Cloud Sync; it is held in session memory and is not written to `config.toml`. CLI/TUI users can provide `VALKYRIESSH_CLOUD_TOKEN` in the environment.
 
 ## What syncs
 
