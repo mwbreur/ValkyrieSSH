@@ -576,13 +576,14 @@ mod tests {
         symlink(&sentinel, &temp).expect("create temp symlink");
 
         assert!(write_ledger_temp_exclusive(&temp, b"replacement").is_err());
-        assert_eq!(std::fs::read(&sentinel).expect("read sentinel"), b"preserve");
-        assert!(
-            std::fs::symlink_metadata(&temp)
-                .expect("temp symlink remains")
-                .file_type()
-                .is_symlink()
+        assert_eq!(
+            std::fs::read(&sentinel).expect("read sentinel"),
+            b"preserve"
         );
+        assert!(std::fs::symlink_metadata(&temp)
+            .expect("temp symlink remains")
+            .file_type()
+            .is_symlink());
     }
 
     #[test]

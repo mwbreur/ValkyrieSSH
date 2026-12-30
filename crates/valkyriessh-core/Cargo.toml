@@ -84,9 +84,10 @@ flate2 = "1"
 tar = "0.4"
 self-replace = "1"
 
-# The drive letters the local file panes can switch to. Already built for tokio.
+# The drive letters the local file panes can switch to, plus handle-relative
+# NT path traversal on Windows SFTP downloads (#354). Already built for tokio.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 # PuTTY Pageant on Windows: russh's own agent fallback crate, which also gives
 # the running-check `agent_running` asks.

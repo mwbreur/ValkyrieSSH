@@ -15,11 +15,8 @@ const LOG_FILE_PREFIX: &str = "valkyriessh.log";
 /// rolling log) are stored beside the executable instead of in the platform
 /// config directory — suitable for USB sticks and portable installs. The
 /// misspelled VSK-PORTRABLE.txt name remains as a compatibility alias.
-pub const PORTABLE_MARKER_FILES: [&str; 3] = [
-    "VSK-PORTABLE.txt",
-    "VSK-PORTRABLE.txt",
-    "Portable.dat",
-];
+pub const PORTABLE_MARKER_FILES: [&str; 3] =
+    ["VSK-PORTABLE.txt", "VSK-PORTRABLE.txt", "Portable.dat"];
 
 /// Returns the path to the user's SSH config file.
 ///

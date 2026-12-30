@@ -1832,38 +1832,22 @@ async fn create_local_file(
                 .map_err(std::io::Error::other)??;
         Ok(tokio::fs::File::from_std(file))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = mode;
-        let path_ref = Path::new(path);
-        reject_symlink_components(path_ref).await?;
-        if let Some(parent) = path_ref.parent() {
-            if !parent.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-        }
-        let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create(true);
-        if append {
-            // O_APPEND-equivalent: writes land at end, which the guard pinned to the offset.
-            options.append(true);
-        } else {
-            options.truncate(true);
-        }
-        let file = options.open(path_ref).await?;
-        // Post-open verification on Windows: ensure the final path is not a reparse point/symlink.
-        if tokio::fs::symlink_metadata(path_ref)
-            .await?
-            .file_type()
-            .is_symlink()
-        {
-            drop(file);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("refusing symlinked download path '{}'", path_ref.display()),
-            ));
-        }
-        Ok(file)
+        let owned = PathBuf::from(path);
+        let file = tokio::task::spawn_blocking(move || create_local_file_windows(&owned, append))
+            .await
+            .map_err(std::io::Error::other)??;
+        Ok(tokio::fs::File::from_std(file))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, mode, append);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "safe handle-relative local file creation is not supported on this platform",
+        ))
     }
 }
 
@@ -1880,13 +1864,24 @@ async fn create_local_dir(path: &str, mode: Option<u32>) -> std::io::Result<()> 
         .await
         .map_err(std::io::Error::other)?
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = mode;
-        reject_symlink_components(Path::new(path)).await?;
-        let mut builder = tokio::fs::DirBuilder::new();
-        builder.recursive(true);
-        builder.create(path).await
+        let owned = PathBuf::from(path);
+        tokio::task::spawn_blocking(move || {
+            let _dir_handle = open_or_create_dir_windows(&owned)?;
+            Ok(())
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, mode);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "safe handle-relative local directory creation is not supported on this platform",
+        ))
     }
 }
 
@@ -2042,54 +2037,421 @@ fn create_local_file_unix(
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
-/// Rejects existing symlinks in every component of a local download destination.
-/// Used on Windows where POSIX `openat(O_NOFOLLOW)` is unavailable.
-#[cfg(not(unix))]
-async fn reject_symlink_components(path: &Path) -> std::io::Result<()> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let mut current = PathBuf::new();
+/// Handle-relative Windows NT traversal (`NtCreateFile` with `RootDirectory` +
+/// `FILE_OPEN_REPARSE_POINT`) closing the parent-path symlink/junction TOCTOU
+/// race on SFTP downloads (#354). Mirrors the Unix `openat(O_NOFOLLOW)` path:
+/// every directory component and the final file are opened strictly relative to
+/// the previously verified parent `HANDLE`, reparse points are never followed,
+/// and `GetFileInformationByHandle` verifies `FILE_ATTRIBUTE_REPARSE_POINT == 0`
+/// before descending or truncating.
+#[cfg(windows)]
+mod windows_safe_fs {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::{Component, Path, Prefix};
 
-    for component in absolute.components() {
-        match component {
-            std::path::Component::Prefix(_) | std::path::Component::RootDir => {
-                current.push(component.as_os_str());
-            }
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                current.pop();
-            }
-            std::path::Component::Normal(name) => current.push(name),
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_APPEND_DATA,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+        FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, SYNCHRONIZE,
+    };
+
+    const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+    const FILE_OPEN: u32 = 0x0000_0001;
+    const FILE_OPEN_IF: u32 = 0x0000_0003;
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034u32 as i32;
+    const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: HANDLE,
+        object_name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut c_void,
+        security_quality_of_service: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct IoStatusBlock {
+        status: i32,
+        information: usize,
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtCreateFile(
+            file_handle: *mut HANDLE,
+            desired_access: u32,
+            object_attributes: *mut ObjectAttributes,
+            io_status_block: *mut IoStatusBlock,
+            allocation_size: *mut i64,
+            file_attributes: u32,
+            share_access: u32,
+            create_disposition: u32,
+            create_options: u32,
+            ea_buffer: *mut c_void,
+            ea_length: u32,
+        ) -> i32;
+
+        fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
+
+    pub(super) struct OwnedWinHandle(HANDLE);
+
+    impl OwnedWinHandle {
+        fn raw(&self) -> HANDLE {
+            self.0
         }
 
-        match tokio::fs::symlink_metadata(&current).await {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                // macOS keeps /tmp, /var and /etc as root-owned aliases into /private.
-                // Resolve only these fixed OS aliases; user-selected symlinks below them
-                // remain rejected, while ordinary tempfile/download paths keep working.
-                #[cfg(target_os = "macos")]
-                if matches!(current.to_str(), Some("/tmp" | "/var" | "/etc")) {
-                    current = tokio::fs::canonicalize(&current).await?;
-                    continue;
+        fn into_raw(self) -> HANDLE {
+            let h = self.0;
+            std::mem::forget(self);
+            h
+        }
+    }
+
+    impl Drop for OwnedWinHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
                 }
+            }
+        }
+    }
+
+    fn ntstatus_to_io_error(status: i32, context: &str) -> std::io::Error {
+        let dos = unsafe { RtlNtStatusToDosError(status) };
+        let base = std::io::Error::from_raw_os_error(dos as i32);
+        std::io::Error::new(base.kind(), format!("{context}: {base}"))
+    }
+
+    fn handle_attributes(handle: HANDLE) -> std::io::Result<u32> {
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(info.dwFileAttributes)
+    }
+
+    /// Normalizes a Windows path into `(root_open_path, normal_segments)`.
+    fn split_windows_path(path: &Path) -> std::io::Result<(String, Vec<OsString>)> {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+
+        let mut root = Option::<String>::None;
+        let mut segments: Vec<OsString> = Vec::new();
+
+        for comp in abs.components() {
+            match comp {
+                Component::Prefix(prefix) => {
+                    root = Some(match prefix.kind() {
+                        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                            format!("\\\\?\\{}:\\", drive as char)
+                        }
+                        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                            format!(
+                                "\\\\?\\UNC\\{}\\{}\\",
+                                server.to_string_lossy(),
+                                share.to_string_lossy()
+                            )
+                        }
+                        _ => {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                format!(
+                                    "unsupported Windows download path prefix '{}'",
+                                    abs.display()
+                                ),
+                            ));
+                        }
+                    });
+                }
+                Component::RootDir | Component::CurDir => {}
+                Component::ParentDir => {
+                    segments.pop();
+                }
+                Component::Normal(seg) => {
+                    let s = seg.to_string_lossy();
+                    if s.contains('\\') || s.contains('/') || s.contains('\0') {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("invalid Windows path component '{s}'"),
+                        ));
+                    }
+                    segments.push(seg.to_os_string());
+                }
+            }
+        }
+
+        let root_path = root.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("download path '{}' has no drive or UNC root", abs.display()),
+            )
+        })?;
+
+        Ok((root_path, segments))
+    }
+
+    fn open_root_dir(root_path: &str) -> std::io::Result<OwnedWinHandle> {
+        let wide: Vec<u16> = std::ffi::OsStr::new(root_path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let owned = OwnedWinHandle(handle);
+        let attrs = handle_attributes(owned.raw())?;
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                format!("root path '{root_path}' is not a directory"),
+            ));
+        }
+        Ok(owned)
+    }
+
+    fn nt_open_relative_raw(
+        parent: &OwnedWinHandle,
+        name: &std::ffi::OsStr,
+        desired_access: u32,
+        file_attributes: u32,
+        create_disposition: u32,
+        create_options: u32,
+    ) -> Result<OwnedWinHandle, i32> {
+        let mut wide: Vec<u16> = name.encode_wide().collect();
+        let Ok(byte_len) = u16::try_from(wide.len().saturating_mul(2)) else {
+            return Err(0xC000_0033u32 as i32); // STATUS_OBJECT_NAME_INVALID
+        };
+        let mut unicode = UnicodeString {
+            length: byte_len,
+            maximum_length: byte_len,
+            buffer: wide.as_mut_ptr(),
+        };
+        let mut obj_attrs = ObjectAttributes {
+            length: std::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: parent.raw(),
+            object_name: &mut unicode,
+            attributes: OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        };
+        let mut iosb = IoStatusBlock {
+            status: 0,
+            information: 0,
+        };
+        let mut out_handle: HANDLE = std::ptr::null_mut();
+
+        let status = unsafe {
+            NtCreateFile(
+                &mut out_handle,
+                desired_access,
+                &mut obj_attrs,
+                &mut iosb,
+                std::ptr::null_mut(),
+                file_attributes,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                create_disposition,
+                create_options,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(status);
+        }
+        Ok(OwnedWinHandle(out_handle))
+    }
+
+    fn nt_open_relative(
+        parent: &OwnedWinHandle,
+        name: &std::ffi::OsStr,
+        desired_access: u32,
+        file_attributes: u32,
+        create_disposition: u32,
+        create_options: u32,
+    ) -> std::io::Result<OwnedWinHandle> {
+        nt_open_relative_raw(
+            parent,
+            name,
+            desired_access,
+            file_attributes,
+            create_disposition,
+            create_options,
+        )
+        .map_err(|status| {
+            ntstatus_to_io_error(status, &format!("open '{}'", name.to_string_lossy()))
+        })
+    }
+
+    pub(super) fn open_or_create_dir_with_hook<F>(
+        path: &Path,
+        mut on_before_segment: F,
+    ) -> std::io::Result<OwnedWinHandle>
+    where
+        F: FnMut(&std::ffi::OsStr),
+    {
+        let (root_path, segments) = split_windows_path(path)?;
+        let mut current = open_root_dir(&root_path)?;
+
+        for seg in &segments {
+            on_before_segment(seg.as_os_str());
+            let dir_access = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+            let dir_opts =
+                FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
+            // First try opening an existing directory with minimal traverse rights
+            // (so non-writable ancestors like `C:\Users` succeed for standard users);
+            // only create when the segment does not exist yet.
+            let next = match nt_open_relative_raw(
+                &current,
+                seg.as_os_str(),
+                dir_access,
+                FILE_ATTRIBUTE_DIRECTORY,
+                FILE_OPEN,
+                dir_opts,
+            ) {
+                Ok(h) => h,
+                Err(STATUS_OBJECT_NAME_NOT_FOUND) => nt_open_relative(
+                    &current,
+                    seg.as_os_str(),
+                    dir_access,
+                    FILE_ATTRIBUTE_DIRECTORY,
+                    FILE_OPEN_IF,
+                    dir_opts,
+                )?,
+                Err(status) => {
+                    return Err(ntstatus_to_io_error(
+                        status,
+                        &format!("open '{}'", seg.to_string_lossy()),
+                    ));
+                }
+            };
+            let attrs = handle_attributes(next.raw())?;
+            if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!(
                         "refusing symlinked download path component '{}'",
-                        current.display()
+                        seg.to_string_lossy()
                     ),
                 ));
             }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(error) => return Err(error),
+            if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "download path component '{}' is not a directory",
+                        seg.to_string_lossy()
+                    ),
+                ));
+            }
+            current = next;
         }
+        Ok(current)
     }
 
-    Ok(())
+    pub(super) fn create_local_file_with_hook<F, G>(
+        path: &Path,
+        append: bool,
+        on_before_dir_segment: F,
+        mut on_before_final_open: G,
+    ) -> std::io::Result<std::fs::File>
+    where
+        F: FnMut(&std::ffi::OsStr),
+        G: FnMut(),
+    {
+        let (root_path, mut segments) = split_windows_path(path)?;
+        let file_name = segments.pop().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("download path '{}' has no file name", path.display()),
+            )
+        })?;
+
+        let mut parent_path = std::path::PathBuf::from(&root_path);
+        for seg in &segments {
+            parent_path.push(seg);
+        }
+        let parent_handle = open_or_create_dir_with_hook(&parent_path, on_before_dir_segment)?;
+
+        on_before_final_open();
+
+        let desired_access = if append {
+            FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE
+        } else {
+            FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+        };
+
+        // Open with FILE_OPEN_IF + FILE_OPEN_REPARSE_POINT so an existing
+        // symlink/reparse point is NEVER followed and NEVER truncated on open.
+        let file_handle = nt_open_relative(
+            &parent_handle,
+            file_name.as_os_str(),
+            desired_access,
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_OPEN_IF,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )?;
+        let attrs = handle_attributes(file_handle.raw())?;
+        if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing symlinked download target '{}'",
+                    file_name.to_string_lossy()
+                ),
+            ));
+        }
+
+        // SAFETY: `file_handle` is a valid, exclusively owned OS file handle.
+        let file = unsafe { std::fs::File::from_raw_handle(file_handle.into_raw()) };
+        if !append {
+            file.set_len(0)?;
+        }
+        Ok(file)
+    }
+}
+
+#[cfg(windows)]
+fn open_or_create_dir_windows(path: &Path) -> std::io::Result<windows_safe_fs::OwnedWinHandle> {
+    windows_safe_fs::open_or_create_dir_with_hook(path, |_| {})
+}
+
+#[cfg(windows)]
+fn create_local_file_windows(path: &Path, append: bool) -> std::io::Result<std::fs::File> {
+    windows_safe_fs::create_local_file_with_hook(path, append, |_| {}, || {})
 }
 
 /// Uploads a local file or, recursively, a local folder to `remote`.
@@ -3153,6 +3515,166 @@ mod tests {
             .expect_err("a symlinked parent must be refused");
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(!outside.join("nested").exists());
+    }
+
+    #[cfg(windows)]
+    fn create_windows_junction(link: &std::path::Path, target: &std::path::Path) {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                link.to_str().expect("utf-8 link"),
+                target.to_str().expect("utf-8 target"),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J failed");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_download_refuses_junction_parent_for_file_and_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tmp.path().join("outside");
+        let destination = tmp.path().join("destination");
+        std::fs::create_dir(&outside).expect("create outside");
+        create_windows_junction(&destination, &outside);
+
+        let nested_dir = destination.join("nested");
+        let err = create_local_dir(nested_dir.to_str().expect("utf-8"), None)
+            .await
+            .expect_err("junction parent must be refused for dir");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("refusing symlinked"), "{err}");
+        assert!(!outside.join("nested").exists());
+
+        let nested_file = destination.join("payload.bin");
+        let err = create_local_file(nested_file.to_str().expect("utf-8"), None, false)
+            .await
+            .expect_err("junction parent must be refused for file");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("refusing symlinked"), "{err}");
+        assert!(!outside.join("payload.bin").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_download_blocks_parent_swapped_for_junction_mid_traversal() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tmp.path().join("outside");
+        let sub = tmp.path().join("sub");
+        std::fs::create_dir(&outside).expect("create outside");
+        std::fs::write(outside.join("payload.bin"), b"sentinel").expect("write sentinel");
+        std::fs::create_dir(&sub).expect("create real sub");
+
+        let target = sub.join("payload.bin");
+        let sub_for_hook = sub.clone();
+        let outside_for_hook = outside.clone();
+        let err = windows_safe_fs::create_local_file_with_hook(
+            &target,
+            false,
+            move |seg| {
+                if seg == "sub" {
+                    // Deterministic race: swap real directory for a junction right before opening it.
+                    std::fs::remove_dir(&sub_for_hook).expect("remove real sub");
+                    create_windows_junction(&sub_for_hook, &outside_for_hook);
+                }
+            },
+            || {},
+        )
+        .expect_err("swapped junction parent must be refused");
+
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("refusing symlinked"), "{err}");
+        assert_eq!(
+            std::fs::read(outside.join("payload.bin")).expect("read sentinel"),
+            b"sentinel",
+            "outside sentinel must remain untouched"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_download_handle_stays_pinned_if_parent_is_swapped_after_open() {
+        use std::io::Write;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tmp.path().join("outside");
+        let sub = tmp.path().join("sub");
+        let moved = tmp.path().join("sub_moved");
+        std::fs::create_dir(&outside).expect("create outside");
+        std::fs::write(outside.join("payload.bin"), b"sentinel").expect("write sentinel");
+        std::fs::create_dir(&sub).expect("create real sub");
+
+        let target = sub.join("payload.bin");
+        let sub_for_hook = sub.clone();
+        let moved_for_hook = moved.clone();
+        let outside_for_hook = outside.clone();
+        let mut file = windows_safe_fs::create_local_file_with_hook(
+            &target,
+            false,
+            |_| {},
+            move || {
+                // Deterministic TOCTOU: after `sub` handle is opened and verified,
+                // move `sub` aside and replace its path with a junction to `outside`.
+                // Handle-relative NtCreateFile must stay pinned to the original dir!
+                std::fs::rename(&sub_for_hook, &moved_for_hook).expect("move sub aside");
+                create_windows_junction(&sub_for_hook, &outside_for_hook);
+            },
+        )
+        .expect("pinned handle-relative open succeeds in original directory");
+        file.write_all(b"downloaded").expect("write");
+        drop(file);
+
+        assert_eq!(
+            std::fs::read(outside.join("payload.bin")).expect("read sentinel"),
+            b"sentinel",
+            "swapped junction target must never be overwritten"
+        );
+        assert_eq!(
+            std::fs::read(moved.join("payload.bin")).expect("read original dir"),
+            b"downloaded",
+            "write must land in the original verified directory handle"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_download_nested_create_truncate_and_append_work() {
+        use tokio::io::AsyncWriteExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let nested = tmp.path().join("a").join("b").join("file.txt");
+        let path_str = nested.to_str().expect("utf-8");
+
+        let mut f = create_local_file(path_str, None, false)
+            .await
+            .expect("create nested");
+        f.write_all(b"hello").await.expect("write");
+        f.flush().await.expect("flush");
+        drop(f);
+        assert_eq!(std::fs::read(&nested).expect("read"), b"hello");
+
+        // Append mode (resume)
+        let mut f = create_local_file(path_str, None, true)
+            .await
+            .expect("append");
+        f.write_all(b"-world").await.expect("write append");
+        f.flush().await.expect("flush");
+        drop(f);
+        assert_eq!(std::fs::read(&nested).expect("read"), b"hello-world");
+
+        // Truncate mode (fresh overwrite)
+        let mut f = create_local_file(path_str, None, false)
+            .await
+            .expect("truncate");
+        f.write_all(b"fresh").await.expect("write fresh");
+        f.flush().await.expect("flush");
+        drop(f);
+        assert_eq!(std::fs::read(&nested).expect("read"), b"fresh");
     }
 
     /// Fresh empty resume ledger for tests (no file → no persistence, as before).
