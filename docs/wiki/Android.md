@@ -2,7 +2,7 @@
 
 ## Distribution
 
-ValkyrieSSH Android builds are experimental arm64-v8a sideload APKs, not a Google Play release. The tag-triggered CI workflow is configured to build and V2-sign `Valkyriessh(<version>).apk` and attach it to the matching GitHub Release. Download only from a successfully published release on the official [GitHub Releases page](https://github.com/mwbreur/ValkyrieSSH/releases).
+ValkyrieSSH Android builds are experimental arm64-v8a sideload APKs, not a Google Play release. The tag-triggered CI workflow is configured to build and V2-sign `Valkyriessh.<version>.apk` and attach it to the matching GitHub Release. Download only from a successfully published release on the official [GitHub Releases page](https://github.com/mwbreur/ValkyrieSSH/releases).
 
 The stable signing key allows a later APK signed with the same certificate to update an existing installation. Do not uninstall an existing build unless you understand the consequences for local app data.
 
