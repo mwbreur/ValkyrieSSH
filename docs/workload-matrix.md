@@ -1,8 +1,11 @@
 # Workload matrix — cross-platform stress & recovery qualification (#332)
 
 Documented scenario matrix separating **already CI-covered** from **pending bounded stress**,
-with reproducible fixture definitions. Basis: `main` at `e66fee0`. No marketing scale numbers:
-every target below is a *test budget*, not a measured claim, until a run is recorded.
+with reproducible fixture definitions. Basis: `main` at `d34cad4` (2026-12-30; scenarios W1–W8
+below are **carried forward** from the `e66fee0` baseline — no new bounded stress runs have
+been executed since `e66fee0`, only unit-level regression tests for `#350`, `#352`, `#354`,
+`#360`, `#362`, and `#365` were added). No marketing scale numbers: every target below is a
+*test budget*, not a measured claim, until a run is recorded.
 
 ## Scenario matrix
 

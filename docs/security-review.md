@@ -1,8 +1,9 @@
 # Security review — SSH, vault, sync and update paths (#331)
 
 Threat-model-driven internal review of the security-sensitive paths before any enterprise
-scope expands. Basis: `main` at `e66fee0` (2026-12-25). This is a **code-and-design review,
-not a penetration test**; nothing here claims external adversarial validation.
+scope expands. Basis: `main` at `d34cad4` (2026-12-30; re-reviewed security-sensitive changes
+since `e66fee0`). This is a **code-and-design review, not a penetration test**; nothing here
+claims external adversarial validation.
 
 ## Trust boundaries
 
@@ -30,11 +31,21 @@ not a penetration test**; nothing here claims external adversarial validation.
    synced); manifest/blob integrity checks and conflict revisions shipped (#292 wave, `sync_history.rs`).
    Verdict: exclusion boundary holds in code; server-side trust is out of local-first scope.
 5. **Editor/temp files & path boundaries** — external editor flow uses scoped temp files; the
-   path-boundary risk class is covered by the diagnostics/e2e hygiene guard. Verdict: low residual risk.
+   path-boundary risk class is covered by the diagnostics/e2e hygiene guard. Post-`e66fee0`
+   hardening (`d34cad4`): updater temp files (`#350`) and transfer-history journal/ledger writes
+   (`#360`, `#362`) now use exclusive `create_new(true)` creation; WebDAV precondition probes
+   use unique random object IDs (`#352`); Windows SFTP downloads use kernel-level handle-relative
+   `NtCreateFile` (`RootDirectory` + `FILE_OPEN_REPARSE_POINT`) traversal (`#354`); `zbus` and
+   `zvariant` were updated to `5.19.2` / `5.15.2` (`#359`). Verdict: low residual risk.
 6. **Updates** — see F4 below.
 7. **Logging/diagnostics** — redaction shipped (#294); support bundles are the export path reviewed.
-8. **IPC/CSP/plugins** — allowlisted plugins, capability checks in core; e2e covers permission
-   denial paths (Android #288 wave included). Verdict: boundary enforced server-side (core), not UI-only.
+8. **IPC/CSP/plugins & internal Ops Agent** — allowlisted plugins, capability checks in core;
+   e2e covers permission denial paths (Android #288 wave included). The clean-room internal
+   Ops Agent (`core/src/ai/agent.rs`, `v2.9.9`) redacts and byte-caps all read-only tool outputs,
+   gates all mutating/SSH actions (`update_setting`, `set_host_maintenance`, `run_ssh_command`)
+   behind explicit user approval, and hard-blocks `read_only` hosts. Android's active-session
+   keep-alive service uses `specialUse` with defensive `onTimeout(...)` cleanup (`#365`).
+   Verdict: boundary enforced server-side (core), not UI-only.
 
 ## Findings
 

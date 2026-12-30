@@ -1,10 +1,13 @@
 # Release checklist (#330)
 
 Repeatable gate for cutting a release. Every step names the artifact that proves it;
-a release may not claim more than its evidence shows. Verified basis: `main` at `e66fee0`
-(2026-12-25), release tag `v2.9.7` (`4f7c504`; previous published tag `v2.9.6` at `7a62623`).
-Post-tag maintenance commits (e.g. WinGet manifest refresh, `#345`/`#346`) live on `main`
-ahead of the tag and are not retroactively attributed to earlier tags.
+a release may not claim more than its evidence shows. Verified basis: `main` at `d34cad4`
+(2026-12-30). Latest published release tag: `v2.9.10` (`1ad1a1a`, 9 assets published including
+`ValkyrieSSH-x86_64-setup.exe`, Linux AppImage/deb/rpm, TUI tarballs, `SHA256SUMS`, and
+`Valkyriessh.2.9.10.apk`; earlier tags `v2.9.9`, `v2.9.8`, `v2.9.7` at `4f7c504`, `v2.9.6` at `7a62623`).
+Post-tag commits on `main` (`068deb4`..`d34cad4`: `#350`, `#352`, `#354`, `#357`, `#359`, `#360`,
+`#362`, `#363`, `#365`) live ahead of `v2.9.10` and are not retroactively attributed to earlier tags.
+The macOS release lane (`release-macos.yml`) remains intentionally independent and non-gating.
 
 ## 1. Version coherence (catches drift)
 
