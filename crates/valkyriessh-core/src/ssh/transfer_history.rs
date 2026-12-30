@@ -14,6 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::ssh::transfer_queue::TransferDirection;
@@ -246,10 +247,8 @@ pub fn record(path: &Path, rec: &HistoryRecord) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, lines.join("\n") + "\n")?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let journal = lines.join("\n") + "\n";
+    write_unique_atomic_file(path, journal.as_bytes(), "history journal")
 }
 
 /// Read the journal oldest-first. Unparseable lines are warned and skipped —
@@ -435,10 +434,33 @@ pub fn mutate_resume_ledger(path: &Path, host: &str, ops: &[LedgerOp]) -> anyhow
     write_ledger_unique(path, &file)
 }
 
-/// Unique temp name + rename (#326): two writers never collide on the temp path and
-/// a crash still lands on a whole-file boundary. Bounded retries cover a transient.
+/// Write a ledger temp file exclusively. A pre-existing file or symlink is a
+/// collision and must not be opened, truncated, or removed by this attempt.
+fn write_ledger_temp_exclusive(path: &Path, json: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if let Err(error) = file.write_all(json) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Unique temp name + exclusive creation + rename (#326): two writers never
+/// collide on the temp path and a crash still lands on a whole-file boundary.
+/// Bounded retries cover a transient or a pre-existing temp-name collision.
 fn write_ledger_unique(path: &Path, file: &ResumeLedgerFile) -> anyhow::Result<()> {
     let json = serde_json::to_string(file)?;
+    write_unique_atomic_file(path, json.as_bytes(), "resume ledger")
+}
+
+/// Atomically replace a target through a unique, exclusively created sibling
+/// temp file. A pre-existing file or symlink is a collision: it is never opened,
+/// truncated, or removed by this operation.
+fn write_unique_atomic_file(path: &Path, bytes: &[u8], description: &str) -> anyhow::Result<()> {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -454,17 +476,22 @@ fn write_ledger_unique(path: &Path, file: &ResumeLedgerFile) -> anyhow::Result<(
             std::process::id(),
             nanos
         ));
-        match std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, path)) {
+        if let Err(error) = write_ledger_temp_exclusive(&tmp, bytes) {
+            // A create_new collision does not grant ownership of the path.
+            last = Some(error);
+            continue;
+        }
+        match std::fs::rename(&tmp, path) {
             Ok(()) => return Ok(()),
-            Err(e) => {
+            Err(error) => {
                 let _ = std::fs::remove_file(&tmp);
-                last = Some(e);
+                last = Some(error);
             }
         }
     }
     match last {
-        Some(e) => Err(anyhow::anyhow!("ledger persistence failed: {e}")),
-        None => Err(anyhow::anyhow!("ledger persistence failed")),
+        Some(error) => Err(anyhow::anyhow!("{description} persistence failed: {error}")),
+        None => Err(anyhow::anyhow!("{description} persistence failed")),
     }
 }
 /// Journal one terminal outcome with integrity classification. Journal-write
@@ -535,6 +562,37 @@ mod tests {
             integrity: IntegrityState::Unavailable,
             checksum: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ledger_temp_write_does_not_follow_or_remove_existing_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sentinel = dir.path().join("sentinel");
+        let temp = dir.path().join("ledger.tmp");
+        std::fs::write(&sentinel, b"preserve").expect("write sentinel");
+        symlink(&sentinel, &temp).expect("create temp symlink");
+
+        assert!(write_ledger_temp_exclusive(&temp, b"replacement").is_err());
+        assert_eq!(std::fs::read(&sentinel).expect("read sentinel"), b"preserve");
+        assert!(
+            std::fs::symlink_metadata(&temp)
+                .expect("temp symlink remains")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn ledger_temp_write_creates_new_file_and_refuses_existing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let temp = dir.path().join("ledger.tmp");
+        write_ledger_temp_exclusive(&temp, b"first").expect("create temp");
+        assert_eq!(std::fs::read(&temp).expect("read temp"), b"first");
+        assert!(write_ledger_temp_exclusive(&temp, b"second").is_err());
+        assert_eq!(std::fs::read(&temp).expect("read unchanged temp"), b"first");
     }
 
     #[test]
