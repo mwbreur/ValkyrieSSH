@@ -430,7 +430,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # required to create the Release
+      contents: write      # required to create the Release
+      id-token: write      # required for GitHub OIDC build provenance attestation (#371)
+      attestations: write  # required to publish SLSA build provenance attestations (#371)
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -446,6 +448,16 @@ jobs:
       - name: List artifacts
         run: ls -lh artifacts/
 
+      # Generate deterministic CycloneDX 1.5 JSON SBOM (#371) covering Cargo.lock
+      # and ui/package-lock.json before computing checksums and attestations.
+      - name: Generate CycloneDX SBOM
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 scripts/generate-sbom.py \
+            --version "$VERSION" \
+            --commit "$GITHUB_SHA" \
+            --out "artifacts/valkyriessh-${VERSION}.cdx.json"
+
       # Generate SHA256SUMS with bare filenames so the in-app updater and
       # install.sh can verify a downloaded archive (TUI) or installer (GUI).
       - name: Generate checksums
@@ -453,6 +465,16 @@ jobs:
           cd artifacts
           sha256sum valkyriessh-* ValkyrieSSH-* > SHA256SUMS
           cat SHA256SUMS
+
+      # Publish verifiable SLSA build provenance attestations (#371) tying each
+      # release artifact and the CycloneDX SBOM to this commit and workflow.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            artifacts/valkyriessh-*
+            artifacts/ValkyrieSSH-*
+            artifacts/SHA256SUMS
 
       # Extract the current release block from CHANGELOG.md: from the
       # "## X.Y.Z" heading down to the next "## " heading or "---" rule.
@@ -494,6 +516,7 @@ jobs:
             artifacts/valkyriessh-x86_64-unknown-linux-gnu.tar.gz
             artifacts/valkyriessh-aarch64-unknown-linux-musl.tar.gz
             artifacts/valkyriessh-x86_64-pc-windows-msvc.zip
+            artifacts/valkyriessh-*.cdx.json
             artifacts/ValkyrieSSH-x86_64.AppImage
             artifacts/ValkyrieSSH-x86_64.deb
             artifacts/ValkyrieSSH-x86_64.rpm

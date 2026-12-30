@@ -115,6 +115,9 @@ jobs:
       - name: Exercise the guard on fixtures
         run: bash scripts/hygiene-guard.test.sh
 
+      - name: Validate CycloneDX SBOM generator (#371)
+        run: python3 scripts/generate-sbom.py --validate-only
+
       - name: Validate installer syntax and checksum-entry handling
         shell: bash
         run: |
