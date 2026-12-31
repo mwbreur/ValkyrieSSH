@@ -4,8 +4,8 @@ Documented scenario matrix separating **automated CI qualification** from **opti
 hardware runs**, with reproducible fixture definitions.
 
 - **Latest automated qualification run:** 2026-12-30 on Windows 11 (`x86_64`), Rust debug profile,
-  via `cargo test -p valkyriessh-core --test workload_qualification -- --nocapture` (branch
-  `test/workload-qualification` on top of `main` at `22f0268`).
+  via `cargo test -p valkyriessh-core --test workload_qualification -- --nocapture` (verified
+  against `main` at `d2a3fe7`, 2026-12-31).
 - **Policy:** No marketing scale numbers — only measured results from executable tests are
   recorded below.
 

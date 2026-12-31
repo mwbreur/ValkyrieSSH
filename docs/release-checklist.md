@@ -1,8 +1,8 @@
 # Release checklist (#330)
 
 Repeatable gate for cutting a release. Every step names the artifact that proves it;
-a release may not claim more than its evidence shows. Verified basis: `main` at `d34cad4`
-(2026-12-30). Latest published release tag: `v2.9.10` (`1ad1a1a`, 9 assets published including
+a release may not claim more than its evidence shows. Verified basis: `main` at `d2a3fe7`
+(2026-12-31). Latest published release tag: `v2.9.10` (`1ad1a1a`, 9 assets published including
 `ValkyrieSSH-x86_64-setup.exe`, Linux AppImage/deb/rpm, TUI tarballs, `SHA256SUMS`, and
 `Valkyriessh.2.9.10.apk`; earlier tags `v2.9.9`, `v2.9.8`, `v2.9.7` at `4f7c504`, `v2.9.6` at `7a62623`).
 Post-tag commits on `main` (`068deb4`..`d34cad4`: `#350`, `#352`, `#354`, `#357`, `#359`, `#360`,

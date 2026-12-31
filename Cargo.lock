@@ -7243,7 +7243,7 @@ dependencies = [
 
 [[package]]
 name = "valkyriessh"
-version = "2.9.10"
+version = "2.9.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7263,7 +7263,7 @@ dependencies = [
 
 [[package]]
 name = "valkyriessh-core"
-version = "2.9.10"
+version = "2.9.11"
 dependencies = [
  "anyhow",
  "argon2",
@@ -7299,7 +7299,7 @@ dependencies = [
 
 [[package]]
 name = "valkyriessh-gui"
-version = "2.9.10"
+version = "2.9.11"
 dependencies = [
  "arboard",
  "chrono",

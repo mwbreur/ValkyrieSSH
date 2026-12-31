@@ -7,6 +7,25 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.11 (2026-12-31)
+
+### Security
+- **Vault memory zeroization (#367):** wrapped `FileVault` derived keys, `SecretMap` entries, AEAD/TOML plaintext buffers, and GUI unlock/create master-password strings in `zeroize::Zeroizing` so sensitive material is scrubbed on lock and drop.
+- **Updater resource bounds (#366):** streamed release archive downloads to an exclusively created temp file with on-the-fly SHA-256, enforcing hard caps on manifests (`256 KiB`), archives (`128 MiB`), and extracted binaries (`256 MiB`) plus separate connect/API/download timeouts.
+- **Updater freshness & downgrade protection (#372):** added `UpdatePolicy` and `validate_release_metadata()` enforcing strict monotonic upgrades (`candidate > max(current, high_water_mark)`), draft/prerelease refusal, clock-skew tolerance, optional staleness ceiling, and pre-network downgrade refusal (`docs/updater-policy.md`).
+- **Windows handle-relative SFTP traversal (#354):** hardened Windows SFTP download path traversal with NT `NtCreateFile` (`RootDirectory` + `FILE_OPEN_REPARSE_POINT` + `GetFileInformationByHandle`) to eliminate junction/TOCTOU races.
+- **Release SBOMs & build provenance (#371):** added deterministic CycloneDX 1.5 SBOM generation (`scripts/generate-sbom.py`) and GitHub `actions/attest-build-provenance` (`v2`) attestations in `release.yml` (`docs/supply-chain.md`).
+- **Dependency audit (#359):** updated `zbus` (`5.19.2`) and `zvariant` (`5.15.2`) in `Cargo.lock` (`RUSTSEC-2026-0740` / `RUSTSEC-2026-0741`).
+
+### Added
+- **GUI workflow polish (#370):** persisted saved host filter presets + one-click **Reset filters** in the Dashboard, plain-language `Verified (local)` / `Unavailable` / `Failed` integrity tooltips & legend in SFTP transfer history (EN + zh-CN), and actionable Fleet empty states linking to Dashboard and Diagnostics & Support.
+- **Automated SSH interoperability & workload qualification suites (#368, #369):** added in-process `ssh_interop_matrix` (OpenSSH 9.9, OpenSSH 8.9 RSA-SHA2 + pubkey, Dropbear DH-group14/AES-256-CTR, legacy KEX & changed host-key refusal) and W1–W6 `workload_qualification` tests in CI.
+
+### Fixed
+- **Android foreground service type (#365):** switched `SessionKeepAliveService` from `dataSync` to `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` with `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, defensive `onTimeout(...)` cleanup, and Kotlin unit tests (`SessionKeepAliveTest.kt`).
+
+---
+
 ## 2.9.10 (2026-12-27)
 
 ### Fixed
