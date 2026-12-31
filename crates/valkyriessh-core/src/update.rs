@@ -6,7 +6,8 @@
 //! package-manager command the user should run instead.
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -17,10 +18,22 @@ use tar::Archive;
 
 /// GitHub repository that hosts ValkyrieSSH releases.
 const REPO: &str = "mwbreur/ValkyrieSSH";
-/// Timeout applied to every network request the updater makes.
-const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+/// Connect timeout for updater HTTP requests (#366).
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Total timeout for small JSON/text metadata requests (release check, SHA256SUMS).
+const HTTP_API_TIMEOUT: Duration = Duration::from_secs(15);
+/// Total timeout for streaming a release archive download (#366).
+const HTTP_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
+/// Maximum compressed release archive download size (128 MiB, #366).
+const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum uncompressed `valkyriessh` binary size extracted from an archive (256 MiB, #366).
+const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum checksum manifest size (256 KiB, #366).
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 /// Target triple this binary was built for (provided by `build.rs`).
 const BUILD_TARGET: &str = env!("BUILD_TARGET");
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // ---------------------------------------------------------------------------
 // Install method
@@ -180,59 +193,169 @@ async fn fetch_latest_tag() -> Result<String> {
 // Self-update
 // ---------------------------------------------------------------------------
 
-/// Downloads the release archive for [`BUILD_TARGET`], verifies its SHA-256
-/// against the platform-specific release checksum manifest, and replaces the running executable.
+/// Downloads the release archive for [`BUILD_TARGET`] into a bounded temporary
+/// file, verifies its SHA-256 against the platform-specific release checksum
+/// manifest, extracts the binary with an explicit uncompressed-size ceiling,
+/// and replaces the running executable (#366).
 ///
 /// Only valid when [`UpdateInfo::can_self_update`] is `true`.
 pub async fn perform_update(info: &UpdateInfo) -> Result<()> {
     let archive_name = format!("valkyriessh-{BUILD_TARGET}.tar.gz");
     let base = format!("https://github.com/{REPO}/releases/download/{}", info.tag);
-    let client = http_client()?;
+    let api_client = http_client_with_timeout(HTTP_API_TIMEOUT)?;
+    let download_client = http_client_with_timeout(HTTP_DOWNLOAD_TIMEOUT)?;
 
-    let archive = download_bytes(&client, &format!("{base}/{archive_name}"))
-        .await
-        .context("failed to download release archive")?;
+    let (archive_file, actual_sha256) = download_to_temp_file(
+        &download_client,
+        &format!("{base}/{archive_name}"),
+        &std::env::temp_dir(),
+        MAX_ARCHIVE_BYTES,
+    )
+    .await
+    .context("failed to download release archive")?;
+
     let checksum_manifest = checksum_manifest_for_target(BUILD_TARGET);
-    let sums = download_text(&client, &format!("{base}/{checksum_manifest}"))
-        .await
-        .with_context(|| format!("failed to download {checksum_manifest}"))?;
+    let sums = download_text_bounded(
+        &api_client,
+        &format!("{base}/{checksum_manifest}"),
+        MAX_MANIFEST_BYTES,
+    )
+    .await
+    .with_context(|| format!("failed to download {checksum_manifest}"))?;
 
-    verify_checksum(&archive, &sums, &archive_name)?;
+    verify_checksum_digest(&actual_sha256, &sums, &archive_name)?;
 
-    let binary = extract_binary(&archive).context("failed to extract binary from archive")?;
+    let file = std::fs::File::open(archive_file.path())
+        .with_context(|| format!("failed to reopen {}", archive_file.path().display()))?;
+    let binary = extract_binary_from_reader(file, MAX_BINARY_BYTES)
+        .context("failed to extract binary from archive")?;
+    drop(archive_file);
+
     install_binary(&binary).context("failed to replace the running executable")?;
     Ok(())
 }
 
-/// Builds the shared HTTP client. GitHub requires a `User-Agent` header.
+/// Builds the shared HTTP client for metadata API requests. GitHub requires a `User-Agent` header.
 fn http_client() -> Result<reqwest::Client> {
+    http_client_with_timeout(HTTP_API_TIMEOUT)
+}
+
+fn http_client_with_timeout(timeout: Duration) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(concat!("valkyriessh/", env!("CARGO_PKG_VERSION")))
-        .timeout(HTTP_TIMEOUT)
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(timeout)
         .build()
         .context("failed to build HTTP client")
 }
 
-async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
-    let bytes = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    Ok(bytes.to_vec())
+/// RAII guard for a temp file exclusively created by this updater invocation.
+/// Drops (removes) only the file it created, guaranteeing zero leftover temp files on error.
+struct TempFileGuard {
+    path: PathBuf,
 }
 
-async fn download_text(client: &reqwest::Client, url: &str) -> Result<String> {
-    let text = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    Ok(text)
+impl TempFileGuard {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn create_exclusive_temp_file(dir: &Path, prefix: &str) -> Result<(std::fs::File, TempFileGuard)> {
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!("{prefix}-{pid}-{seq}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((file, TempFileGuard { path: candidate })),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("could not create temp file {}", candidate.display())
+                });
+            }
+        }
+    }
+    anyhow::bail!("could not allocate unique temp file in {}", dir.display())
+}
+
+/// Streams a remote archive directly to an exclusively created temp file while
+/// enforcing `max_bytes` (both on declared `Content-Length` and actual streamed
+/// bytes) and computing its SHA-256 digest on the fly (#366).
+async fn download_to_temp_file(
+    client: &reqwest::Client,
+    url: &str,
+    temp_dir: &Path,
+    max_bytes: u64,
+) -> Result<(TempFileGuard, String)> {
+    let mut response = client.get(url).send().await?.error_for_status()?;
+    if let Some(len) = response.content_length() {
+        if len > max_bytes {
+            anyhow::bail!(
+                "download rejected: Content-Length {len} bytes exceeds limit of {max_bytes} bytes"
+            );
+        }
+    }
+
+    let (mut file, guard) = create_exclusive_temp_file(temp_dir, ".valkyriessh-archive")?;
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
+
+    while let Some(chunk) = response.chunk().await? {
+        total = total.saturating_add(chunk.len() as u64);
+        if total > max_bytes {
+            anyhow::bail!("download exceeded maximum size of {max_bytes} bytes");
+        }
+        file.write_all(&chunk).with_context(|| {
+            format!("failed writing archive chunk to {}", guard.path().display())
+        })?;
+        hasher.update(&chunk);
+    }
+    file.flush()
+        .with_context(|| format!("failed flushing {}", guard.path().display()))?;
+    drop(file);
+
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((guard, digest))
+}
+
+/// Streams a text response (such as `SHA256SUMS`) with a strict byte ceiling (#366).
+async fn download_text_bounded(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: u64,
+) -> Result<String> {
+    let mut response = client.get(url).send().await?.error_for_status()?;
+    if let Some(len) = response.content_length() {
+        if len > max_bytes {
+            anyhow::bail!(
+                "manifest rejected: Content-Length {len} bytes exceeds limit of {max_bytes} bytes"
+            );
+        }
+    }
+
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+            anyhow::bail!("manifest exceeded maximum size of {max_bytes} bytes");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).context("checksum manifest is not valid UTF-8")
 }
 
 /// Checksum manifest published by the workflow for this target.
@@ -244,8 +367,8 @@ fn checksum_manifest_for_target(target: &str) -> &'static str {
     }
 }
 
-/// Verifies `archive` bytes against the `SHA256SUMS` entry for `archive_name`.
-fn verify_checksum(archive: &[u8], sums: &str, archive_name: &str) -> Result<()> {
+/// Verifies a pre-computed lowercase hex SHA-256 digest against `SHA256SUMS`.
+fn verify_checksum_digest(actual_hex: &str, sums: &str, archive_name: &str) -> Result<()> {
     let expected = sums
         .lines()
         .find_map(|line| {
@@ -254,6 +377,15 @@ fn verify_checksum(archive: &[u8], sums: &str, archive_name: &str) -> Result<()>
         })
         .with_context(|| format!("no checksum entry for {archive_name}"))?;
 
+    if actual_hex != expected {
+        anyhow::bail!("checksum mismatch: expected {expected}, got {actual_hex}");
+    }
+    Ok(())
+}
+
+/// Verifies `archive` bytes against the `SHA256SUMS` entry for `archive_name`.
+#[cfg(test)]
+fn verify_checksum(archive: &[u8], sums: &str, archive_name: &str) -> Result<()> {
     let mut hasher = Sha256::new();
     hasher.update(archive);
     let actual: String = hasher
@@ -261,32 +393,45 @@ fn verify_checksum(archive: &[u8], sums: &str, archive_name: &str) -> Result<()>
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-
-    if actual != expected {
-        anyhow::bail!("checksum mismatch: expected {expected}, got {actual}");
-    }
-    Ok(())
+    verify_checksum_digest(&actual, sums, archive_name)
 }
 
-/// Extracts the `valkyriessh` binary from a gzip-compressed tar archive.
-fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
-    let mut tar = Archive::new(GzDecoder::new(archive));
+/// Extracts the `valkyriessh` binary from a gzip-compressed tar stream while
+/// enforcing an explicit uncompressed-size ceiling `max_bytes` (#366).
+fn extract_binary_from_reader<R: Read>(reader: R, max_bytes: u64) -> Result<Vec<u8>> {
+    let mut tar = Archive::new(GzDecoder::new(reader));
     for entry in tar.entries().context("invalid tar archive")? {
-        let mut entry = entry.context("invalid tar entry")?;
+        let entry = entry.context("invalid tar entry")?;
         let is_binary = entry
             .path()
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_os_string()))
             .is_some_and(|n| n == "valkyriessh");
         if is_binary {
+            if entry.size() > max_bytes {
+                anyhow::bail!(
+                    "extracted binary size {} bytes exceeds limit of {max_bytes} bytes",
+                    entry.size()
+                );
+            }
             let mut buf = Vec::new();
-            entry
+            let mut limited = entry.take(max_bytes.saturating_add(1));
+            limited
                 .read_to_end(&mut buf)
                 .context("failed to read binary")?;
+            if (buf.len() as u64) > max_bytes {
+                anyhow::bail!("extracted binary exceeded limit of {max_bytes} bytes");
+            }
             return Ok(buf);
         }
     }
     anyhow::bail!("archive does not contain the valkyriessh binary")
+}
+
+/// Extracts the `valkyriessh` binary from an in-memory gzip-compressed tar archive.
+#[cfg(test)]
+fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
+    extract_binary_from_reader(archive, MAX_BINARY_BYTES)
 }
 
 /// Writes `binary` to a temp file next to the current executable and
@@ -552,5 +697,124 @@ mod tests {
         );
         // Missing entry fails.
         assert!(verify_checksum(archive, &sums, "valkyriessh-missing.tar.gz").is_err());
+    }
+
+    async fn spawn_one_shot_http(raw_response: Vec<u8>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let _ = sock.write_all(&raw_response).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        format!("http://127.0.0.1:{port}/asset")
+    }
+
+    #[tokio::test]
+    async fn download_to_temp_file_rejects_oversized_with_and_without_content_length() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let client = http_client_with_timeout(Duration::from_secs(5)).expect("client");
+
+        // 1. Declared Content-Length exceeds limit
+        let body = vec![b'A'; 64];
+        let resp = [
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes(),
+            body,
+        ]
+        .concat();
+        let url = spawn_one_shot_http(resp).await;
+        let err = download_to_temp_file(&client, &url, dir.path(), 32)
+            .await
+            .err()
+            .expect("must reject oversized Content-Length");
+        assert!(err.to_string().contains("exceeds limit"), "{err}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        // 2. Chunked transfer encoding (no Content-Length) exceeds limit
+        let chunk_payload = "B".repeat(40);
+        let chunked = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            chunk_payload.len(),
+            chunk_payload
+        );
+        let url = spawn_one_shot_http(chunked.into_bytes()).await;
+        let err = download_to_temp_file(&client, &url, dir.path(), 32)
+            .await
+            .err()
+            .expect("must reject oversized chunked stream");
+        assert!(err.to_string().contains("exceeded maximum size"), "{err}");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "temp file must be cleaned up on oversized failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_text_bounded_rejects_oversized_manifest() {
+        let client = http_client_with_timeout(Duration::from_secs(5)).expect("client");
+        let payload = "x".repeat(128);
+        let chunked = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            payload.len(),
+            payload
+        );
+        let url = spawn_one_shot_http(chunked.into_bytes()).await;
+        let err = download_text_bounded(&client, &url, 64)
+            .await
+            .expect_err("oversized manifest must fail");
+        assert!(err.to_string().contains("exceeded maximum size"), "{err}");
+    }
+
+    #[test]
+    fn extract_binary_from_reader_rejects_oversized_uncompressed_entry() {
+        let big = vec![0x55u8; 2048];
+        let archive = make_targz(&[("valkyriessh", &big)]);
+        let err = extract_binary_from_reader(&archive[..], 1024)
+            .expect_err("oversized binary must be rejected");
+        assert!(err.to_string().contains("exceeds limit"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn normal_archive_streams_verifies_extracts_and_cleans_up_temp_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let client = http_client_with_timeout(Duration::from_secs(5)).expect("client");
+        let archive = make_targz(&[("valkyriessh", b"valid-binary-payload")]);
+
+        let resp = [
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                archive.len()
+            )
+            .into_bytes(),
+            archive.clone(),
+        ]
+        .concat();
+        let url = spawn_one_shot_http(resp).await;
+        let (guard, digest) = download_to_temp_file(&client, &url, dir.path(), MAX_ARCHIVE_BYTES)
+            .await
+            .expect("stream archive");
+
+        let sums = format!("{digest}  valkyriessh-test.tar.gz\n");
+        verify_checksum_digest(&digest, &sums, "valkyriessh-test.tar.gz")
+            .expect("checksum matches");
+
+        let file = std::fs::File::open(guard.path()).expect("reopen temp archive");
+        let extracted = extract_binary_from_reader(file, MAX_BINARY_BYTES).expect("extract");
+        assert_eq!(extracted, b"valid-binary-payload");
+
+        let temp_path = guard.path().to_path_buf();
+        drop(guard);
+        assert!(!temp_path.exists(), "temp file must be removed on drop");
     }
 }
