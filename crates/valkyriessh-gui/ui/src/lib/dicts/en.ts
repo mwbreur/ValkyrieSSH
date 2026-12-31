@@ -89,7 +89,7 @@ export const en = {
   'history.badge.unavailable.help': 'Local file could not be read or stat\u2019d (missing, moved, or a directory) — unverified, not necessarily a transfer failure.',
   'history.badge.failed.help': 'Transfer did not complete; see the error details on this row.',
   'history.checksum.help': 'Local SHA-256 recorded at completion — click Re-check to detect local changes.',
-  'history.integrity.legend': 'Verified = local file readable at completion · Unavailable = local file missing/unreadable (not a failure)',
+  'history.integrity.legend': 'Local checks only — hover any badge for details',
   'history.recheck': 'Re-check',
   'history.verdict.match': 'Unchanged',
   'history.verdict.mismatch': 'Changed',

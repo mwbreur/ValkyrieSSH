@@ -87,7 +87,7 @@ export const zhCN: Partial<Record<MessageKey, string>> = {
   'history.badge.unavailable.help': '无法读取本地文件（已移动、删除或为目录）— 属于未验证，不代表传输失败。',
   'history.badge.failed.help': '传输未完成；请查看该行的错误详情。',
   'history.checksum.help': '传输完成时记录的本地 SHA-256 — 点击重新校验以检测本地文件是否被修改。',
-  'history.integrity.legend': '已验证 = 完成时本地文件可读 · 不可用 = 本地文件缺失或不可读（非失败）',
+  'history.integrity.legend': '仅本地检查 — 悬停任意标签查看说明',
   'history.recheck': '重新校验',
   'history.verdict.match': '未变化',
   'history.verdict.mismatch': '已变化',
