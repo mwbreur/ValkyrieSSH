@@ -471,13 +471,15 @@ mod tests {
         assert!(!on_disk_after
             .windows(master.len())
             .any(|w| w == master.as_bytes()));
-        assert!(!on_disk_after.windows(KEY_LEN).any(|w| w == derived));
+        assert!(!on_disk_after
+            .windows(KEY_LEN)
+            .any(|w| w == derived.as_slice()));
 
         // Wrapped material: no plaintext master password or derived key inside.
         assert!(!wrapped
             .windows(master.len())
             .any(|w| w == master.as_bytes()));
-        assert!(!wrapped.windows(KEY_LEN).any(|w| w == derived));
+        assert!(!wrapped.windows(KEY_LEN).any(|w| w == derived.as_slice()));
 
         // FileVault behaviour is untouched by the layer (recovery path intact).
         let mut reopened = FileVault::load(&vault_path).expect("reload");
