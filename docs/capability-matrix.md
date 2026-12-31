@@ -76,7 +76,8 @@ were closed after being squash-merged into main, so their content is on `main` b
 | Android local-network permission lifecycle | shipped-and-verified (Android 17 device + unit tests) | `PermissionPolicy` unit tests in CI + POCO F9 Ultra Android 17 physical-device Row 10 **PASS** in [android-device-qualification.md](android-device-qualification.md) |
 | Android physical-device qualification checklist | shipped (doc) — evidence pending | [android-device-qualification.md](android-device-qualification.md); physical-device execution and evidence tracked in #329 |
 | macOS artifact completeness (.dmg assets) | shipped-but-unverified | CHANGELOG 2.9.5: macOS leg attaches `.dmg` when it completes but is not a gating check since #192 (CI 2.9.1 entry) |
-| Reproducible release checks / build provenance / SBOM | not supported | No artifact on `main`; Enterprise-Roadmap cross-cutting #236 only |
+| Release SBOM (CycloneDX 1.5) & SLSA build provenance | shipped-and-verified | `scripts/generate-sbom.py` (CI validated), `.github/workflows/release.yml` (`actions/attest-build-provenance`), [supply-chain.md](supply-chain.md) (#371) |
+| Reproducible binary builds | not supported | Not claimed; builds use pinned lockfiles and signed GitHub provenance attestations instead |
 
 ## Documentation
 
