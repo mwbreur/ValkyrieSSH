@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flate2::read::GzDecoder;
 use semver::Version;
 use sha2::{Digest, Sha256};
@@ -139,18 +140,28 @@ impl UpdateInfo {
 /// callers decide how (and whether) to report it.
 pub async fn check() -> Result<Option<UpdateInfo>> {
     let current = env!("CARGO_PKG_VERSION");
-    let tag = fetch_latest_tag().await?;
-    let latest = tag.trim_start_matches('v').to_string();
-
-    if !is_newer(&latest, current) {
-        return Ok(None);
-    }
+    let release = fetch_latest_release().await?;
+    let validated = match validate_release_metadata(
+        current,
+        None,
+        &release,
+        Utc::now(),
+        UpdatePolicy::default(),
+    ) {
+        Ok(ver) => ver,
+        Err(
+            UpdateRejection::DowngradeOrReplay { .. } | UpdateRejection::NotStableRelease { .. },
+        ) => {
+            return Ok(None);
+        }
+        Err(err) => return Err(err.into()),
+    };
 
     let method = InstallMethod::detect();
     Ok(Some(UpdateInfo {
         current: current.to_string(),
-        latest,
-        tag,
+        latest: validated.to_string(),
+        tag: release.tag_name,
         method,
         can_self_update: method == InstallMethod::Manual
             && cfg!(any(target_os = "linux", target_os = "macos"))
@@ -167,14 +178,124 @@ fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-/// Minimal subset of the GitHub release JSON payload.
-#[derive(serde::Deserialize)]
-struct GithubRelease {
-    tag_name: String,
+/// Maximum allowed future clock skew on release `published_at` timestamps (24h, #372).
+const MAX_FUTURE_SKEW_SECS: i64 = 24 * 60 * 60;
+
+/// Typed rejection reasons returned by [`validate_release_metadata`] (#372).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UpdateRejection {
+    #[error("release tag '{tag}' is not a valid semver version")]
+    InvalidVersion { tag: String },
+    #[error("release '{tag}' is a draft or prerelease and is not eligible on the stable channel")]
+    NotStableRelease { tag: String },
+    #[error("refusing downgrade or replay: candidate {candidate} is not newer than floor {floor}")]
+    DowngradeOrReplay { candidate: String, floor: String },
+    #[error("release metadata timestamp '{timestamp}' is invalid")]
+    MalformedTimestamp { timestamp: String },
+    #[error("release metadata timestamp is too far in the future (clock skew > 24h)")]
+    FutureTimestamp,
+    #[error("release metadata is stale (published more than {max_age_days} days ago)")]
+    StaleMetadata { max_age_days: i64 },
 }
 
-/// Fetches the `tag_name` of the latest (non-prerelease) GitHub release.
-async fn fetch_latest_tag() -> Result<String> {
+/// Policy bounds for validating release metadata freshness and ordering (#372).
+#[derive(Debug, Clone, Copy)]
+pub struct UpdatePolicy {
+    /// Maximum allowed age of `published_at` relative to `now_utc`. `None` disables
+    /// the staleness ceiling (default for stable GitHub Releases where a release may
+    /// legitimately remain the latest for months without being stale).
+    pub max_age_days: Option<i64>,
+    /// Maximum tolerated future clock skew in seconds.
+    pub max_future_skew_secs: i64,
+}
+
+impl Default for UpdatePolicy {
+    fn default() -> Self {
+        Self {
+            max_age_days: None,
+            max_future_skew_secs: MAX_FUTURE_SKEW_SECS,
+        }
+    }
+}
+
+/// Minimal subset of the GitHub release JSON payload (#372).
+#[derive(Debug, Clone, serde::Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    published_at: Option<String>,
+}
+
+/// Validates release metadata against strict monotonic upgrade rules (no
+/// downgrades or same-version replays), stable-channel eligibility, and
+/// timestamp sanity/freshness (#372).
+fn validate_release_metadata(
+    current: &str,
+    high_water_mark: Option<&str>,
+    release: &GithubRelease,
+    now_utc: DateTime<Utc>,
+    policy: UpdatePolicy,
+) -> std::result::Result<Version, UpdateRejection> {
+    if release.draft || release.prerelease {
+        return Err(UpdateRejection::NotStableRelease {
+            tag: release.tag_name.clone(),
+        });
+    }
+
+    let latest_str = release.tag_name.trim().trim_start_matches('v');
+    let candidate = Version::parse(latest_str).map_err(|_| UpdateRejection::InvalidVersion {
+        tag: release.tag_name.clone(),
+    })?;
+    let current_ver = Version::parse(current).map_err(|_| UpdateRejection::InvalidVersion {
+        tag: current.to_string(),
+    })?;
+
+    // Compute strict monotonic floor: max(current, high_water_mark).
+    let mut floor = current_ver;
+    if let Some(hwm) = high_water_mark {
+        if let Ok(hwm_ver) = Version::parse(hwm.trim().trim_start_matches('v')) {
+            if hwm_ver > floor {
+                floor = hwm_ver;
+            }
+        }
+    }
+
+    if candidate <= floor {
+        return Err(UpdateRejection::DowngradeOrReplay {
+            candidate: candidate.to_string(),
+            floor: floor.to_string(),
+        });
+    }
+
+    if let Some(ts) = release.published_at.as_deref() {
+        let published = DateTime::parse_from_rfc3339(ts)
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|_| UpdateRejection::MalformedTimestamp {
+                timestamp: ts.to_string(),
+            })?;
+        let skew_limit = now_utc + ChronoDuration::seconds(policy.max_future_skew_secs);
+        if published > skew_limit {
+            return Err(UpdateRejection::FutureTimestamp);
+        }
+        if let Some(max_days) = policy.max_age_days {
+            let oldest_allowed = now_utc - ChronoDuration::days(max_days);
+            if published < oldest_allowed {
+                return Err(UpdateRejection::StaleMetadata {
+                    max_age_days: max_days,
+                });
+            }
+        }
+    }
+
+    Ok(candidate)
+}
+
+/// Fetches the latest (non-prerelease) GitHub release metadata.
+async fn fetch_latest_release() -> Result<GithubRelease> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let release: GithubRelease = http_client()?
         .get(&url)
@@ -186,7 +307,7 @@ async fn fetch_latest_tag() -> Result<String> {
         .json()
         .await
         .context("failed to decode release JSON")?;
-    Ok(release.tag_name)
+    Ok(release)
 }
 
 // ---------------------------------------------------------------------------
@@ -200,6 +321,16 @@ async fn fetch_latest_tag() -> Result<String> {
 ///
 /// Only valid when [`UpdateInfo::can_self_update`] is `true`.
 pub async fn perform_update(info: &UpdateInfo) -> Result<()> {
+    // Enforce strict monotonic upgrade before touching the network (#372):
+    // automatic in-app downgrades and same-version replays are never allowed.
+    if !is_newer(&info.latest, &info.current) {
+        anyhow::bail!(
+            "refusing non-upgrade update request: target {} is not newer than current {}",
+            info.latest,
+            info.current
+        );
+    }
+
     let archive_name = format!("valkyriessh-{BUILD_TARGET}.tar.gz");
     let base = format!("https://github.com/{REPO}/releases/download/{}", info.tag);
     let api_client = http_client_with_timeout(HTTP_API_TIMEOUT)?;
@@ -816,5 +947,118 @@ mod tests {
         let temp_path = guard.path().to_path_buf();
         drop(guard);
         assert!(!temp_path.exists(), "temp file must be removed on drop");
+    }
+
+    #[test]
+    fn release_metadata_policy_rejects_downgrade_replay_prerelease_stale_and_skew() {
+        let now = DateTime::parse_from_rfc3339("2026-12-30T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let strict_policy = UpdatePolicy {
+            max_age_days: Some(30),
+            max_future_skew_secs: MAX_FUTURE_SKEW_SECS,
+        };
+
+        // Valid strict upgrade within freshness window.
+        let valid = GithubRelease {
+            tag_name: "v2.10.0".to_string(),
+            draft: false,
+            prerelease: false,
+            published_at: Some("2026-12-29T12:00:00Z".to_string()),
+        };
+        assert_eq!(
+            validate_release_metadata("2.9.10", None, &valid, now, strict_policy).unwrap(),
+            Version::parse("2.10.0").unwrap()
+        );
+
+        // Downgrade rejected.
+        let downgrade = GithubRelease {
+            tag_name: "v2.9.0".to_string(),
+            ..valid.clone()
+        };
+        assert!(matches!(
+            validate_release_metadata("2.9.10", None, &downgrade, now, strict_policy),
+            Err(UpdateRejection::DowngradeOrReplay { .. })
+        ));
+
+        // Same-version replay rejected.
+        let replay = GithubRelease {
+            tag_name: "v2.9.10".to_string(),
+            ..valid.clone()
+        };
+        assert!(matches!(
+            validate_release_metadata("2.9.10", None, &replay, now, strict_policy),
+            Err(UpdateRejection::DowngradeOrReplay { .. })
+        ));
+
+        // Replay below high-water mark rejected even if > current.
+        assert!(matches!(
+            validate_release_metadata("2.9.10", Some("2.10.0"), &valid, now, strict_policy),
+            Err(UpdateRejection::DowngradeOrReplay { .. })
+        ));
+
+        // Prerelease and draft rejected on stable channel.
+        let prerelease = GithubRelease {
+            prerelease: true,
+            ..valid.clone()
+        };
+        assert!(matches!(
+            validate_release_metadata("2.9.10", None, &prerelease, now, strict_policy),
+            Err(UpdateRejection::NotStableRelease { .. })
+        ));
+
+        // Stale metadata rejected when max_age_days is set.
+        let stale = GithubRelease {
+            published_at: Some("2026-01-01T00:00:00Z".to_string()),
+            ..valid.clone()
+        };
+        assert!(matches!(
+            validate_release_metadata("2.9.10", None, &stale, now, strict_policy),
+            Err(UpdateRejection::StaleMetadata { max_age_days: 30 })
+        ));
+
+        // Future timestamp beyond 24h clock-skew tolerance rejected.
+        let future = GithubRelease {
+            published_at: Some("2027-01-05T00:00:00Z".to_string()),
+            ..valid.clone()
+        };
+        assert!(matches!(
+            validate_release_metadata("2.9.10", None, &future, now, strict_policy),
+            Err(UpdateRejection::FutureTimestamp)
+        ));
+
+        // Slight clock skew (+2h) tolerated.
+        let slight_skew = GithubRelease {
+            published_at: Some("2026-12-30T14:00:00Z".to_string()),
+            ..valid.clone()
+        };
+        assert!(
+            validate_release_metadata("2.9.10", None, &slight_skew, now, strict_policy).is_ok()
+        );
+
+        // Malformed timestamp rejected.
+        let bad_ts = GithubRelease {
+            published_at: Some("not-a-timestamp".to_string()),
+            ..valid
+        };
+        assert!(matches!(
+            validate_release_metadata("2.9.10", None, &bad_ts, now, strict_policy),
+            Err(UpdateRejection::MalformedTimestamp { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn perform_update_refuses_downgrade_before_network() {
+        let info = UpdateInfo {
+            current: "2.9.10".to_string(),
+            latest: "2.9.0".to_string(),
+            tag: "v2.9.0".to_string(),
+            method: InstallMethod::Manual,
+            can_self_update: true,
+        };
+        let err = perform_update(&info)
+            .await
+            .expect_err("downgrade must be refused before any network request");
+        assert!(err.to_string().contains("refusing non-upgrade"), "{err}");
     }
 }
