@@ -25,7 +25,8 @@ const DEFAULTS = {
   groupByGroup: false,
   pinFavourites: false,
   maintenanceOnly: false,
-  hiddenHosts: []
+  hiddenHosts: [],
+  savedFilters: []
 };
 
 describe('dashboard view prefs', () => {
@@ -130,7 +131,8 @@ describe('dashboard view prefs', () => {
       groupByGroup: false,
       pinFavourites: false,
       maintenanceOnly: false,
-      hiddenHosts: []
+      hiddenHosts: [],
+      savedFilters: []
     };
     expect(JSON.parse(localStorage.getItem(LOCAL_KEY) ?? '{}')).toEqual(saved);
     const reloaded = await fresh();
@@ -164,7 +166,8 @@ describe('dashboard view prefs', () => {
       groupByGroup: false,
       pinFavourites: false,
       maintenanceOnly: false,
-      hiddenHosts: []
+      hiddenHosts: [],
+      savedFilters: []
     };
     backend.get.mockResolvedValue(saved);
     const view = await fresh();
@@ -192,5 +195,63 @@ describe('dashboard view prefs', () => {
     const view = await fresh();
     await view.hydrate();
     expect(get(view)).toEqual({ ...DEFAULTS, collapsed: ['db'], tagFilter: ['db'] });
+  });
+
+  it('saves, applies, updates, deletes, and resets saved host filter presets (#370)', async () => {
+    const view = await fresh();
+    view.toggleTag('prod');
+    view.toggleOnlineOnly();
+    const created = view.saveFilter('  Prod Online  ');
+    expect(created).not.toBeNull();
+    expect(created?.name).toBe('Prod Online');
+    expect(get(view).savedFilters).toHaveLength(1);
+
+    // Blank names are ignored.
+    expect(view.saveFilter('   ')).toBeNull();
+
+    // Reset clears active filters without deleting saved presets.
+    view.resetFilters();
+    expect(get(view).tagFilter).toEqual([]);
+    expect(get(view).onlineOnly).toBe(false);
+    expect(get(view).savedFilters).toHaveLength(1);
+
+    // Applying the saved preset restores its exact filter flags.
+    view.applyFilter(created!.id);
+    expect(get(view).tagFilter).toEqual(['prod']);
+    expect(get(view).onlineOnly).toBe(true);
+
+    // Saving under the same name (case-insensitively) updates in place.
+    view.toggleFavouritesOnly();
+    const updated = view.saveFilter('prod online');
+    expect(updated?.id).toBe(created?.id);
+    expect(get(view).savedFilters).toHaveLength(1);
+    expect(get(view).savedFilters[0].favouritesOnly).toBe(true);
+
+    // Deleting removes the preset.
+    view.deleteFilter(created!.id);
+    expect(get(view).savedFilters).toEqual([]);
+  });
+
+  it('drops malformed savedFilters entries during hydrate (#370)', async () => {
+    backend.get.mockResolvedValue({
+      savedFilters: [
+        { id: 'ok', name: 'Valid', tagFilter: ['web', 42], onlineOnly: true },
+        { id: '', name: 'NoId' },
+        { id: 'ok', name: 'DuplicateId' },
+        'not-an-object'
+      ]
+    });
+    const view = await fresh();
+    await view.hydrate();
+    expect(get(view).savedFilters).toEqual([
+      {
+        id: 'ok',
+        name: 'Valid',
+        tagFilter: ['web'],
+        onlineOnly: true,
+        favouritesOnly: false,
+        maintenanceOnly: false
+      }
+    ]);
   });
 });

@@ -252,6 +252,43 @@
       hiddenCount > 0
   );
 
+  // Saved host filter presets (issue 370): users can save the active filter combination
+  // (tags + online/favourites/maintenance flags) and re-apply it in one click.
+  let savingFilter = $state(false);
+  let filterPresetName = $state('');
+  const hasActiveHostFilter = $derived(
+    selectedTags.size > 0 ||
+      $dashboardView.onlineOnly ||
+      $dashboardView.favouritesOnly ||
+      $dashboardView.maintenanceOnly
+  );
+
+  function presetMatchesCurrent(preset: {
+    tagFilter: string[];
+    onlineOnly: boolean;
+    favouritesOnly: boolean;
+    maintenanceOnly: boolean;
+  }): boolean {
+    if (
+      preset.onlineOnly !== $dashboardView.onlineOnly ||
+      preset.favouritesOnly !== $dashboardView.favouritesOnly ||
+      preset.maintenanceOnly !== $dashboardView.maintenanceOnly
+    ) {
+      return false;
+    }
+    const a = [...$dashboardView.tagFilter].sort();
+    const b = [...preset.tagFilter].sort();
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  }
+
+  function submitSavedFilter(): void {
+    const saved = dashboardView.saveFilter(filterPresetName);
+    if (saved) {
+      filterPresetName = '';
+      savingFilter = false;
+    }
+  }
+
   const SORTS: { id: CardSort; label: string }[] = [
     { id: 'custom', label: 'Custom' },
     { id: 'name', label: 'Name' },
@@ -918,6 +955,106 @@
     </div>
   {/if}
 
+  {#if $dashboardView.savedFilters.length > 0 || hasActiveHostFilter}
+    <div
+      class="mb-4 flex min-w-0 flex-wrap items-center gap-1.5 max-sm:mb-3"
+      role="group"
+      aria-label="Saved host filters"
+    >
+      {#if $dashboardView.savedFilters.length > 0}
+        <span class="text-xs text-muted">Saved filters:</span>
+      {/if}
+      {#each $dashboardView.savedFilters as preset (preset.id)}
+        {@const active = presetMatchesCurrent(preset)}
+        <span
+          class="inline-flex max-w-full items-center rounded-full border text-xs font-medium transition {active
+            ? 'border-accent bg-accent text-accent-fg'
+            : 'border-default text-muted hover:border-strong hover:bg-surface-inset hover:text-fg'}"
+        >
+          <button
+            type="button"
+            class="max-w-[12rem] truncate rounded-l-full px-2.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            aria-pressed={active}
+            aria-label={`Apply saved filter ${preset.name}`}
+            title={`Apply saved filter ${preset.name}`}
+            onclick={() => dashboardView.applyFilter(preset.id)}
+          >
+            {preset.name}
+          </button>
+          <button
+            type="button"
+            class="rounded-r-full pr-2 pl-1 py-1 opacity-75 transition hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            aria-label={`Delete saved filter ${preset.name}`}
+            title={`Delete saved filter ${preset.name}`}
+            onclick={() => dashboardView.deleteFilter(preset.id)}
+          >
+            ×
+          </button>
+        </span>
+      {/each}
+
+      {#if hasActiveHostFilter}
+        {#if savingFilter}
+          <form
+            class="inline-flex items-center gap-1"
+            onsubmit={(e) => {
+              e.preventDefault();
+              submitSavedFilter();
+            }}
+          >
+            <input
+              type="text"
+              bind:value={filterPresetName}
+              placeholder="Filter name…"
+              aria-label="Saved filter name"
+              class="h-7 w-36 rounded-full border border-default bg-surface px-2.5 text-xs text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              onkeydown={(e) => {
+                if (e.key === 'Escape') {
+                  savingFilter = false;
+                  filterPresetName = '';
+                }
+              }}
+            />
+            <button
+              type="submit"
+              disabled={filterPresetName.trim() === ''}
+              class="rounded-full border border-accent bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg disabled:opacity-50"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              class="rounded-full px-2 py-1 text-xs text-muted hover:text-fg"
+              onclick={() => {
+                savingFilter = false;
+                filterPresetName = '';
+              }}
+            >
+              Cancel
+            </button>
+          </form>
+        {:else}
+          <button
+            type="button"
+            class="rounded-full border border-dashed border-default px-2.5 py-1 text-xs text-muted transition hover:border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            aria-label="Save current host filter"
+            onclick={() => (savingFilter = true)}
+          >
+            + Save filter
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="rounded-full px-2 py-1 text-xs text-muted transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          aria-label="Reset all host filters"
+          onclick={() => dashboardView.resetFilters()}
+        >
+          Reset filters
+        </button>
+      {/if}
+    </div>
+  {/if}
+
   {#if $recentHosts.length > 0}
     <div
       class="mb-4 flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-default bg-surface px-2 py-1.5 max-sm:mb-3"
@@ -969,6 +1106,18 @@
           No hosts match the current filters.
         {/if}
       </p>
+      {#if hasActiveHostFilter || query.trim() !== ''}
+        <button
+          type="button"
+          class="{pill} mt-2"
+          onclick={() => {
+            query = '';
+            dashboardView.resetFilters();
+          }}
+        >
+          Reset filters
+        </button>
+      {/if}
     </div>
   {:else if sections.length > 0}
     <div class="flex flex-col gap-6">

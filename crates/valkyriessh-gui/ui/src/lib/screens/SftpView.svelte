@@ -793,6 +793,12 @@ async function preview(side: PaneSide, entry: FileEntryDto): Promise<void> {
     return tr('history.badge.unavailable');
   }
 
+  function integrityHelp(badge: IntegrityBadge): string {
+    if (badge === 'verified') return tr('history.badge.verified.help');
+    if (badge === 'failed') return tr('history.badge.failed.help');
+    return tr('history.badge.unavailable.help');
+  }
+
   function integrityClass(badge: IntegrityBadge): string {
     if (badge === 'verified') return 'text-status-ok';
     if (badge === 'failed') return 'text-status-crit';
@@ -2033,7 +2039,10 @@ async function uploadExternalEdit(): Promise<void> {
       class="shrink-0 border-t border-default px-4 py-2 max-sm:px-2 max-[320px]:px-1"
       aria-label={tr('history.title')}
     >
-      <div class="min-w-0 truncate text-xs font-medium text-muted">{tr('history.title')}</div>
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <div class="min-w-0 truncate text-xs font-medium text-muted">{tr('history.title')}</div>
+        <div class="text-[11px] text-faint max-sm:hidden">{tr('history.integrity.legend')}</div>
+      </div>
 
       {#if historyRows.length === 0}
         <div class="mt-1 text-xs text-faint">{tr('history.empty')}</div>
@@ -2057,12 +2066,15 @@ async function uploadExternalEdit(): Promise<void> {
               <span
                 class={`shrink-0 rounded-full border border-current px-1.5 py-0.5 text-[10px] font-medium ${integrityClass(badge)}`}
                 aria-label={`${integrityLabel(badge)} — ${item.label}`}
-                title={integrityLabel(badge)}
+                title={integrityHelp(badge)}
               >
                 {integrityLabel(badge)}
               </span>
               {#if item.checksum}
-                <span class="shrink-0 font-mono text-faint max-lg:hidden" title={`sha256 ${item.checksum}`}>
+                <span
+                  class="shrink-0 font-mono text-faint max-lg:hidden"
+                  title={`sha256 ${item.checksum} — ${tr('history.checksum.help')}`}
+                >
                   sha256 {checksumDigest(item.checksum)}
                 </span>
               {/if}
