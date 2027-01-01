@@ -50,7 +50,7 @@ The script detects your OS and architecture and installs the latest desktop buil
 | Windows x86_64 | `ValkyrieSSH-x86_64-setup.exe` |
 | Android arm64-v8a | `Valkyriessh.<version>.apk` (V2-signed experimental sideload build, Android 17+ Local Network prompt included) |
 
-No account, no login screen, no telemetry. The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\\.ssh\\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` / `DynamicForward` tunnels included.
+No account, no login screen, no telemetry. The one network call the app makes on its own is an update check against GitHub Releases on startup (it sends no usage data; turn it off under **Settings → Updates** or with `check_on_startup = false` in the `[update]` config section). The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\\.ssh\\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` / `DynamicForward` tunnels included.
 
 ### Package managers
 
