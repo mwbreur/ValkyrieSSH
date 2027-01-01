@@ -29,7 +29,10 @@ while IFS= read -r path; do
     fi
   done
 
+  # Placeholder templates (.env.example and friends) carry no secrets and are
+  # meant to be committed; every other .env file is forbidden.
   case $base in
+    .env.example | .env.sample | .env.template) ;;
     .env | .env.*) violations+=("environment file: $path") ;;
   esac
 
