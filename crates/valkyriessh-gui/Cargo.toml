@@ -81,7 +81,7 @@ libc = "0.2"
 # The session bus: its address, read the way the single-instance plugin will (it panics
 # on one it cannot parse), and whether a StatusNotifier tray is running. Already built
 # for that plugin.
-zbus = "5"
+zbus = "6"
 # Whether an X server runs an XEmbed tray; loaded at runtime, like tao loads it.
 x11-dl = "2"
 # Whether the window is native Wayland, which never reports being minimized.
