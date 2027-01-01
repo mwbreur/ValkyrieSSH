@@ -46,8 +46,9 @@ use crate::ssh::password::{self, AskPassword, Method, NoAnswer, Prompt};
 /// terminal).
 ///
 /// Verifies the server's host key against `~/.ssh/known_hosts` (see
-/// [`known_hosts`]). Unknown hosts are recorded on first connection (trust on
-/// first use); changed keys are rejected.
+/// [`known_hosts`]). Unknown keys pause for explicit user confirmation
+/// (Trust & Save / Trust Once / Cancel, failing closed with no prompter);
+/// changed keys are rejected.
 pub(crate) struct KnownHostsHandler {
     /// Hostname used for known_hosts lookup.
     host: String,
