@@ -11,7 +11,7 @@
 %global crate valkyriessh-gui
 
 Name:           valkyriessh
-Version:        2.9.8
+Version:        2.9.11
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
 
@@ -103,6 +103,21 @@ EOF
 %{_datadir}/applications/valkyriessh.desktop
 
 %changelog
+
+* Thu Dec 31 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.11-1
+- Release v2.9.11: vault memory zeroization (#367), updater bounds and downgrade protection (#366, #372), Windows handle-relative SFTP traversal (#354), release SBOMs and build provenance (#371), SSH interoperability and workload qualification suites (#368, #369).
+
+* Sun Dec 27 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.10-1
+- Release v2.9.10: Android background session keep-alive foreground service; SSH keepalive tolerance raised to 90s.
+
+* Sun Dec 27 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.9-1
+- Release v2.9.9: clean-room internal Ops Agent with approval-gated actions; system-tray AI Assistant shortcut; cloud-sync settings UI fixes.
+
+* Fri Dec 25 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.8-1
+- Release v2.9.8: Valkyrie Cloud zero-knowledge sync backend; in-app Licenses & Notices with Apache-2.0 NOTICE; branding cleanup.
+
+* Fri Dec 25 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.7-1
+- Release v2.9.7: mobile terminal scaling and pinch-to-zoom (#337); release coherence check (#340, #344); SFTP resume integrity and cross-process ledger locking hardening.
 
 * Fri Dec 25 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.6-1
 - Release v2.9.6: opt-in session restore (#305), host groups & favorites (#307), maintenance mode (#304), durable transfer history/resume ledger/SHA-256 tier (#293), fleet exports & saved terminal profiles (#296), Android 17 local-network permission lifecycle (#286-#288).
