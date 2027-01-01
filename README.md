@@ -6,7 +6,9 @@
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
 
-> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager featuring **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **Docker/Podman & systemd/journal management**, **SFTP transfer queue & recursive hash-verified directory sync**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **an encrypted credential vault**, **optional end-to-end encrypted cloud config sync (Local / WebDAV / Valkyrie Cloud)**, **local & dynamic (SOCKS5) port forwarding**, **multi-address failover**, **portable mode**, **i18n (EN / 中文)**, an **opt-in AI troubleshooting assistant with secret redaction**, **OSC 52 clipboard support**, **mobile portrait terminal scaling & pinch-to-zoom**, and cross-platform Windows/Linux/macOS/Android builds.
+> **ValkyrieSSH** is a free, open-source (Apache-2.0) SSH client and server manager for Windows, Linux, macOS and Android — a native Rust + Tauri desktop app plus a terminal (TUI) version, with no account and no telemetry.
+>
+> Add a server once and it becomes a live dashboard card (CPU, RAM, disk, NVIDIA GPU/VRAM, Docker/Podman, systemd). One click opens a split-pane terminal or a two-panel SFTP browser; snippets, port forwarding, an encrypted credential vault and production safeguards are built in. Optional end-to-end encrypted config sync (local folder, WebDAV or Valkyrie Cloud) and an opt-in, approval-gated AI troubleshooting assistant are there if you want them — everything else works fully offline.
 
 <img src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard" width="900">
 
@@ -51,6 +53,26 @@ The script detects your OS and architecture and installs the latest desktop buil
 | Android arm64-v8a | `Valkyriessh.<version>.apk` (V2-signed experimental sideload build, Android 17+ Local Network prompt included) |
 
 No account, no login screen, no telemetry. The one network call the app makes on its own is an update check against GitHub Releases on startup (it sends no usage data; turn it off under **Settings → Updates** or with `check_on_startup = false` in the `[update]` config section). The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\\.ssh\\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` / `DynamicForward` tunnels included.
+
+### First launch
+
+1. **Open the app.** Hosts from your existing SSH config appear on the dashboard automatically; nothing in that file is ever written back.
+2. **No SSH config yet?** Use **Add Host** on the dashboard (hostname/IP, port, username, key or vault-stored password), or press `a` in the TUI.
+3. **Connect.** On first contact with a host you are shown its SSH host-key fingerprint — compare it with a trusted source, then choose **Trust & Save**, **Trust Once**, or **Cancel**. A changed host key is always a hard failure.
+
+Step-by-step version: [Getting started](docs/wiki/Getting-Started.md).
+
+### Verify your download
+
+Every release publishes SHA-256 checksums, a CycloneDX SBOM and GitHub build-provenance attestations — see [Release SBOMs & verifiable build provenance](docs/supply-chain.md) for the exact commands. In short:
+
+- **Linux / Windows:** download `SHA256SUMS` from the same release and check your file against it (`sha256sum -c SHA256SUMS --ignore-missing` on Linux; `Get-FileHash .\ValkyrieSSH-x86_64-setup.exe -Algorithm SHA256` in PowerShell on Windows).
+- **macOS:** the DMGs are covered by the separate `SHA256SUMS-macos` manifest; the install script verifies it for you and refuses to install an unverified download.
+- **Provenance (optional):** `gh attestation verify <file> --repo mwbreur/ValkyrieSSH` proves the file was built by this repo's release workflow from the tagged commit.
+
+**Windows SmartScreen note:** the Windows installer is not Authenticode code-signed — paid signing certificates and store fees are outside this free project's zero budget (donations via the Support section below may change that one day; free signing routes are tracked in issue #403), so SmartScreen may show "Windows protected your PC" on first run. That warning alone does not mean the file is malicious — but only continue (**More info → Run anyway**) if you downloaded it from the official [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest) page *and* its SHA-256 matches `SHA256SUMS`. If either check fails, delete the file and re-download.
+
+**Android note:** the APK is an experimental, V2-signed sideload build (not a Play Store release), so Android will ask you to allow installs from your browser/file manager. Read the [Android guide](docs/wiki/Android.md) first, including the current physical-device qualification limits.
 
 ### Package managers
 
@@ -278,6 +300,10 @@ crates/valkyriessh-core   engine, frontend agnostic
 crates/valkyriessh        TUI application (binary: valkyriessh)
 crates/valkyriessh-gui    Tauri desktop application
 ```
+
+## Support
+
+ValkyrieSSH is free and open source. If it saves you time and you'd like to chip in, you can [donate via PayPal](https://paypal.me/MichielBreur) — entirely optional, and separate from the optional Valkyrie Cloud sync service.
 
 ## License
 

@@ -264,5 +264,10 @@ Please open a GitHub Issue with:
 - Expected behaviour vs. actual behaviour
 - Relevant log output (run with `--verbose 2>valkyriessh.log` and attach the log)
 
-For security issues, please **do not** open a public issue.  Email the
-maintainers directly.
+For security issues, please **do not** open a public issue.  Follow
+[SECURITY.md](SECURITY.md) and report privately through GitHub's
+**Report a vulnerability** flow.
+
+Before attaching logs or screenshots to any issue, redact real hostnames,
+IP addresses, usernames and anything secret.  Never attach your vault file,
+`hosts.toml`, or private keys.
