@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability (private)
+    url: https://github.com/mwbreur/ValkyrieSSH/security/policy
+    about: Please report security problems privately — see SECURITY.md. Do not open a public issue.
+  - name: Questions and ideas (Discussions)
+    url: https://github.com/mwbreur/ValkyrieSSH/discussions
+    about: Usage questions and open-ended ideas fit Discussions better than issues.
