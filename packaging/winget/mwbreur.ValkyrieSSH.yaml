@@ -11,7 +11,8 @@
 #     `ValkyrieSSH-x86_64-setup.exe`, and install.sh consumes the same asset.
 #   - InstallerSha256 comes from the release's SHA256SUMS file; the refresh
 #     script fills it automatically. See packaging/winget/README.md for the
-#     winget-pkgs submission steps (the actual PR is still pending).
+#     winget-pkgs submission steps (first accepted upstream at v2.9.10 via
+#     microsoft/winget-pkgs#507304; each new release needs a version-folder PR).
 PackageIdentifier: mwbreur.ValkyrieSSH
 PackageVersion: 2.9.10
 PackageName: ValkyrieSSH
