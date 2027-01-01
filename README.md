@@ -54,7 +54,7 @@ No account, no login screen, no telemetry. The app opens with an empty dashboard
 
 ### Package managers
 
-- **Windows (winget, #64):** installer manifest in `packaging/winget/mwbreur.ValkyrieSSH.yaml`. The current manifest is refreshed for v2.9.10; the upstream [microsoft/winget-pkgs#507304](https://github.com/microsoft/winget-pkgs/pull/507304) submission still targets v2.9.0 and must be updated before approval. After the current manifest is accepted: `winget install mwbreur.ValkyrieSSH`, updates via `winget upgrade`.
+- **Windows (winget, #64):** installer manifest in `packaging/winget/mwbreur.ValkyrieSSH.yaml`. The current manifest is refreshed for v2.9.11; the upstream [microsoft/winget-pkgs#507304](https://github.com/microsoft/winget-pkgs/pull/507304) submission still targets v2.9.0 and must be updated before approval. After the current manifest is accepted: `winget install mwbreur.ValkyrieSSH`, updates via `winget upgrade`.
 - **Fedora (COPR, #65):** `packaging/fedora/valkyriessh.spec` builds the GUI from source for COPR (`dnf install valkyriessh-gui`, updates via `dnf upgrade`). See `packaging/fedora/README.md` for the COPR setup and build loop.
 - **Nix (#65):** `packaging/flake.nix` packages the Tauri GUI hermetically (the root `flake.nix` covers the TUI): `nix build github:mwbreur/ValkyrieSSH/packaging`.
 
