@@ -24,7 +24,7 @@
     "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/kit": "^3.5.2",
     "@sveltejs/ts-content-mapper": "^0.2.1",
-    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@types/node": "^26.1.1",
     "autoprefixer": "^10.4.20",
     "jsdom": "^31.3.0",
