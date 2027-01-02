@@ -114,12 +114,11 @@ fn ed25519() -> PrivateKey {
 
 async fn ssh_server() -> u16 {
     let key = ed25519();
-    let config = std::sync::Arc::new(server::Config {
-        keys: vec![key],
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.keys = vec![key];
+    config.auth_rejection_time = Duration::ZERO;
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    let config = std::sync::Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     tokio::spawn(async move {

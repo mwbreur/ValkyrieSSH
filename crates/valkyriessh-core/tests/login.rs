@@ -204,12 +204,11 @@ fn host_key() -> PrivateKey {
 
 /// Serves `server` on a loopback port.
 async fn serve(server: Server) -> SocketAddr {
-    let config = Arc::new(server::Config {
-        keys: vec![host_key()],
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.keys = vec![host_key()];
+    config.auth_rejection_time = Duration::ZERO;
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
@@ -407,13 +406,12 @@ async fn a_login_with_nothing_to_try_says_what_is_missing() {
 #[tokio::test]
 async fn a_server_with_no_method_omnyssh_has_says_so() {
     isolate_home();
-    let config = Arc::new(server::Config {
-        keys: vec![host_key()],
-        methods: russh::MethodSet::from(&[russh::MethodKind::GssapiWithMic][..]),
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.keys = vec![host_key()];
+    config.methods = russh::MethodSet::from(&[russh::MethodKind::GssapiWithMic][..]);
+    config.auth_rejection_time = Duration::ZERO;
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {

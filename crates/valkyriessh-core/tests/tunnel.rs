@@ -141,12 +141,11 @@ fn ed25519() -> PrivateKey {
 /// An SSH server on a loopback port, and its host key.
 async fn ssh_server() -> (SocketAddr, PrivateKey) {
     let key = ed25519();
-    let config = Arc::new(server::Config {
-        keys: vec![key.clone()],
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.keys = vec![key.clone()];
+    config.auth_rejection_time = Duration::ZERO;
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
