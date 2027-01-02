@@ -2,9 +2,10 @@
 # only the TUI was packaged). This is a standalone flake under packaging/ so the
 # root flake.nix (TUI + checks via crane) stays untouched. Naive
 # rustPlatform.buildRustPackage on purpose: no crane/fenix. Evaluation verified
-# (`nix flake show`/check against nixos-unstable; webkitgtk_4_1 attr). Both
-# hashes (cargoHash, npmDepsHash) were verified by a full green `nix build`,
-# so vendor drift will be caught on updates.
+# (`nix flake show` + `nix build ./packaging` against nixos-unstable;
+# webkitgtk_4_1 attr). Both hashes (cargoHash, npmDepsHash) refreshed and
+# verified by a full green `nix build ./packaging` at v2.9.13 (2027-01-02),
+# and guarded by `.github/workflows/nix-gui-check.yml` (#422).
 {
   description = "ValkyrieSSH — Tauri desktop GUI (Nix packaging, #65)";
 
@@ -27,7 +28,7 @@
         # Source tree without VCS/build artifacts so the cargo hash stays stable.
         src = builtins.path {
           path = ../.;
-          name = "valkyruessh-source";
+          name = "valkyriessh-source";
           filter = path: type:
             let base = baseNameOf path;
             in !(base == ".git" || base == "target" || base == "node_modules" || base == "result");
@@ -52,7 +53,7 @@
           pname = "valkyriessh-gui-ui";
           inherit version;
           src = uiSrc;
-          npmDepsHash = "sha256-K3wNgSB7TdbxRTg1t8zzN9RsoZOfatkOkT9IjU6HEpU=";
+          npmDepsHash = "sha256-acx+GGeN6NjGjNb0n3O1MuJGRZBUUlh1oU0LDNaHH4I=";
           npmBuildScript = "build";
           installPhase = ''
             runHook preInstall
@@ -76,8 +77,8 @@
           ];
           doCheck = false; # e2e/tests need a display + network; run them via CI instead.
 
-          # Captured from fetchCargoVendor against Cargo.lock (nixos-unstable pin).
-          cargoHash = "sha256-W+DeS4/oh18krYm1mMAFJnwUZuy6xSVJLCYPSSsDYw0=";
+          # Captured from fetchCargoVendor against Cargo.lock (nixos-unstable pin, v2.9.13).
+          cargoHash = "sha256-iIIY4kZIRWudqvFC6ZTjxo8gtc1eEthedW6igaH11Qc=";
 
           nativeBuildInputs = [
             pkgs.pkg-config
@@ -100,9 +101,9 @@
 
           postInstall = ''
             # Tauri emits the binary under a different name in some bundler paths;
-            # normalise to `valkyruessh`.
-            if [ ! -f "$out/bin/valkyruessh" ] && [ -f "$out/bin/ValkyrieSSH" ]; then
-              mv "$out/bin/ValkyrieSSH" "$out/bin/valkyruessh"
+            # normalise to `valkyriessh`.
+            if [ ! -f "$out/bin/valkyriessh" ] && [ -f "$out/bin/ValkyrieSSH" ]; then
+              mv "$out/bin/ValkyrieSSH" "$out/bin/valkyriessh"
             fi
           '';
 
@@ -110,7 +111,7 @@
             description = "ValkyrieSSH Desktop — SSH dashboard, terminal, SFTP and GPU telemetry";
             homepage = "https://github.com/mwbreur/ValkyrieSSH";
             license = licenses.asl20; # Apache-2.0 per workspace Cargo.toml
-            mainProgram = "valkyruessh";
+            mainProgram = "valkyriessh";
             platforms = platforms.linux;
           };
         };
@@ -118,12 +119,12 @@
       {
         packages = {
           default = gui;
-          valkyruessh-gui = gui;
+          valkyriessh-gui = gui;
         };
 
         apps.default = {
           type = "app";
-          program = "${gui}/bin/valkyruessh";
+          program = "${gui}/bin/valkyriessh";
         };
       });
 }
