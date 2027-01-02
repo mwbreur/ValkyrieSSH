@@ -99,21 +99,20 @@ impl server::Handler for QualServerHandler {
 async fn spawn_qual_server() -> SocketAddr {
     let host_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
         .expect("ed25519 host key");
-    let config = Arc::new(server::Config {
-        server_id: SshId::Standard("SSH-2.0-OpenSSH_9.9".into()),
-        keys: vec![host_key],
-        preferred: Preferred {
-            kex: Cow::Borrowed(&[kex::CURVE25519]),
-            key: Cow::Borrowed(&[Algorithm::Ed25519]),
-            cipher: Cow::Borrowed(&[cipher::CHACHA20_POLY1305]),
-            mac: Cow::Borrowed(&[mac::HMAC_SHA256]),
-            compression: Cow::Borrowed(&[compression::NONE]),
-            ..Preferred::default()
-        },
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.server_id = SshId::Standard("SSH-2.0-OpenSSH_9.9".into());
+    config.keys = vec![host_key];
+    config.preferred = Preferred {
+        kex: Cow::Borrowed(&[kex::CURVE25519]),
+        key: Cow::Borrowed(&[Algorithm::Ed25519]),
+        cipher: Cow::Borrowed(&[cipher::CHACHA20_POLY1305]),
+        mac: Cow::Borrowed(&[mac::HMAC_SHA256]),
+        compression: Cow::Borrowed(&[compression::NONE]),
+        ..Preferred::default()
+    };
+    config.auth_rejection_time = Duration::ZERO;
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {

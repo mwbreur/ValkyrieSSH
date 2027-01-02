@@ -1154,28 +1154,27 @@ const COMPRESSION_ORDER: &[compression::Name] = &[
 /// The russh client configuration for one hop: algorithms, timeouts,
 /// keepalives, and the host key types already saved for it first.
 fn client_config(host: &Host) -> Arc<client::Config> {
-    Arc::new(client::Config {
-        preferred: russh::Preferred {
-            kex: Cow::Borrowed(KEX_ORDER),
-            key: known_hosts::preferred(&host.hostname, host.port),
-            cipher: Cow::Borrowed(CIPHER_ORDER),
-            mac: Cow::Borrowed(MAC_ORDER),
-            compression: Cow::Borrowed(COMPRESSION_ORDER),
-            ..russh::Preferred::DEFAULT
-        },
-        // russh asks for 8192 bits, whose exponentiations stall the connecting
-        // task for up to seconds; 4096 is group16's size.
-        gex: client::GexParams::new(2048, 4096, 8192).expect("valid group sizes"),
-        // No inactivity timeout: russh skips resetting it on the iteration that
-        // sends a keepalive, so a peer that never answers `keepalive@openssh.com`
-        // (common in appliance SSH stacks) was torn down after 30 s even while
-        // its commands still ran. Liveness stays bounded by `keepalive_max`
-        // (15s × 6 = 90s tolerance for brief Wi-Fi/mobile app-switch handoffs).
-        keepalive_interval: Some(Duration::from_secs(15)),
-        keepalive_max: 6,
-        channel_buffer_size: CHANNEL_QUEUE,
-        ..Default::default()
-    })
+    let mut cfg = client::Config::default();
+    cfg.preferred = russh::Preferred {
+        kex: Cow::Borrowed(KEX_ORDER),
+        key: known_hosts::preferred(&host.hostname, host.port),
+        cipher: Cow::Borrowed(CIPHER_ORDER),
+        mac: Cow::Borrowed(MAC_ORDER),
+        compression: Cow::Borrowed(COMPRESSION_ORDER),
+        ..russh::Preferred::DEFAULT
+    };
+    // russh asks for 8192 bits, whose exponentiations stall the connecting
+    // task for up to seconds; 4096 is group16's size.
+    cfg.gex = client::GexParams::new(2048, 4096, 8192).expect("valid group sizes");
+    // No inactivity timeout: russh skips resetting it on the iteration that
+    // sends a keepalive, so a peer that never answers `keepalive@openssh.com`
+    // (common in appliance SSH stacks) was torn down after 30 s even while
+    // its commands still ran. Liveness stays bounded by `keepalive_max`
+    // (15s × 6 = 90s tolerance for brief Wi-Fi/mobile app-switch handoffs).
+    cfg.keepalive_interval = Some(Duration::from_secs(15));
+    cfg.keepalive_max = 6;
+    cfg.channel_buffer_size = CHANNEL_QUEUE;
+    Arc::new(cfg)
 }
 
 /// How many messages russh queues for one channel before the whole connection

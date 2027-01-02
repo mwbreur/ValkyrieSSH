@@ -106,14 +106,13 @@ async fn spawn_profile_server(
     preferred: Preferred,
     accepted_pubkey: Option<PublicKey>,
 ) -> SocketAddr {
-    let config = Arc::new(server::Config {
-        server_id: SshId::Standard(banner.to_string().into()),
-        keys: vec![host_key],
-        preferred,
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.server_id = SshId::Standard(banner.to_string().into());
+    config.keys = vec![host_key];
+    config.preferred = preferred;
+    config.auth_rejection_time = Duration::ZERO;
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let handler = InteropHandler {
@@ -298,20 +297,18 @@ async fn interop_negative_changed_host_key_is_refused() {
     // Bind a fixed port: first server pins key1 in isolated known_hosts.
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let cfg1 = Arc::new(server::Config {
-        keys: vec![key1],
-        preferred: preferred.clone(),
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
-    let cfg2 = Arc::new(server::Config {
-        keys: vec![key2],
-        preferred,
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
+    let mut cfg1 = server::Config::default();
+    cfg1.keys = vec![key1];
+    cfg1.preferred = preferred.clone();
+    cfg1.auth_rejection_time = Duration::ZERO;
+    cfg1.auth_rejection_time_initial = Some(Duration::ZERO);
+    let cfg1 = Arc::new(cfg1);
+    let mut cfg2 = server::Config::default();
+    cfg2.keys = vec![key2];
+    cfg2.preferred = preferred;
+    cfg2.auth_rejection_time = Duration::ZERO;
+    cfg2.auth_rejection_time_initial = Some(Duration::ZERO);
+    let cfg2 = Arc::new(cfg2);
     tokio::spawn(async move {
         // First connection uses key1.
         if let Ok((sock, _)) = listener.accept().await {

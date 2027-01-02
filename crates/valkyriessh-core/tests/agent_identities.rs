@@ -171,15 +171,14 @@ async fn serve(accepted: Option<PublicKey>) -> (SocketAddr, Arc<Mutex<Vec<Public
         accepted,
         offers: Arc::clone(&offers),
     };
-    let config = Arc::new(server::Config {
-        keys: vec![
-            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-                .expect("host key"),
-        ],
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.keys = vec![
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+            .expect("host key"),
+    ];
+    config.auth_rejection_time = Duration::ZERO;
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
