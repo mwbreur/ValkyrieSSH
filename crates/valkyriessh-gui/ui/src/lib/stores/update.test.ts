@@ -33,18 +33,16 @@ describe('update banner store', () => {
   });
 });
 
-// There is no component-test harness here, so the banner's action is guarded at the
-// source — this catches the literal shape only, not what the button renders. Until
-// `plugins.updater` has endpoints (§3.7, Stage 5) `install_update` fails on every
-// platform, so wiring the banner to it puts back a button that cannot work.
+// Guard that the update banner exposes both the signed in-app updater (#398)
+// and the manual release-page fallback link.
 describe('update banner action', () => {
   const banner = readFileSync(
     fileURLToPath(new URL('../components/UpdateBanner.svelte', import.meta.url)),
     'utf8'
   );
 
-  it('links to the release page and does not call the unconfigured self-update', () => {
+  it('wires the signed in-app updater and keeps the release-page fallback', () => {
+    expect(banner).toMatch(/installUpdate/);
     expect(banner).toMatch(/download\(info\.url\)/);
-    expect(banner).not.toMatch(/installUpdate/);
   });
 });

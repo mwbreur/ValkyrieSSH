@@ -171,7 +171,7 @@ pub async fn check() -> Result<Option<UpdateInfo>> {
 
 /// Returns `true` when `latest` is a strictly greater semver than `current`.
 /// An unparseable version yields `false` — never nag on bad data.
-fn is_newer(latest: &str, current: &str) -> bool {
+pub fn is_newer(latest: &str, current: &str) -> bool {
     match (Version::parse(latest), Version::parse(current)) {
         (Ok(l), Ok(c)) => l > c,
         _ => false,

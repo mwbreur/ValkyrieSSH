@@ -38,6 +38,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": [
       "dmg",
       "appimage",
@@ -71,8 +72,10 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
-      "endpoints": []
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI4RkM4REM5RkQ1RDhDNjYKUldSbWpGMzl5WTM4S0U5SXRmOUc0Yk04WE4xODJiR1dJamY1VjgyUjM4dW01R1Z2aEoxZEhqM2gK",
+      "endpoints": [
+        "https://github.com/mwbreur/ValkyrieSSH/releases/latest/download/latest.json"
+      ]
     }
   }
 }

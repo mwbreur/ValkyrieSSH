@@ -1,10 +1,9 @@
 //! Update-checker + self-update commands (tech-gui.md §4.3). `check_update` and the
 //! startup check query GitHub through the core `update` module and map to
 //! `UpdateInfoDto`; the banner is driven by those. `install_update` performs the desktop
-//! self-update via `tauri-plugin-updater` — its endpoints + signing key land in Stage 5
-//! (§3.7), so until then it surfaces a clear "not available yet" rather than ever
-//! self-replacing the binary with the core's TUI archive. Update prefs round-trip
-//! through the shared config's `[update]` section.
+//! signed self-update via `tauri-plugin-updater` (Ed25519 signature verification against
+//! the embedded public key in `tauri.conf.json` + monotonic no-downgrade guard). Update
+//! prefs round-trip through the shared config's `[update]` section.
 
 use tauri::AppHandle;
 use tauri_plugin_updater::UpdaterExt;
@@ -37,31 +36,44 @@ pub async fn check_update() -> Result<Option<UpdateInfoDto>, CommandError> {
     Ok(info.as_ref().map(UpdateInfoDto::from))
 }
 
-/// Download and install the latest desktop bundle via `tauri-plugin-updater` (tech-gui.md
-/// §4.3/§3.7). Until Stage 5 configures the updater endpoints + signing key the plugin
-/// has nothing to point at, so this reports "not available yet" rather than touching the
-/// running binary.
+/// Enforce the strict monotonic no-downgrade rule (`candidate > current`) on the GUI
+/// updater channel before downloading or installing any update artifact (#398, #372).
+fn ensure_monotonic_upgrade(current: &str, candidate: &str) -> Result<(), CommandError> {
+    if !update::is_newer(candidate, current) {
+        return Err(CommandError {
+            message: format!(
+                "Refusing non-upgrade from v{current} to v{candidate} (downgrade/replay blocked)."
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Download, verify (Ed25519 signature via `tauri-plugin-updater`), and install the latest
+/// desktop bundle (#398), enforcing strict monotonic ordering before download.
 #[tauri::command]
 #[specta::specta]
 pub async fn install_update(app: AppHandle) -> Result<(), CommandError> {
+    let current = app.package_info().version.to_string();
     let updater = app.updater().map_err(|e| CommandError {
-        message: format!("Self-update is not available yet: {e}"),
+        message: format!("Updater unavailable: {e}"),
     })?;
     match updater.check().await {
         Ok(Some(update)) => {
+            ensure_monotonic_upgrade(&current, &update.version)?;
             update
                 .download_and_install(|_, _| {}, || {})
                 .await
                 .map_err(|e| CommandError {
-                    message: format!("Update failed: {e}"),
+                    message: format!("Signed update failed: {e}"),
                 })?;
             app.restart();
         }
         Ok(None) => Err(CommandError {
-            message: "No update is currently available to install.".to_string(),
+            message: "No newer signed update is currently available to install.".to_string(),
         }),
         Err(e) => Err(CommandError {
-            message: format!("Self-update is not available yet: {e}"),
+            message: format!("Update check failed: {e}"),
         }),
     }
 }
@@ -225,5 +237,18 @@ pub async fn startup_update_check(engine_tx: mpsc::Sender<CoreEvent>) {
                 .send(CoreEvent::Error(format!("Update check failed: {e}")))
                 .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_monotonic_upgrade;
+
+    #[test]
+    fn gui_updater_enforces_strict_monotonic_upgrade() {
+        assert!(ensure_monotonic_upgrade("2.9.12", "2.9.13").is_ok());
+        assert!(ensure_monotonic_upgrade("2.9.12", "2.10.0").is_ok());
+        assert!(ensure_monotonic_upgrade("2.9.12", "2.9.12").is_err());
+        assert!(ensure_monotonic_upgrade("2.9.12", "2.9.11").is_err());
     }
 }
