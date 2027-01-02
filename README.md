@@ -305,6 +305,10 @@ crates/valkyriessh-gui    Tauri desktop application
 
 ValkyrieSSH is free and open source. If it saves you time and you'd like to chip in, you can [donate via PayPal](https://paypal.me/MichielBreur) — entirely optional, and separate from the optional Valkyrie Cloud sync service.
 
+## Security
+
+Please see [SECURITY.md](SECURITY.md) for private vulnerability reporting and safe-testing guidance.
+
 ## License
 
 Apache 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
