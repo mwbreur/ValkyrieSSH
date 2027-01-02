@@ -27,7 +27,7 @@
         # Source tree without VCS/build artifacts so the cargo hash stays stable.
         src = builtins.path {
           path = ../.;
-          name = "valkyruessh-source";
+          name = "valkyriessh-source";
           filter = path: type:
             let base = baseNameOf path;
             in !(base == ".git" || base == "target" || base == "node_modules" || base == "result");
@@ -100,9 +100,9 @@
 
           postInstall = ''
             # Tauri emits the binary under a different name in some bundler paths;
-            # normalise to `valkyruessh`.
-            if [ ! -f "$out/bin/valkyruessh" ] && [ -f "$out/bin/ValkyrieSSH" ]; then
-              mv "$out/bin/ValkyrieSSH" "$out/bin/valkyruessh"
+            # normalise to `valkyriessh`.
+            if [ ! -f "$out/bin/valkyriessh" ] && [ -f "$out/bin/ValkyrieSSH" ]; then
+              mv "$out/bin/ValkyrieSSH" "$out/bin/valkyriessh"
             fi
           '';
 
@@ -110,7 +110,7 @@
             description = "ValkyrieSSH Desktop — SSH dashboard, terminal, SFTP and GPU telemetry";
             homepage = "https://github.com/mwbreur/ValkyrieSSH";
             license = licenses.asl20; # Apache-2.0 per workspace Cargo.toml
-            mainProgram = "valkyruessh";
+            mainProgram = "valkyriessh";
             platforms = platforms.linux;
           };
         };
@@ -118,12 +118,12 @@
       {
         packages = {
           default = gui;
-          valkyruessh-gui = gui;
+          valkyriessh-gui = gui;
         };
 
         apps.default = {
           type = "app";
-          program = "${gui}/bin/valkyruessh";
+          program = "${gui}/bin/valkyriessh";
         };
       });
 }

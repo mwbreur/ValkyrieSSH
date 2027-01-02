@@ -1,0 +1,44 @@
+name: Nix GUI flake check
+
+# Issue #422 — verifies that packaging/flake.nix evaluates and builds cleanly
+# so stale cargoHash / npmDepsHash values are caught immediately instead of
+# drifting silently across releases.
+
+on:
+  pull_request:
+    paths:
+      - 'packaging/flake.nix'
+      - 'packaging/flake.lock'
+      - '.github/workflows/nix-gui-check.yml'
+      - 'Cargo.lock'
+      - 'crates/valkyriessh-gui/ui/package-lock.json'
+  schedule:
+    - cron: '23 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix-gui:
+    name: Nix build (packaging/flake.nix)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Show flake outputs
+        run: nix flake show ./packaging
+
+      - name: Build GUI package
+        run: nix build ./packaging --no-link --print-build-logs
+
+      - name: Print fresh npmDepsHash on failure
+        if: failure()
+        run: |
+          echo "=== Fresh npmDepsHash (for packaging/flake.nix) ==="
+          nix run nixpkgs#prefetch-npm-deps -- crates/valkyriessh-gui/ui/package-lock.json || true
