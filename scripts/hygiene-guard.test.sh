@@ -49,6 +49,12 @@ setup_repo
 printf 'X=1\n' >"$repo/.ENV" && git -C "$repo" add -f .ENV && expect_fail "case-variant .ENV"
 
 setup_repo
+printf 'API_KEY=replace-me\n' >"$repo/.env.example" && git -C "$repo" add -f .env.example && expect_pass "tracked .env.example template"
+
+setup_repo
+printf 'X=1\n' >"$repo/.env.production" && git -C "$repo" add -f .env.production && expect_fail "tracked .env.production"
+
+setup_repo
 : >"$repo/omnyssh.tauri.key" && git -C "$repo" add -f omnyssh.tauri.key && expect_fail "tracked *.tauri.key"
 
 setup_repo

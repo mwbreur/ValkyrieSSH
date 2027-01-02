@@ -1,0 +1,56 @@
+name: Bug report
+description: Something in ValkyrieSSH does not work as expected
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please redact real hostnames, IP addresses,
+        usernames and anything secret from logs and screenshots. Never
+        attach your vault file, `hosts.toml`, or private keys.
+        Security vulnerabilities do not belong here — see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: ValkyrieSSH version
+      description: "`valkyriessh --version`, or Settings in the desktop app"
+      placeholder: "2.9.11"
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which app?
+      options:
+        - Desktop GUI
+        - TUI (terminal)
+        - Android
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 / Fedora 42 / macOS 15 (Apple Silicon) / Android 17"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do, in order?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include redacted log output or error text if you have it.
+    validations:
+      required: true

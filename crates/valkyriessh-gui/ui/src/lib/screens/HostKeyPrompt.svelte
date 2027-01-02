@@ -50,6 +50,12 @@
       </div>
 
       <p class="break-words text-[11px] text-faint">
+        Compare this fingerprint with one from a trusted source first — for example
+        <code class="break-all font-mono">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
+        on the server, or ask its administrator. If you cannot verify it, Cancel.
+      </p>
+
+      <p class="break-words text-[11px] text-faint">
         Trust &amp; Save records this key in <code class="break-all font-mono">~/.ssh/known_hosts</code>.
         Trust Once allows it for this session only.
       </p>

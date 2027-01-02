@@ -18,7 +18,7 @@ name = "valkyriessh"
 path = "src/main.rs"
 
 [dependencies]
-valkyriessh-core = { path = "../valkyriessh-core", version = "2.7.1" }
+valkyriessh-core = { path = "../valkyriessh-core", version = "2.9.11" }
 
 # TUI
 ratatui = "0.30"
@@ -49,4 +49,4 @@ vt100 = { package = "vt100-omnyssh", version = "0.15" }
 
 [build-dependencies]
 clap = { version = "4", features = ["derive"] }
-clap_mangen = "0.2"
+clap_mangen = "0.3"

@@ -45,11 +45,11 @@ jobs:
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
 
-      - name: Check dependency licenses (deny.toml)
-        run: cargo deny check licenses
+      - name: Check dependency policy (deny.toml — licenses, advisories, bans, sources)
+        run: cargo deny check
 
       - name: Install Node.js
-        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -61,7 +61,7 @@ jobs:
 
       - name: Audit package-lock.json
         working-directory: crates/valkyriessh-gui/ui
-        run: npm audit --audit-level=high
+        run: npm audit --audit-level=moderate
 
   frontend-e2e:
     name: Frontend end-to-end (Chromium)
@@ -72,7 +72,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - name: Install Node.js
-        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -108,12 +108,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 0
 
       - name: Guard the tracked tree (no docs, keys, or .env)
         run: bash scripts/hygiene-guard.sh
 
       - name: Exercise the guard on fixtures
         run: bash scripts/hygiene-guard.test.sh
+
+      - name: Verify release version coherence and packaging carriers (#404)
+        run: bash scripts/check-release-coherence.test.sh
 
       - name: Validate CycloneDX SBOM generator (#371)
         run: python3 scripts/generate-sbom.py --validate-only
@@ -212,7 +217,7 @@ jobs:
         with:
           components: clippy
 
-      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
