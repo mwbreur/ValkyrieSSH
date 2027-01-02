@@ -52,7 +52,7 @@
           pname = "valkyriessh-gui-ui";
           inherit version;
           src = uiSrc;
-          npmDepsHash = "sha256-K3wNgSB7TdbxRTg1t8zzN9RsoZOfatkOkT9IjU6HEpU=";
+          npmDepsHash = "sha256-acx+GGeN6NjGjNb0n3O1MuJGRZBUUlh1oU0LDNaHH4I=";
           npmBuildScript = "build";
           installPhase = ''
             runHook preInstall
