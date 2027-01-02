@@ -25,7 +25,7 @@ development workflow, coding conventions, and review process.
 |------|----------------|---------|
 | Rust | stable (1.89+) | `rustup install stable` |
 | Git  | any recent     | OS package manager |
-| Node.js *(GUI only)* | 20+ | [nodejs.org](https://nodejs.org) or `nvm` |
+| Node.js *(GUI only)* | 22 (what CI uses) | [nodejs.org](https://nodejs.org) or `nvm` |
 | Tauri CLI *(GUI only)* | v2 | `npm i -g @tauri-apps/cli@^2` or `cargo install tauri-cli` |
 
 **Clone and build:**
@@ -137,7 +137,7 @@ npm test                                        # vitest unit tests
 All CI checks must pass before a pull request can be merged:
 
 ```bash
-cargo clippy -- -D warnings   # no warnings allowed
+cargo clippy --all-targets -- -D warnings   # no warnings allowed, as in CI
 cargo fmt --check             # formatting must match rustfmt defaults
 ```
 
@@ -237,16 +237,18 @@ chore: bump ratatui to 0.29
 2. Make your changes following the conventions above.
 3. Run the full test suite and linter:
    ```bash
-   cargo test && cargo clippy -- -D warnings && cargo fmt --check
+   cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
    ```
 4. Push and open a PR against the `main` branch.
 5. Fill in the PR template (problem, solution, test plan).
-6. A maintainer will review within a few days.
+6. A maintainer will review when time allows. This is a hobby project
+   maintained in spare time, so review can take a while — a small, focused
+   PR with a clear test plan is the fastest way through.
 
 **PR checklist:**
 
 - [ ] All tests pass (`cargo test`)
-- [ ] No clippy warnings (`cargo clippy -- -D warnings`)
+- [ ] No clippy warnings (`cargo clippy --all-targets -- -D warnings`)
 - [ ] Code is formatted (`cargo fmt`)
 - [ ] Relevant tests added (parsers, new features)
 - [ ] CHANGELOG entry added
@@ -256,7 +258,12 @@ chore: bump ratatui to 0.29
 
 ## 7. Reporting bugs
 
-Please open a GitHub Issue with:
+Questions and open-ended ideas fit
+[GitHub Discussions](https://github.com/mwbreur/ValkyrieSSH/discussions) better
+than issues. Everyone taking part is expected to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+For a bug, please open a GitHub Issue with:
 
 - ValkyrieSSH version (`valkyriessh --version`, or Settings in the desktop app)
 - OS and terminal emulator

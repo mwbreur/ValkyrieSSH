@@ -7,6 +7,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## Unreleased
+
+### Changed
+- **Packaging refresh for v2.9.12 (#420):** in-repo winget manifest and Fedora spec/examples refreshed to v2.9.12. Winget still offers v2.9.10 until the version-folder PR merges upstream (see README and #64).
+- **Nix flake version (#421):** `packaging/flake.nix` now derives its version from the workspace `Cargo.toml` instead of a hardcoded value. Refreshing the flake hashes and verifying `nix build` is still open in #422.
+
+---
+
 ## 2.9.12 (2027-01-02)
 
 ### Security

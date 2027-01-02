@@ -25,8 +25,7 @@
 **[TUI version](#the-tui-version)** •
 **[Documentation](docs/README.md)** •
 **[User wiki](docs/wiki/Home.md)** •
-**[Enterprise roadmap](docs/wiki/Enterprise-Roadmap.md)** •
-**[Credits](#credits--upstream)**
+**[Enterprise roadmap](docs/wiki/Enterprise-Roadmap.md)**
 
 </div>
 
@@ -302,6 +301,11 @@ crates/valkyriessh-gui    Tauri desktop application
 ```
 
 ## Support
+
+Questions and ideas fit [GitHub Discussions](https://github.com/mwbreur/ValkyrieSSH/discussions);
+bugs belong in [issues](https://github.com/mwbreur/ValkyrieSSH/issues) (please redact hostnames,
+IPs and anything secret). This is a hobby project maintained in spare time, so replies can
+take a while — a clear report with your version, OS and steps to reproduce helps a lot.
 
 ValkyrieSSH is free and open source. If it saves you time and you'd like to chip in, you can [donate via PayPal](https://paypal.me/MichielBreur) — entirely optional, and separate from the optional Valkyrie Cloud sync service.
 

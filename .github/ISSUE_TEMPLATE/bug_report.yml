@@ -14,7 +14,7 @@ body:
     attributes:
       label: ValkyrieSSH version
       description: "`valkyriessh --version`, or Settings in the desktop app"
-      placeholder: "2.9.11"
+      placeholder: "2.9.12"
     validations:
       required: true
   - type: dropdown
