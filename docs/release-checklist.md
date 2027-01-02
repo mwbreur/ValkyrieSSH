@@ -13,8 +13,8 @@ The macOS release lane (`release-macos.yml`) remains intentionally independent a
 
 | Check | How |
 |---|---|
-| `Cargo.toml` workspace version == CHANGELOG top entry == `tauri.conf.json` == `doc/valkyriessh.1` | `bash scripts/check-release-coherence.sh` (#340, #344) |
-| Man page / winget manifest versions match | `doc/valkyriessh.1` matches tag pre-publish; `packaging/winget/mwbreur.ValkyrieSSH.yaml` is refreshed **post-publish** via `scripts/winget-manifest.sh` once the GitHub Release publishes `SHA256SUMS` (#346) |
+| `Cargo.toml` workspace version == CHANGELOG top entry == `tauri.conf.json` == `doc/valkyriessh.1` == `packaging/fedora/valkyriessh.spec` (`Version:` + top `%changelog`) == `crates/valkyriessh/Cargo.toml` (`valkyriessh-core` version) | `bash scripts/check-release-coherence.sh` + `bash scripts/check-release-coherence.test.sh` (#340, #344, #404). `valkyriessh-core` follows an **exact release-pairing policy** (bumped with workspace version) and `crates/valkyriessh-gui/ui/package.json` carries `"license": "Apache-2.0"` for tooling visibility. |
+| Winget manifest version matches | `packaging/winget/mwbreur.ValkyrieSSH.yaml` is refreshed **post-publish** via `scripts/winget-manifest.sh` once the GitHub Release publishes `SHA256SUMS` (#346). `check-release-coherence.sh` warns pre-tag and fails post-tag; `.github/workflows/winget-manifest.yml` (`scripts/winget-manifest.sh --check`) verifies published `SHA256SUMS` alignment on release + weekly schedule. |
 | Capability matrix verification SHA points at a real commit on `main` | [capability-matrix.md](capability-matrix.md) header line vs `git rev-parse origin/main` |
 | README feature claims match CHANGELOG entries | spot-check each bullet against the changelog section for that version |
 

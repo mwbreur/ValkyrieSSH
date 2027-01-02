@@ -23,3 +23,22 @@ crates/valkyriessh-gui/ui/playwright-report/
 crates/valkyriessh-gui/ui/playwright/.cache/
 *.tauri.key
 *.log
+
+# Secrets and signing material — never commit (hygiene guard enforces in CI).
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+id_ecdsa
+id_ecdsa.*
+!*.pub

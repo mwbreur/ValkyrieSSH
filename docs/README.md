@@ -11,6 +11,9 @@ This folder contains maintained project documentation and implementation notes. 
 - [Android release signing](android-signing.md) — release keystore handling, CI signing and safe password rotation. Never put signing secrets in source control or issues.
 - [Android device qualification](android-device-qualification.md) — the physical-device checklist that gates claims of durable background sync and Keystore key recovery (#289); separates CI-proven gates from manual matrix rows.
 - [Release checklist](release-checklist.md) — repeatable tag/release gate: version coherence, CI evidence, claim separation (#330).
+- [Release SBOMs & verifiable build provenance](supply-chain.md) — SHA-256 checksum manifests, CycloneDX SBOM, GitHub build-provenance attestations, and how to verify a download (#371).
+- [Updater policy](updater-policy.md) — strict monotonic upgrades, downgrade refusal and release-metadata validation for the in-app updater (#372).
+- [SSH interoperability](ssh-interoperability.md) — the automated OpenSSH/Dropbear compatibility matrix and what it proves (#368).
 - [Security review](security-review.md) — threat-model review of SSH, vault, sync and update paths with findings and the posture statement (#331); internal review, not a pen test.
 - [Workload matrix](workload-matrix.md) — cross-platform stress/recovery qualification scenarios with fixtures and bounded-run rules (#332).
 
