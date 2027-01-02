@@ -76,7 +76,7 @@ Every release publishes SHA-256 checksums, a CycloneDX SBOM and GitHub build-pro
 
 ### Package managers
 
-- **Windows (winget):** `winget install mwbreur.ValkyrieSSH` (updates via `winget upgrade`). The package was accepted into [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs/pull/507304) at v2.9.10; the in-repo source manifest `packaging/winget/mwbreur.ValkyrieSSH.yaml` is already refreshed for v2.9.11 (see `packaging/winget/README.md` for the per-release refresh + submission steps), so winget offers 2.9.10 until that version-folder PR merges upstream. New releases reach winget after a version-folder PR merges upstream and propagates, so winget can briefly lag the latest GitHub Release.
+- **Windows (winget):** `winget install mwbreur.ValkyrieSSH` (updates via `winget upgrade`). The package was accepted into [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs/pull/507304) at v2.9.10; the in-repo source manifest `packaging/winget/mwbreur.ValkyrieSSH.yaml` is already refreshed for v2.9.12 (see `packaging/winget/README.md` for the per-release refresh + submission steps), so winget offers 2.9.10 until that version-folder PR merges upstream. New releases reach winget after a version-folder PR merges upstream and propagates, so winget can briefly lag the latest GitHub Release.
 - **Fedora (COPR, #65):** `packaging/fedora/valkyriessh.spec` builds the GUI from source for COPR (`dnf install valkyriessh-gui`, updates via `dnf upgrade`). See `packaging/fedora/README.md` for the COPR setup and build loop.
 - **Nix (#65):** `packaging/flake.nix` packages the Tauri GUI hermetically (the root `flake.nix` covers the TUI): `nix build github:mwbreur/ValkyrieSSH/packaging`.
 
