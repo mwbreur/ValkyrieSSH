@@ -108,12 +108,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 0
 
       - name: Guard the tracked tree (no docs, keys, or .env)
         run: bash scripts/hygiene-guard.sh
 
       - name: Exercise the guard on fixtures
         run: bash scripts/hygiene-guard.test.sh
+
+      - name: Verify release version coherence and packaging carriers (#404)
+        run: bash scripts/check-release-coherence.test.sh
 
       - name: Validate CycloneDX SBOM generator (#371)
         run: python3 scripts/generate-sbom.py --validate-only
