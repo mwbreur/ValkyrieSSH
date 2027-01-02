@@ -1,10 +1,27 @@
-# Dependency license gate for ValkyrieSSH (commercial-readiness guard).
-# Enforced in CI via `cargo deny check licenses` (.github/workflows/ci.yml).
-# Any copyleft (GPL/AGPL/LGPL-only), source-available (BSL/SSPL), or
-# non-commercial dependency fails the build immediately.
+# Dependency policy gate for ValkyrieSSH (#399, commercial-readiness & supply-chain guard).
+# Enforced in CI via `cargo deny check` (.github/workflows/ci.yml) alongside `cargo audit`.
+# - licenses: blocks copyleft (GPL/AGPL/LGPL-only), source-available (BSL/SSPL), or non-commercial crates
+# - advisories: blocks yanked crates and RustSec advisories (defence-in-depth with `cargo audit`)
+# - bans: forbids wildcard `*` version specs and warns on duplicate-version bloat
+# - sources: restricts dependencies strictly to crates.io (no unknown registries or git deps)
 
 [graph]
 all-features = false
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
 
 [licenses]
 confidence-threshold = 0.8

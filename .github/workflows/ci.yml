@@ -45,8 +45,8 @@ jobs:
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
 
-      - name: Check dependency licenses (deny.toml)
-        run: cargo deny check licenses
+      - name: Check dependency policy (deny.toml — licenses, advisories, bans, sources)
+        run: cargo deny check
 
       - name: Install Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -61,7 +61,7 @@ jobs:
 
       - name: Audit package-lock.json
         working-directory: crates/valkyriessh-gui/ui
-        run: npm audit --audit-level=high
+        run: npm audit --audit-level=moderate
 
   frontend-e2e:
     name: Frontend end-to-end (Chromium)
