@@ -7,6 +7,19 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.12 (2027-01-02)
+
+### Security
+- **SSH core upgrade (`russh 0.67.1`, #419 / #408):** upgraded `russh` from `0.66.2` to `0.67.1`, gaining upstream protocol/window-refill/channel hardening and strict fail-closed `check_server_key_rekey` enforcement (`presented == previous`) on mid-session rekeys.
+- **Dependency audit & supply-chain hardening (#399):** expanded `deny.toml` to enforce all four `cargo deny check` gates (`licenses`, `advisories` including `yanked = "deny"`, `bans`, and `sources` restricted to `crates.io`), moved off yanked `field-offset 0.3.7` to `0.3.8`, and tightened frontend `npm audit` to `--audit-level=moderate`.
+
+### Changed
+- **Config parser upgrade (`toml 1.2.3+spec-1.1.0`, #385):** upgraded workspace `toml` parser with full config, host, and vault round-trip verification.
+- **Release-coherence guard (#404):** extended `scripts/check-release-coherence.sh` + drift tests (`check-release-coherence.test.sh`) to guard `packaging/fedora/valkyriessh.spec`, `crates/valkyriessh/Cargo.toml` (`valkyriessh-core` exact pairing), `ui/package.json` `license`, and post-publish winget timing.
+- **Release workflow tooling (#381, #382):** updated `softprops/action-gh-release` (`3.1.1`) and `actions/attest-build-provenance` (`4.2.2`).
+
+---
+
 ## 2.9.11 (2026-12-31)
 
 ### Security

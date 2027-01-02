@@ -60,8 +60,17 @@ f="$TMP/ui-license"; make_fixture "$f"
 sed -i.bak '/"license":/d' "$f/crates/valkyriessh-gui/ui/package.json"
 assert_drift_fails "ui/package.json license" "$f"
 
-# 6. Winget manifest drift must fail when the matching release tag exists.
+# 6. Winget manifest drift must fail when an already-published tag exists (tag commit != HEAD).
 f="$TMP/winget-tagged"; make_fixture "$f"
+cur_ver=$(tr -d '\r' < "$f/Cargo.toml" | sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' | head -1)
+published_ver="2.9.11"
+sed -i.bak "s/$cur_ver/$published_ver/g" \
+  "$f/Cargo.toml" \
+  "$f/CHANGELOG.md" \
+  "$f/crates/valkyriessh-gui/tauri.conf.json" \
+  "$f/crates/valkyriessh/Cargo.toml" \
+  "$f/doc/valkyriessh.1" \
+  "$f/packaging/fedora/valkyriessh.spec"
 sed -i.bak 's/^PackageVersion:.*/PackageVersion: 0.0.1/' "$f/packaging/winget/mwbreur.ValkyrieSSH.yaml"
 assert_drift_fails "winget manifest post-publish drift" "$f"
 

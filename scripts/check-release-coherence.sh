@@ -76,13 +76,16 @@ if [ "$ui_license" != "Apache-2.0" ]; then
 fi
 
 # Winget manifest is refreshed post-publish once SHA256SUMS exists on the GitHub Release.
-# Warn before tag v<cargo_ver> exists; fail once the tag exists and PackageVersion still lags.
+# Warn pre-tag and on the release tag commit itself (while the release is being published);
+# fail on subsequent commits after v<cargo_ver> has already been tagged.
 if [ "$winget_ver" != "$cargo_ver" ]; then
-  if "${git_cmd[@]}" rev-parse --verify "refs/tags/v${cargo_ver}" >/dev/null 2>&1; then
+  tag_commit=$("${git_cmd[@]}" rev-parse --verify "refs/tags/v${cargo_ver}^{commit}" 2>/dev/null || true)
+  head_commit=$("${git_cmd[@]}" rev-parse --verify HEAD 2>/dev/null || true)
+  if [ -n "$tag_commit" ] && [ "$tag_commit" != "$head_commit" ]; then
     echo "ERROR: packaging/winget/mwbreur.ValkyrieSSH.yaml PackageVersion ($winget_ver) != published tag v$cargo_ver" >&2
     fail=1
   else
-    echo "WARN: packaging/winget/mwbreur.ValkyrieSSH.yaml PackageVersion ($winget_ver) lags pre-release v$cargo_ver (refresh post-publish via scripts/winget-manifest.sh)" >&2
+    echo "WARN: packaging/winget/mwbreur.ValkyrieSSH.yaml PackageVersion ($winget_ver) lags v$cargo_ver (refresh post-publish via scripts/winget-manifest.sh)" >&2
   fi
 fi
 

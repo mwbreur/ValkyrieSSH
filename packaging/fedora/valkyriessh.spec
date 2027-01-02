@@ -11,7 +11,7 @@
 %global crate valkyriessh-gui
 
 Name:           valkyriessh
-Version:        2.9.11
+Version:        2.9.12
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
 
@@ -103,6 +103,9 @@ EOF
 %{_datadir}/applications/valkyriessh.desktop
 
 %changelog
+
+* Sat Jan 02 2027 ValkyrieSSH Maintainers <maint@localhost> - 2.9.12-1
+- Release v2.9.12: russh 0.67.1 SSH core security & protocol upgrade (#419), toml 1.2.3+spec-1.1.0 (#385), full cargo-deny & moderate npm audit gates (#399), extended release-coherence packaging guard (#404), and updated release Actions (#381, #382).
 
 * Thu Dec 31 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.9.11-1
 - Release v2.9.11: vault memory zeroization (#367), updater bounds and downgrade protection (#366, #372), Windows handle-relative SFTP traversal (#354), release SBOMs and build provenance (#371), SSH interoperability and workload qualification suites (#368, #369).
