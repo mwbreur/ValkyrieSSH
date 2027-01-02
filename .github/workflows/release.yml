@@ -306,12 +306,14 @@ jobs:
           grep -q "\"version\": \"$VER\"" crates/valkyriessh-gui/tauri.conf.json || { echo "stamp not visible in tauri.conf.json"; exit 1; }
 
       # `tauri build` runs the frontend build (beforeBuildCommand), compiles the
-      # OmnySSH binary, and packages the requested bundles.
+      # ValkyrieSSH binary, and packages the requested bundles.
       - name: Build bundles
         working-directory: crates/valkyriessh-gui
         env:
           # Run the AppImage tooling without FUSE, which CI runners lack.
           APPIMAGE_EXTRACT_AND_RUN: 1
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
       # Rename each produced bundle to its public release name (matches the README
@@ -388,9 +390,32 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: 1   # the runners have no FUSE
         run: scripts/appimage-unbundle-display-stack.sh "${{ matrix.asset }}.AppImage"
 
+      # Sign the FINAL repacked AppImage AFTER unbundling the display stack so
+      # the updater signature matches the exact bytes published in the Release (#398).
+      - name: Sign final AppImage for Tauri updater
+        if: contains(matrix.bundles, 'appimage')
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              echo "::error::TAURI_SIGNING_PRIVATE_KEY secret is required on tag releases"
+              exit 1
+            fi
+            echo "Dry run without TAURI_SIGNING_PRIVATE_KEY; skipping AppImage signing."
+            exit 0
+          fi
+          tauri signer sign "${{ matrix.asset }}.AppImage"
+          test -s "${{ matrix.asset }}.AppImage.sig"
+
       - name: Collect bundles (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' |
                       Select-Object -First 1).Matches[0].Groups[1].Value
@@ -406,6 +431,14 @@ jobs:
           if ($subsystem -ne 2) { throw "ValkyrieSSH.exe links as subsystem $subsystem, expected 2 (Windows GUI)" }
 
           Copy-Item $setup[0].FullName "${{ matrix.asset }}-setup.exe"
+          $sig = "$($setup[0].FullName).sig"
+          if (Test-Path $sig) {
+            Copy-Item $sig "${{ matrix.asset }}-setup.exe.sig"
+          } elseif ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            tauri signer sign "${{ matrix.asset }}-setup.exe"
+          } elseif ($env:GITHUB_REF -like "refs/tags/*") {
+            throw "TAURI_SIGNING_PRIVATE_KEY secret is required on tag releases"
+          }
           Get-ChildItem "${{ matrix.asset }}*"
 
       - name: Upload GUI artifact
@@ -458,12 +491,43 @@ jobs:
             --commit "$GITHUB_SHA" \
             --out "artifacts/valkyriessh-${VERSION}.cdx.json"
 
+      # Generate Tauri v2 static updater manifest (latest.json) from the signed
+      # desktop updater artifacts (#398).
+      - name: Generate Tauri updater latest.json
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "$VERSION" "${GITHUB_REPOSITORY}" <<'PYEOF'
+          import datetime, json, pathlib, sys
+          version, repo = sys.argv[1], sys.argv[2]
+          base = f"https://github.com/{repo}/releases/download/v{version}"
+          win_sig = pathlib.Path("artifacts/ValkyrieSSH-x86_64-setup.exe.sig").read_text(encoding="utf-8").strip()
+          lin_sig = pathlib.Path("artifacts/ValkyrieSSH-x86_64.AppImage.sig").read_text(encoding="utf-8").strip()
+          manifest = {
+              "version": version,
+              "notes": f"ValkyrieSSH v{version} — see GitHub Release notes for details.",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "windows-x86_64": {
+                      "signature": win_sig,
+                      "url": f"{base}/ValkyrieSSH-x86_64-setup.exe",
+                  },
+                  "linux-x86_64": {
+                      "signature": lin_sig,
+                      "url": f"{base}/ValkyrieSSH-x86_64.AppImage",
+                  },
+              },
+          }
+          out = pathlib.Path("artifacts/latest.json")
+          out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(out.read_text(encoding="utf-8"))
+          PYEOF
+
       # Generate SHA256SUMS with bare filenames so the in-app updater and
       # install.sh can verify a downloaded archive (TUI) or installer (GUI).
       - name: Generate checksums
         run: |
           cd artifacts
-          sha256sum valkyriessh-* ValkyrieSSH-* > SHA256SUMS
+          sha256sum valkyriessh-* ValkyrieSSH-* latest.json > SHA256SUMS
           cat SHA256SUMS
 
       # Publish verifiable SLSA build provenance attestations (#371) tying each
@@ -474,6 +538,7 @@ jobs:
           subject-path: |
             artifacts/valkyriessh-*
             artifacts/ValkyrieSSH-*
+            artifacts/latest.json
             artifacts/SHA256SUMS
 
       # Extract the current release block from CHANGELOG.md: from the
@@ -518,7 +583,10 @@ jobs:
             artifacts/valkyriessh-x86_64-pc-windows-msvc.zip
             artifacts/valkyriessh-*.cdx.json
             artifacts/ValkyrieSSH-x86_64.AppImage
+            artifacts/ValkyrieSSH-x86_64.AppImage.sig
             artifacts/ValkyrieSSH-x86_64.deb
             artifacts/ValkyrieSSH-x86_64.rpm
             artifacts/ValkyrieSSH-x86_64-setup.exe
+            artifacts/ValkyrieSSH-x86_64-setup.exe.sig
+            artifacts/latest.json
             artifacts/SHA256SUMS

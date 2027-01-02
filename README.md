@@ -80,7 +80,7 @@ Every release publishes SHA-256 checksums, a CycloneDX SBOM and GitHub build-pro
 - **Nix (#65):** `packaging/flake.nix` packages the Tauri GUI hermetically (the root `flake.nix` covers the TUI): `nix build github:mwbreur/ValkyrieSSH/packaging`.
 
 ### Updating
-- **Desktop GUI:** Open **Settings → Check for updates** (or click the update banner when it appears) to download the latest installer directly from [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest). On Windows, run the new `ValkyrieSSH-x86_64-setup.exe` over your existing install — your hosts, settings, thresholds, and saved tabs are preserved.
+- **Desktop GUI (signed in-app update):** Open **Settings → Check for updates** (or click **Install & restart** on the update banner when it appears). ValkyrieSSH downloads the signed release bundle (`latest.json` + Ed25519 `.sig`), verifies its cryptographic signature against the embedded public key, enforces strict monotonic upgrades (no downgrades), and restarts into the new version. You can also click **Release page** to download and verify the installer manually from [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest) — your hosts, settings, thresholds, and saved tabs are preserved.
 - **macOS / Linux script:** Re-run `curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh` (add `-s -- --tui` for TUI).
 - **Android:** tag-triggered releases attach a V2-signed `Valkyriessh.<version>.apk` for arm64-v8a (including automatic Android 17 `ACCESS_LOCAL_NETWORK` permission prompting for direct LAN SSH). This is experimental sideload distribution, not a Play Store release; see the [Android guide](docs/wiki/Android.md) and [Capability matrix](docs/capability-matrix.md).
 
