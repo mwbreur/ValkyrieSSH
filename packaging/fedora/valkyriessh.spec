@@ -11,7 +11,7 @@
 %global crate valkyriessh-gui
 
 Name:           valkyriessh
-Version:        2.9.12
+Version:        2.9.13
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
 
@@ -103,6 +103,9 @@ EOF
 %{_datadir}/applications/valkyriessh.desktop
 
 %changelog
+
+* Sat Jan 02 2027 ValkyrieSSH Maintainers <maint@localhost> - 2.9.13-1
+- Release v2.9.13: signed 1-click Desktop GUI self-updater with Ed25519 verification, strict monotonic upgrade guard, and release latest.json/.sig artifacts (#398); Fedora COPR README clarification (#423).
 
 * Sat Jan 02 2027 ValkyrieSSH Maintainers <maint@localhost> - 2.9.12-1
 - Release v2.9.12: russh 0.67.1 SSH core security & protocol upgrade (#419), toml 1.2.3+spec-1.1.0 (#385), full cargo-deny & moderate npm audit gates (#399), extended release-coherence packaging guard (#404), and updated release Actions (#381, #382).

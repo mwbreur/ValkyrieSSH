@@ -15,6 +15,16 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.9.13 (2027-01-02)
+
+### Added
+- **Signed 1-click Desktop GUI self-updater (#398):** configured `tauri-plugin-updater` with an embedded Ed25519 public key (`tauri.conf.json`), strict monotonic no-downgrade enforcement (`candidate > current`) before download in `install_update`, **Install & restart** + **Release page** fallback actions in the update banner, and signed `.sig` + `latest.json` publishing in `release.yml` (covered by `SHA256SUMS` and SLSA provenance).
+
+### Changed
+- **Docs (#423):** clarified in `README.md` that Fedora users should install the prebuilt `.rpm` from Releases while `packaging/fedora/valkyriessh.spec` serves as a COPR-ready source scaffold.
+
+---
+
 ## 2.9.12 (2027-01-02)
 
 ### Security
