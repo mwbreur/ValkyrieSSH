@@ -18,8 +18,11 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        # Keep in sync with the workspace Cargo.toml version / latest git tag.
-        version = "2.8.2";
+        # Derived from the workspace Cargo.toml (same approach as the root
+        # flake.nix) so this can never drift from the release version again;
+        # it previously sat hardcoded at 2.8.2 through v2.9.12.
+        workspaceToml = builtins.fromTOML (builtins.readFile ../Cargo.toml);
+        version = workspaceToml.workspace.package.version;
 
         # Source tree without VCS/build artifacts so the cargo hash stays stable.
         src = builtins.path {
