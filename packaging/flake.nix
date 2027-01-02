@@ -2,9 +2,10 @@
 # only the TUI was packaged). This is a standalone flake under packaging/ so the
 # root flake.nix (TUI + checks via crane) stays untouched. Naive
 # rustPlatform.buildRustPackage on purpose: no crane/fenix. Evaluation verified
-# (`nix flake show`/check against nixos-unstable; webkitgtk_4_1 attr). Both
-# hashes (cargoHash, npmDepsHash) were verified by a full green `nix build`,
-# so vendor drift will be caught on updates.
+# (`nix flake show` + `nix build ./packaging` against nixos-unstable;
+# webkitgtk_4_1 attr). Both hashes (cargoHash, npmDepsHash) refreshed and
+# verified by a full green `nix build ./packaging` at v2.9.13 (2027-01-02),
+# and guarded by `.github/workflows/nix-gui-check.yml` (#422).
 {
   description = "ValkyrieSSH — Tauri desktop GUI (Nix packaging, #65)";
 
@@ -76,8 +77,8 @@
           ];
           doCheck = false; # e2e/tests need a display + network; run them via CI instead.
 
-          # Captured from fetchCargoVendor against Cargo.lock (nixos-unstable pin).
-          cargoHash = "sha256-W+DeS4/oh18krYm1mMAFJnwUZuy6xSVJLCYPSSsDYw0=";
+          # Captured from fetchCargoVendor against Cargo.lock (nixos-unstable pin, v2.9.13).
+          cargoHash = "sha256-iIIY4kZIRWudqvFC6ZTjxo8gtc1eEthedW6igaH11Qc=";
 
           nativeBuildInputs = [
             pkgs.pkg-config
